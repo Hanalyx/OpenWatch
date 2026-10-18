@@ -176,15 +176,22 @@ func readState(ctx context.Context, tx pgx.Tx, t target, secret Secret, now time
 	return st, nil
 }
 
-// Status is a secret's mode for an attempt, and the bound on its scope's
-// transmissions: K, plus o overridden submissions not yet known to have
-// ended.
+// Status is a secret's mode for an attempt, and the bound on the
+// account's transmissions: K, plus o overridden submissions not yet known
+// to have ended that may reach the same account, counted over the
+// reservation conflict relation for every secret (spec C-19).
 type Status struct {
 	Mode  Mode
 	Class Class
 	Scope uuid.UUID
 	K     int
 	O     int
+	// Unresolved names the overridden submissions counted in O.
+	Unresolved []uuid.UUID
+	// Limit is LimitUnresolvedOverride when O is not zero: a further
+	// override recovery is unavailable while those stay unresolved, which
+	// can be permanent (spec C-20).
+	Limit string
 }
 
 // Status reads the mode an attempt by credentialID on host would have now.
@@ -209,23 +216,15 @@ func (s *Store) Status(ctx context.Context, credentialID, hostID uuid.UUID, secr
 		if err != nil {
 			return err
 		}
-		o, err := overridesOutstanding(ctx, tx, t.scope)
+		unresolved, err := unresolvedConflicting(ctx, tx, username, t.scope, t.class, &t.host)
 		if err != nil {
 			return err
 		}
-		out = Status{Mode: st.mode(), Class: t.class, Scope: t.scope, K: K, O: o}
+		out = Status{Mode: st.mode(), Class: t.class, Scope: t.scope, K: K, O: len(unresolved), Unresolved: unresolved}
+		if len(unresolved) > 0 {
+			out.Limit = LimitUnresolvedOverride
+		}
 		return nil
 	})
 	return out, err
-}
-
-func overridesOutstanding(ctx context.Context, tx pgx.Tx, identity uuid.UUID) (int, error) {
-	var o int
-	if err := tx.QueryRow(ctx, `
-		SELECT count(*) FROM credprotect_submissions
-		 WHERE identity_id = $1 AND overridden_at IS NOT NULL AND ended_at IS NULL`,
-		identity).Scan(&o); err != nil {
-		return 0, fmt.Errorf("credprotect: count overrides: %w", err)
-	}
-	return o, nil
 }

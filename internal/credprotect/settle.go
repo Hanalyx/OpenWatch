@@ -79,7 +79,8 @@ func (s *Store) Settle(ctx context.Context, id uuid.UUID, outcome Outcome) (Resu
 		// and stop counting it in o (spec C-08).
 		if !r.ended {
 			if _, err := tx.Exec(ctx, `
-				UPDATE credprotect_submissions SET slot_held = false, ended_at = $2 WHERE id = $1`,
+				UPDATE credprotect_submissions SET slot_held = false, ended_at = $2, ended_reason = 'owner'
+				 WHERE id = $1`,
 				id, now); err != nil {
 				return fmt.Errorf("credprotect: release slot: %w", err)
 			}
@@ -128,6 +129,11 @@ func (s *Store) applyEffects(ctx context.Context, tx pgx.Tx, r submissionRow, ou
 			// A failed verification starts the cooldown and uses the
 			// allowance on every identity it would have lifted: its scope,
 			// and its host's record when its snapshot held a block there.
+			// An initial verification whose outcome is not established
+			// (ambiguous or unknown, from the owner, expiry or termination)
+			// keeps the block and cooldown but not the allowance, leaving
+			// one operator follow-up (spec C-18). Legacy rows have no origin
+			// and keep spending it.
 			affected := []uuid.UUID{t.scope}
 			if hostRec != uuid.Nil {
 				var held bool
@@ -146,6 +152,10 @@ func (s *Store) applyEffects(ctx context.Context, tx pgx.Tx, r submissionRow, ou
 				if _, err := addRestriction(ctx, tx, id, "cooldown", &r.secret, string(outcome), r.id, now,
 					&until); err != nil {
 					return err
+				}
+				if r.origin != nil && *r.origin == OriginInitial &&
+					(outcome == OutcomeAmbiguous || outcome == OutcomeUnknown) {
+					continue
 				}
 				if _, err := addRestriction(ctx, tx, id, "allowance_used", &r.secret, string(outcome), r.id,
 					now, nil); err != nil {
@@ -380,7 +390,8 @@ func (s *Store) ReleaseIfTerminated(ctx context.Context, id uuid.UUID) (Result, 
 			}
 		}
 		if _, err := tx.Exec(ctx, `
-			UPDATE credprotect_submissions SET slot_held = false, ended_at = $2 WHERE id = $1`, id, now); err != nil {
+			UPDATE credprotect_submissions SET slot_held = false, ended_at = $2, ended_reason = 'termination'
+			 WHERE id = $1`, id, now); err != nil {
 			return fmt.Errorf("credprotect: release slot: %w", err)
 		}
 		res.Released = true
@@ -412,6 +423,16 @@ func (s *Store) Override(ctx context.Context, id, actor uuid.UUID, reason string
 		}
 		if !r.slotHeld {
 			return nil // already free: ended, or overridden
+		}
+		// At most one unresolved override may reach an account: a second
+		// would open a third possibly counted attempt (spec C-19).
+		unresolved, err := unresolvedConflicting(ctx, tx, r.username, r.identity, r.class, r.hostID)
+		if err != nil {
+			return err
+		}
+		if len(unresolved) > 0 {
+			return fmt.Errorf("%w: overridden attempt %s is unresolved. %s",
+				ErrOverrideBound, unresolved[0], LimitUnresolvedOverride)
 		}
 		if _, err := tx.Exec(ctx, `
 			UPDATE credprotect_submissions

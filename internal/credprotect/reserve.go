@@ -124,6 +124,39 @@ func (s *Store) Reserve(ctx context.Context, r Request) (Submission, error) {
 		if busy {
 			return ErrSlotBusy
 		}
+		// A verification's origin is derived here, never chosen by the
+		// caller: an operator follow-up when a request is pending for this
+		// secret, otherwise the automatic first verification (spec C-18).
+		var origin *string
+		var request *pendingRequest
+		if r.Kind == KindVerification {
+			request, err = readPendingRequest(ctx, tx, t.scope, r.Secret)
+			if err != nil {
+				return err
+			}
+			o := OriginInitial
+			if request != nil {
+				o = OriginOperator
+				if request.initial != nil {
+					if err := prerequisiteHolds(ctx, tx, *request.initial, *request.prerequisite); err != nil {
+						return err
+					}
+				}
+			}
+			origin = &o
+		}
+		host := r.HostID
+		unresolved, err := unresolvedConflicting(ctx, tx, username, t.scope, t.class, &host)
+		if err != nil {
+			return err
+		}
+		if err := checkOverrideBound(unresolved, r.Kind, deref(origin), request); err != nil {
+			return err
+		}
+		var requestID *uuid.UUID
+		if request != nil {
+			requestID = &request.id
+		}
 		sub = Submission{ID: newID(), Identity: t.scope, Class: t.class, Kind: r.Kind, Deadline: now.Add(r.TTL),
 			Snapshot: st.ids()}
 		keys, ids := aliasArrays(r.Secret)
@@ -131,11 +164,11 @@ func (s *Store) Reserve(ctx context.Context, r Request) (Submission, error) {
 			INSERT INTO credprotect_submissions
 			       (id, identity_id, class, username, credential_id, host_id, kind, stage, secret_kind,
 			        alias_key_ids, alias_ids, owner_machine, owner_pid, owner_start, reserved_at, deadline, snapshot,
-			        slot_held)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, true)`,
+			        slot_held, verification_origin, verification_request_id)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, true, $18, $19)`,
 			sub.ID, t.scope, string(t.class), username, r.CredentialID, r.HostID, string(r.Kind), r.Stage,
 			string(r.Secret.Kind), keys, ids, r.Owner.Machine, r.Owner.PID, r.Owner.Start, now, sub.Deadline,
-			sub.Snapshot)
+			sub.Snapshot, origin, requestID)
 		// The conflict check above already covers the scope's own slot under
 		// the username's lock; uq_credprotect_submissions_slot backs it as a
 		// database invariant, and if it ever fires the error refuses too.
@@ -222,6 +255,10 @@ type submissionRow struct {
 	outcome      *string
 	outcomeBy    *string
 	lateOutcome  *string
+	// origin and request: a verification's origin and, for an operator
+	// follow-up, its request (spec C-18). NULL for legacy rows.
+	origin  *string
+	request *uuid.UUID
 }
 
 // lockSubmission takes the lock for a submission's username and reads the
@@ -245,11 +282,12 @@ func lockSubmission(ctx context.Context, tx pgx.Tx, id uuid.UUID) (submissionRow
 	err = tx.QueryRow(ctx, `
 		SELECT id, identity_id, class, username, credential_id, host_id, kind, secret_kind, alias_key_ids, alias_ids,
 		       owner_machine, owner_pid, owner_start, deadline, snapshot, slot_held,
-		       ended_at IS NOT NULL, overridden_at IS NOT NULL, outcome, outcome_by, late_outcome
+		       ended_at IS NOT NULL, overridden_at IS NOT NULL, outcome, outcome_by, late_outcome,
+		       verification_origin, verification_request_id
 		  FROM credprotect_submissions WHERE id = $1 FOR UPDATE`, id).Scan(
 		&r.id, &r.identity, &r.class, &r.username, &r.credentialID, &r.hostID, &r.kind, &secretKind, &keyIDs, &ids,
 		&r.ownerMachine, &r.ownerPID, &r.ownerStart, &r.deadline, &r.snapshot, &r.slotHeld,
-		&r.ended, &r.overridden, &r.outcome, &r.outcomeBy, &r.lateOutcome)
+		&r.ended, &r.overridden, &r.outcome, &r.outcomeBy, &r.lateOutcome, &r.origin, &r.request)
 	if err != nil {
 		return submissionRow{}, fmt.Errorf("credprotect: read submission: %w", err)
 	}
@@ -368,6 +406,35 @@ func (s *Store) Fence(ctx context.Context, id uuid.UUID, read func(context.Conte
 				return fmt.Errorf("%w: a %s applies that was not in force at reserve", ErrFenceRefused, x.kind)
 			}
 		}
+		// The override bound and a follow-up's prerequisite, rechecked: an
+		// override recorded since reserve can refuse this transmission
+		// (spec C-19).
+		var request *pendingRequest
+		if r.request != nil {
+			request, err = readRequest(ctx, tx, *r.request)
+			if err != nil {
+				return err
+			}
+			if request.initial != nil {
+				if err := prerequisiteHolds(ctx, tx, *request.initial, *request.prerequisite); err != nil {
+					return fmt.Errorf("%w: %w", ErrFenceRefused, err)
+				}
+			}
+		}
+		unresolved, err := unresolvedConflicting(ctx, tx, r.username, r.identity, r.class, r.hostID)
+		if err != nil {
+			return err
+		}
+		if err := checkOverrideBound(unresolved, r.kind, deref(r.origin), request); err != nil {
+			return fmt.Errorf("%w: %w", ErrFenceRefused, err)
+		}
 		return nil
 	})
+}
+
+func deref(s *string) string {
+	if s == nil {
+		return ""
+	}
+	return *s
 }

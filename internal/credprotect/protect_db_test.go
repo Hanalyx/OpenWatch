@@ -871,8 +871,13 @@ func TestRestrictiveEffects(t *testing.T) {
 			if err := f.store.Override(ctx, old.ID, f.user, "rotated", true); err != nil {
 				t.Fatal(err)
 			}
-			f.activate(c, h, p2)
+			// While the overridden attempt is unresolved, no automatic first
+			// verification is admitted (spec C-19).
+			_, err := f.store.Reserve(ctx, f.req(c, h, p2, KindVerification))
+			f.wantRefused(err, ErrOverrideBound)
+			// The old secret's late failure resolves it and blocks only P1.
 			f.settle(old.ID, OutcomeRejected)
+			f.activate(c, h, p2)
 			f.wantMode(c, h, p2, ModeActive)
 			f.wantMode(c, h, p1, ModeBlocked)
 		})

@@ -62,8 +62,19 @@ func (s *Store) EndPause(ctx context.Context, identity uuid.UUID) (int, error) {
 // changes nothing and returns the pending request. It is refused while a
 // cooldown or a used allowance applies to the secret, while a block applies
 // that this target's verification cannot lift, and when no block applies.
+//
+// When the block came from an uncertain initial verification, the request
+// is the bounded follow-up of spec C-19. That initial attempt must be known
+// ended, by its owner's report or verified termination. Otherwise an
+// audited override of it must exist, with the projected bound K + o
+// acknowledged through AcknowledgeBound. The request records which
+// prerequisite admitted it.
 func (s *Store) RequestVerification(ctx context.Context, credentialID, hostID uuid.UUID, secret Secret,
-	actor uuid.UUID) (uuid.UUID, error) {
+	actor uuid.UUID, opts ...RequestOption) (uuid.UUID, error) {
+	var o requestOptions
+	for _, opt := range opts {
+		opt(&o)
+	}
 	if err := secret.valid(); err != nil {
 		return uuid.Nil, err
 	}
@@ -109,12 +120,49 @@ func (s *Store) RequestVerification(ctx context.Context, credentialID, hostID uu
 		case !st.blocked:
 			return ErrNotVerifying
 		}
+		var initial *uuid.UUID
+		var prerequisite *string
+		var bound *int
+		u, err := readUncertainInitial(ctx, tx, st.blocksOn(func(uuid.UUID) bool { return true }))
+		if err != nil {
+			return err
+		}
+		if u != nil {
+			unresolved, err := unresolvedConflicting(ctx, tx, username, t.scope, t.class, &t.host)
+			if err != nil {
+				return err
+			}
+			if len(unresolved) > 1 || (len(unresolved) == 1 && unresolved[0] != u.id) {
+				return fmt.Errorf("%w: %d unresolved overridden attempts may reach this account. %s",
+					ErrOverrideBound, len(unresolved), LimitUnresolvedOverride)
+			}
+			var p string
+			switch {
+			case u.endedReason != nil && *u.endedReason == PrerequisiteOwner:
+				p = PrerequisiteOwner
+			case u.endedReason != nil && *u.endedReason == PrerequisiteTermination:
+				p = PrerequisiteTermination
+			case u.overridden:
+				p = PrerequisiteOverride
+				projected := K + len(unresolved)
+				if o.bound != projected {
+					return fmt.Errorf("%w: initial attempt %s was overridden, not shown ended; acknowledge the "+
+						"projected bound K + o = %d (acknowledged %d)", ErrRecoveryPrerequisite, u.id, projected, o.bound)
+				}
+				bound = &projected
+			default:
+				return fmt.Errorf("%w: initial attempt %s has no owner report or termination proof, and is not "+
+					"overridden", ErrRecoveryPrerequisite, u.id)
+			}
+			initial, prerequisite = &u.id, &p
+		}
 		id = newID()
 		if _, err := tx.Exec(ctx, `
 			INSERT INTO credprotect_verification_requests
-			       (id, identity_id, secret_kind, alias_key_ids, alias_ids, requested_by, requested_at)
-			VALUES ($1, $2, $3, $4, $5, $6, $7)`,
-			id, t.scope, string(secret.Kind), keys, ids, actor, now); err != nil {
+			       (id, identity_id, secret_kind, alias_key_ids, alias_ids, requested_by, requested_at,
+			        initial_submission_id, prerequisite, bound_acknowledged)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
+			id, t.scope, string(secret.Kind), keys, ids, actor, now, initial, prerequisite, bound); err != nil {
 			return fmt.Errorf("credprotect: record verification request: %w", err)
 		}
 		return nil
