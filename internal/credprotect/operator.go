@@ -28,7 +28,11 @@ func (s *Store) Pause(ctx context.Context, identity uuid.UUID, reason string) (u
 		if err := refuseUnusable(r); err != nil {
 			return err
 		}
-		id, err = addRestriction(ctx, tx, identity, "pause", nil, reason, uuid.Nil, s.clock.Now(), nil)
+		now, err := s.now(ctx, tx)
+		if err != nil {
+			return err
+		}
+		id, err = addRestriction(ctx, tx, identity, "pause", nil, reason, uuid.Nil, now, nil)
 		return err
 	})
 	return id, err
@@ -43,9 +47,13 @@ func (s *Store) EndPause(ctx context.Context, identity uuid.UUID) (int, error) {
 		if _, err := lockIdentity(ctx, tx, identity); err != nil {
 			return err
 		}
+		now, err := s.now(ctx, tx)
+		if err != nil {
+			return err
+		}
 		tag, err := tx.Exec(ctx, `
 			UPDATE credprotect_restrictions SET ended_at = $2
-			 WHERE identity_id = $1 AND kind = 'pause' AND ended_at IS NULL`, identity, s.clock.Now())
+			 WHERE identity_id = $1 AND kind = 'pause' AND ended_at IS NULL`, identity, now)
 		if err != nil {
 			return fmt.Errorf("credprotect: end pause: %w", err)
 		}
@@ -94,7 +102,10 @@ func (s *Store) RequestVerification(ctx context.Context, credentialID, hostID uu
 		if err != nil {
 			return err
 		}
-		now := s.clock.Now()
+		now, err := s.now(ctx, tx)
+		if err != nil {
+			return err
+		}
 		st, err := readState(ctx, tx, t, secret, now)
 		if err != nil {
 			return err

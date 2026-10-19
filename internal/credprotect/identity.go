@@ -219,7 +219,10 @@ func readClass(ctx context.Context, tx pgx.Tx, credentialID uuid.UUID) (class, e
 //     scoped to the root.
 func (s *Store) resolveTarget(ctx context.Context, tx pgx.Tx, credentialID, host uuid.UUID,
 	username string) (target, error) {
-	now := s.clock.Now()
+	now, err := s.now(ctx, tx)
+	if err != nil {
+		return target{}, err
+	}
 	root, err := ensureRoot(ctx, tx, username, now)
 	if err != nil {
 		return target{}, err
@@ -323,7 +326,10 @@ func (s *Store) CreateDirectory(ctx context.Context, name, username string) (uui
 		if err := lockUsername(ctx, tx, username); err != nil {
 			return err
 		}
-		now := s.clock.Now()
+		now, err := s.now(ctx, tx)
+		if err != nil {
+			return err
+		}
 		if _, err := ensureRoot(ctx, tx, username, now); err != nil {
 			return err
 		}
@@ -392,7 +398,10 @@ func (s *Store) AssertDistinct(ctx context.Context, candidate uuid.UUID, covers 
 			return fmt.Errorf("%w: the usable directory identities changed; review them and assert again",
 				ErrStaleAssertion)
 		}
-		now := s.clock.Now()
+		now, err := s.now(ctx, tx)
+		if err != nil {
+			return err
+		}
 		if err := resolveCandidate(ctx, tx, admitCandidateSQL, candidate); err != nil {
 			return err
 		}
@@ -430,7 +439,10 @@ func (s *Store) ResolveSame(ctx context.Context, candidate, into, actor uuid.UUI
 		if history {
 			return fmt.Errorf("%w: the candidate has protection history", ErrCandidate)
 		}
-		now := s.clock.Now()
+		now, err := s.now(ctx, tx)
+		if err != nil {
+			return err
+		}
 		if err := resolveCandidate(ctx, tx, retireCandidateSQL, candidate, into); err != nil {
 			return err
 		}
@@ -514,7 +526,10 @@ func (s *Store) ConfirmLocal(ctx context.Context, host uuid.UUID, username strin
 		if intent {
 			return fmt.Errorf("%w: a directory-bound attempt recorded intent for this host account", ErrBinding)
 		}
-		now := s.clock.Now()
+		now, err := s.now(ctx, tx)
+		if err != nil {
+			return err
+		}
 		if _, err := ensureRoot(ctx, tx, username, now); err != nil {
 			return err
 		}
@@ -574,7 +589,10 @@ func (s *Store) Classify(ctx context.Context, credentialID uuid.UUID, to Target)
 		if err := outstanding(ctx, tx, username); err != nil {
 			return err
 		}
-		now := s.clock.Now()
+		now, err := s.now(ctx, tx)
+		if err != nil {
+			return err
+		}
 		switch to.Scope {
 		case ScopeUnconfirmed:
 			if _, err := tx.Exec(ctx, `DELETE FROM credprotect_credential_classes WHERE credential_id = $1`,

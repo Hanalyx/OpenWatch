@@ -101,7 +101,10 @@ func (s *Store) Reserve(ctx context.Context, r Request) (Submission, error) {
 		if err != nil {
 			return err
 		}
-		now := s.clock.Now()
+		now, err := s.now(ctx, tx)
+		if err != nil {
+			return err
+		}
 		if t.class == ClassDirectory {
 			if err := checkBinding(ctx, tx, t); err != nil {
 				return err
@@ -156,6 +159,11 @@ func (s *Store) Reserve(ctx context.Context, r Request) (Submission, error) {
 		var requestID *uuid.UUID
 		if request != nil {
 			requestID = &request.id
+		}
+		// The deadline counts from database time sampled after every lock
+		// and read above (spec C-21).
+		if now, err = s.now(ctx, tx); err != nil {
+			return err
 		}
 		sub = Submission{ID: newID(), Identity: t.scope, Class: t.class, Kind: r.Kind, Deadline: now.Add(r.TTL),
 			Snapshot: st.ids()}
@@ -312,7 +320,11 @@ func lockSubmission(ctx context.Context, tx pgx.Tx, id uuid.UUID) (submissionRow
 // and coordination scope, and is re-evaluated against current protection
 // (spec C-07, C-10).
 func (s *Store) targetOf(ctx context.Context, tx pgx.Tx, r submissionRow) (target, error) {
-	root, err := ensureRoot(ctx, tx, r.username, s.clock.Now())
+	now, err := s.now(ctx, tx)
+	if err != nil {
+		return target{}, err
+	}
+	root, err := ensureRoot(ctx, tx, r.username, now)
 	if err != nil {
 		return target{}, err
 	}
@@ -367,7 +379,10 @@ func (s *Store) Fence(ctx context.Context, id uuid.UUID, read func(context.Conte
 				return err
 			}
 		}
-		now := s.clock.Now()
+		now, err := s.now(ctx, tx)
+		if err != nil {
+			return err
+		}
 		switch {
 		case !r.slotHeld:
 			return fmt.Errorf("%w: the submission no longer holds its slot", ErrFenceRefused)

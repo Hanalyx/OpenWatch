@@ -212,7 +212,11 @@ func (s *Store) Status(ctx context.Context, credentialID, hostID uuid.UUID, secr
 		if err != nil {
 			return err
 		}
-		st, err := readState(ctx, tx, t, secret, s.clock.Now())
+		now, err := s.now(ctx, tx)
+		if err != nil {
+			return err
+		}
+		st, err := readState(ctx, tx, t, secret, now)
 		if err != nil {
 			return err
 		}

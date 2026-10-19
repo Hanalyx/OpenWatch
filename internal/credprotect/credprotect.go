@@ -214,14 +214,11 @@ type Owner struct {
 // indeterminate owner is never taken as proof that an attempt ended.
 func (o Owner) complete() bool { return o.Machine != "" && o.PID > 0 && o.Start != "" }
 
-// Clock is the time source. Tests control it.
+// Clock replaces the database's clock, for tests that control time. A
+// Store without one decides with database time (spec C-21).
 type Clock interface {
 	Now() time.Time
 }
-
-type systemClock struct{}
-
-func (systemClock) Now() time.Time { return time.Now() }
 
 // Processes answers whether a process still exists on this machine.
 type Processes interface {
@@ -246,7 +243,7 @@ type Store struct {
 // Option configures a Store.
 type Option func(*Store)
 
-// WithClock sets the time source.
+// WithClock replaces database time with c. Only tests use it.
 func WithClock(c Clock) Option { return func(s *Store) { s.clock = c } }
 
 // WithProcesses sets how process liveness is checked.
@@ -254,7 +251,7 @@ func WithProcesses(p Processes) Option { return func(s *Store) { s.procs = p } }
 
 // New returns a Store over db.
 func New(db TxBeginner, opts ...Option) *Store {
-	s := &Store{db: db, clock: systemClock{}, procs: LocalProcesses{}}
+	s := &Store{db: db, procs: LocalProcesses{}}
 	for _, o := range opts {
 		o(s)
 	}
@@ -339,3 +336,18 @@ func (s *Store) inTx(ctx context.Context, fn func(pgx.Tx) error) error {
 }
 
 func newID() uuid.UUID { return uuid.Must(uuid.NewV7()) }
+
+// now is the time the store decides with: the database's clock, sampled with
+// clock_timestamp() when it is called. now() would be the transaction's start,
+// so a transaction that waited on a lock would still see itself in time.
+// Every caller samples after taking its locks and doing its reads (spec C-21).
+func (s *Store) now(ctx context.Context, tx pgx.Tx) (time.Time, error) {
+	if s.clock != nil {
+		return s.clock.Now(), nil
+	}
+	var t time.Time
+	if err := tx.QueryRow(ctx, `SELECT clock_timestamp()`).Scan(&t); err != nil {
+		return time.Time{}, fmt.Errorf("credprotect: read database time: %w", err)
+	}
+	return t, nil
+}

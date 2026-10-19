@@ -45,7 +45,10 @@ func (s *Store) Settle(ctx context.Context, id uuid.UUID, outcome Outcome) (Resu
 		if err := lockKeyringShared(ctx, tx); err != nil {
 			return err
 		}
-		now := s.clock.Now()
+		now, err := s.now(ctx, tx)
+		if err != nil {
+			return err
+		}
 		switch {
 		case r.outcome == nil:
 			res.Late = !now.Before(r.deadline)
@@ -292,8 +295,13 @@ func (s *Store) Expire(ctx context.Context) (int, error) {
 	if err != nil {
 		return 0, fmt.Errorf("credprotect: begin: %w", err)
 	}
+	now, err := s.now(ctx, tx)
+	if err != nil {
+		_ = tx.Rollback(ctx)
+		return 0, err
+	}
 	rows, err := tx.Query(ctx, `
-		SELECT id FROM credprotect_submissions WHERE outcome IS NULL AND deadline <= $1`, s.clock.Now())
+		SELECT id FROM credprotect_submissions WHERE outcome IS NULL AND deadline <= $1`, now)
 	if err != nil {
 		_ = tx.Rollback(ctx)
 		return 0, fmt.Errorf("credprotect: find expired: %w", err)
@@ -331,7 +339,10 @@ func (s *Store) expireOne(ctx context.Context, id uuid.UUID) (bool, error) {
 		if err := lockKeyringShared(ctx, tx); err != nil {
 			return err
 		}
-		now := s.clock.Now()
+		now, err := s.now(ctx, tx)
+		if err != nil {
+			return err
+		}
 		tag, err := tx.Exec(ctx, `
 			UPDATE credprotect_submissions SET outcome = 'unknown', outcome_by = 'expiry', outcome_at = $2
 			 WHERE id = $1 AND outcome IS NULL AND deadline <= $2`, id, now)
@@ -378,7 +389,10 @@ func (s *Store) ReleaseIfTerminated(ctx context.Context, id uuid.UUID) (Result, 
 		if alive {
 			return fmt.Errorf("%w: the owner is still running", ErrNotTerminated)
 		}
-		now := s.clock.Now()
+		now, err := s.now(ctx, tx)
+		if err != nil {
+			return err
+		}
 		if r.outcome == nil {
 			if _, err := tx.Exec(ctx, `
 				UPDATE credprotect_submissions SET outcome = 'unknown', outcome_by = 'termination', outcome_at = $2
@@ -434,10 +448,14 @@ func (s *Store) Override(ctx context.Context, id, actor uuid.UUID, reason string
 			return fmt.Errorf("%w: overridden attempt %s is unresolved. %s",
 				ErrOverrideBound, unresolved[0], LimitUnresolvedOverride)
 		}
+		now, err := s.now(ctx, tx)
+		if err != nil {
+			return err
+		}
 		if _, err := tx.Exec(ctx, `
 			UPDATE credprotect_submissions
 			   SET slot_held = false, overridden_at = $2, override_by = $3, override_reason = $4
-			 WHERE id = $1`, id, s.clock.Now(), actor, reason); err != nil {
+			 WHERE id = $1`, id, now, actor, reason); err != nil {
 			return fmt.Errorf("credprotect: override: %w", err)
 		}
 		return nil
