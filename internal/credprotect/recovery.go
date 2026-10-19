@@ -172,8 +172,8 @@ func checkOverrideBound(unresolved []uuid.UUID, kind Kind, origin string, reques
 		return fmt.Errorf("%w: unresolved overridden attempt %s is not the one this request recovers. %s",
 			ErrOverrideBound, unresolved[0], LimitUnresolvedOverride)
 	}
-	return fmt.Errorf("%w: no automatic first verification while overridden attempt %s is unresolved",
-		ErrOverrideBound, unresolved[0])
+	return fmt.Errorf("%w: no automatic first verification while overridden attempt %s is unresolved. %s",
+		ErrOverrideBound, unresolved[0], LimitUnresolvedOverride)
 }
 
 // uncertainInitial finds the uncertain initial verification behind an

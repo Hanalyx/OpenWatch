@@ -881,6 +881,29 @@ func TestRestrictiveEffects(t *testing.T) {
 			f.wantMode(c, h, p2, ModeActive)
 			f.wantMode(c, h, p1, ModeBlocked)
 		})
+		t.Run("a late failure of an old secret leaves an already verified new one active", func(t *testing.T) {
+			f := newFixture(t)
+			ctx := context.Background()
+			h := f.host()
+			c := f.cred("ops")
+			p1, p2 := pw(1), pw(2)
+			// Both secrets are verified before the old attempt stalls, so the
+			// admission rule of spec C-19 is not involved.
+			f.activate(c, h, p1)
+			f.activate(c, h, p2)
+			old := f.reserve(c, h, p1, KindOrdinary)
+			f.clock.Advance(6 * time.Minute)
+			if _, err := f.store.Expire(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if err := f.store.Override(ctx, old.ID, f.user, "rotated", true); err != nil {
+				t.Fatal(err)
+			}
+			f.wantMode(c, h, p2, ModeActive)
+			f.settle(old.ID, OutcomeRejected)
+			f.wantMode(c, h, p2, ModeActive)
+			f.wantMode(c, h, p1, ModeBlocked)
+		})
 		t.Run("a failed verification starts a cooldown and uses the allowance", func(t *testing.T) {
 			f := newFixture(t)
 			h := f.host()

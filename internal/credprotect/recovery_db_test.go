@@ -282,6 +282,9 @@ func TestRecovery_OneUnresolvedOverridePerAccount(t *testing.T) {
 			// An unconfirmed account on another host conflicts too.
 			_, err := f.store.Reserve(ctx, f.req(c, h2, pw(2), KindVerification))
 			f.wantRefused(err, ErrOverrideBound)
+			if !strings.Contains(err.Error(), LimitUnresolvedOverride) {
+				t.Fatalf("refusal does not carry the limit text: %v", err)
+			}
 		})
 		t.Run("a follow-up is refused when another attempt's override is the unresolved one", func(t *testing.T) {
 			f := newFixture(t)
