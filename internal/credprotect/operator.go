@@ -73,9 +73,9 @@ func (s *Store) EndPause(ctx context.Context, identity uuid.UUID) (int, error) {
 //
 // When the block came from an uncertain initial verification, the request
 // is the bounded follow-up of spec C-19. That initial attempt must be known
-// ended, by its owner's report or verified termination. Otherwise an
-// audited override of it must exist, with the projected bound K + o
-// acknowledged through AcknowledgeBound. The request records which
+// ended, by its owner's report, verified termination or an untransmittable
+// proof. Otherwise an audited override of it must exist, with the projected
+// bound K + o acknowledged through AcknowledgeBound. The request records which
 // prerequisite admitted it.
 func (s *Store) RequestVerification(ctx context.Context, credentialID, hostID uuid.UUID, secret Secret,
 	actor uuid.UUID, opts ...RequestOption) (uuid.UUID, error) {
@@ -153,6 +153,11 @@ func (s *Store) RequestVerification(ctx context.Context, credentialID, hostID uu
 				p = PrerequisiteOwner
 			case u.endedReason != nil && *u.endedReason == PrerequisiteTermination:
 				p = PrerequisiteTermination
+			case u.endedReason != nil && *u.endedReason == PrerequisiteUntransmittable:
+				p = PrerequisiteUntransmittable
+				if err := prerequisiteHolds(ctx, tx, u.id, p); err != nil {
+					return err
+				}
 			case u.overridden:
 				p = PrerequisiteOverride
 				projected := K + len(unresolved)
@@ -162,7 +167,7 @@ func (s *Store) RequestVerification(ctx context.Context, credentialID, hostID uu
 				}
 				bound = &projected
 			default:
-				return fmt.Errorf("%w: initial attempt %s has no owner report or termination proof, and is not "+
+				return fmt.Errorf("%w: initial attempt %s has no accepted completion proof, and is not "+
 					"overridden", ErrRecoveryPrerequisite, u.id)
 			}
 			initial, prerequisite = &u.id, &p

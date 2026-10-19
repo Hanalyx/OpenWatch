@@ -22,9 +22,10 @@ const (
 // recovers is known to have ended, or that an operator accepted the risk
 // that it has not (spec C-19).
 const (
-	PrerequisiteOwner       = "owner"
-	PrerequisiteTermination = "termination"
-	PrerequisiteOverride    = "override"
+	PrerequisiteOwner           = "owner"
+	PrerequisiteTermination     = "termination"
+	PrerequisiteOverride        = "override"
+	PrerequisiteUntransmittable = "untransmittable"
 )
 
 // LimitUnresolvedOverride is the status text for an account carrying an
@@ -139,6 +140,22 @@ func prerequisiteHolds(ctx context.Context, tx pgx.Tx, initial uuid.UUID, prereq
 		}
 	case PrerequisiteOverride:
 		if overridden {
+			return nil
+		}
+	case PrerequisiteUntransmittable:
+		var proved bool
+		err := tx.QueryRow(ctx, `
+			SELECT EXISTS (
+			    SELECT 1 FROM credprotect_untransmittable_proofs p
+			    JOIN credprotect_submissions s ON s.id = p.submission_id
+			    WHERE s.id = $1 AND s.ended_reason = 'untransmittable'
+			      AND s.ended_at IS NOT NULL AND NOT s.slot_held
+			      AND s.fence_tracking = 'unpassed' AND p.fence_tracking = s.fence_tracking
+			      AND p.deadline = s.deadline AND p.proved_at >= p.deadline)`, initial).Scan(&proved)
+		if err != nil {
+			return fmt.Errorf("credprotect: read untransmittable proof: %w", err)
+		}
+		if proved {
 			return nil
 		}
 	}

@@ -343,20 +343,26 @@ func (s *Store) expireOne(ctx context.Context, id uuid.UUID) (bool, error) {
 		if err != nil {
 			return err
 		}
-		tag, err := tx.Exec(ctx, `
-			UPDATE credprotect_submissions SET outcome = 'unknown', outcome_by = 'expiry', outcome_at = $2
-			 WHERE id = $1 AND outcome IS NULL AND deadline <= $2`, id, now)
-		if err != nil {
-			return fmt.Errorf("credprotect: record unknown: %w", err)
-		}
-		if tag.RowsAffected() == 0 {
-			return nil
-		}
-		expired = true
 		var res Result
-		return s.applyEffects(ctx, tx, r, OutcomeUnknown, true, now, &res)
+		expired, err = s.expireLocked(ctx, tx, r, now, &res)
+		return err
 	})
 	return expired, err
+}
+
+// expireLocked applies expiry in the caller's transaction, under the
+// submission, username and keyring locks. now was sampled after those locks.
+func (s *Store) expireLocked(ctx context.Context, tx pgx.Tx, r submissionRow, now time.Time, res *Result) (bool, error) {
+	tag, err := tx.Exec(ctx, `
+		UPDATE credprotect_submissions SET outcome = 'unknown', outcome_by = 'expiry', outcome_at = $2
+		 WHERE id = $1 AND outcome IS NULL AND deadline <= $2`, r.id, now)
+	if err != nil {
+		return false, fmt.Errorf("credprotect: record unknown: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return false, nil
+	}
+	return true, s.applyEffects(ctx, tx, r, OutcomeUnknown, true, now, res)
 }
 
 // ReleaseIfTerminated releases a submission's slot, and its count in o,

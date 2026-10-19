@@ -12,7 +12,10 @@
 -- Legacy rows keep NULL in every new column. NULL origin keeps the earlier,
 -- conservative semantics; no allowance is refunded and no origin is guessed.
 --
--- Spec: system-credential-protection v1.3.0 C-18 to C-20.
+-- Unpublished: owner recovery step 3 adds untransmittable to both checks.
+-- Its proof is recorded by migration 0071 and the store (C-23).
+--
+-- Spec: system-credential-protection v1.3.0 C-18 to C-20, C-23.
 
 -- +goose Up
 ALTER TABLE credprotect_submissions
@@ -26,7 +29,7 @@ ALTER TABLE credprotect_submissions
     ADD CONSTRAINT credprotect_submissions_operator_names_request
         CHECK ((verification_request_id IS NOT NULL) = (verification_origin IS NOT DISTINCT FROM 'operator')),
     ADD CONSTRAINT credprotect_submissions_ended_reason_known
-        CHECK (ended_reason IS NULL OR ended_reason IN ('owner', 'termination')),
+        CHECK (ended_reason IS NULL OR ended_reason IN ('owner', 'termination', 'untransmittable')),
     ADD CONSTRAINT credprotect_submissions_ended_reason_ended
         CHECK (ended_reason IS NULL OR ended_at IS NOT NULL);
 
@@ -35,7 +38,7 @@ ALTER TABLE credprotect_verification_requests
     ADD COLUMN prerequisite          TEXT,
     ADD COLUMN bound_acknowledged    INTEGER,
     ADD CONSTRAINT credprotect_verification_requests_prerequisite_known
-        CHECK (prerequisite IS NULL OR prerequisite IN ('owner', 'termination', 'override')),
+        CHECK (prerequisite IS NULL OR prerequisite IN ('owner', 'termination', 'override', 'untransmittable')),
     ADD CONSTRAINT credprotect_verification_requests_prerequisite_bound
         CHECK ((prerequisite IS NULL) = (initial_submission_id IS NULL)),
     ADD CONSTRAINT credprotect_verification_requests_override_acknowledged
