@@ -1,6 +1,6 @@
 # Upgrade procedure
 
-**Last updated:** 2026-07-30 · **Applies to:** OpenWatch v0.8.6 (Eyrie)
+**Last updated:** 2026-10-19 · **Applies to:** OpenWatch v0.8.6 (Eyrie)
 
 This guide covers upgrading an OpenWatch deployment to a newer version. OpenWatch
 ships as a single Go binary (`/usr/bin/openwatch`) that serves both the REST API
@@ -22,6 +22,25 @@ migration mechanics, see the [database migrations guide](DATABASE_MIGRATIONS.md)
 > Always back up before upgrading; the upgrade path runs database migrations
 > automatically. Check the version you are on with `openwatch --version` before
 > you start, and again afterwards.
+
+## Process and version boundary
+
+Both upgrade paths and every rollback below require a full stop. Stop every
+OpenWatch process that uses the database before installing packages or applying
+migrations. This includes every `openwatch serve`, standalone `openwatch worker`,
+and manually started instance, on every host. Use each process's service manager
+to stop it and prevent the old version from restarting. Verify that all
+processes have exited before the first process of the target version starts.
+
+The native package runs one `openwatch serve` per host. Its upgrade helper stops
+and starts only the local `openwatch.service`; it does not stop other processes
+or coordinate hosts. Package installation can start the first new process before
+the package command returns, so all old processes must already be stopped.
+
+Mixed versions against one database are unsupported. Do not use a rolling
+upgrade. Keep each remaining instance stopped until its packages match the target
+version. Start additional processes only on that same version. Apply this rule
+when downgrading too; see [Rollback](#rollback) for the protection limits.
 
 ## Quick upgrade (automatic, recommended)
 
@@ -157,6 +176,9 @@ Run through this checklist on the running host:
       existed **before** the upgrade: see [The API token](#the-api-token).
 - [ ] Confirm free disk space with `df -h /var/lib/openwatch /var`.
 - [ ] Schedule a maintenance window and notify users.
+- [ ] Plan how to stop every OpenWatch process on every host and prevent restarts
+      until its version is ready. Follow the
+      [process and version boundary](#process-and-version-boundary) before installation.
 
 ### Record the migration version
 
@@ -243,11 +265,12 @@ sudo systemctl stop openwatch
 sudo -u openwatch sh -c 'set -a; . /etc/openwatch/secrets.env; set +a; openwatch migrate --status'
 ```
 
-Stopping the service quiesces the API, the embedded worker loops, and the
-PostgreSQL-native job queue. The scriptlet stops it again anyway; doing it
-here means the last writes happen before your Step 1 backup is taken, not
-after. Write down the migration version `migrate --status` prints: it is the
-number that decides which rollback applies later.
+Stopping this service stops its API and embedded worker loops. It does not stop
+standalone workers or processes on other hosts. Stop those too, as required by
+the [process and version boundary](#process-and-version-boundary), before Step 3.
+The scriptlet stops the local service again during installation. Write down the
+migration version `migrate --status` prints: it decides which rollback applies
+later.
 
 ### Step 3: Install the new package
 
@@ -428,6 +451,18 @@ What this step does and does not establish:
   does: every `*.yml` file under `/usr/share/kensa/rules`, by its `id`.
 
 ## Rollback
+
+Before either rollback, stop every OpenWatch process on every host, including
+standalone workers, and prevent restarts. Follow the same
+[process and version boundary](#process-and-version-boundary): all processes of
+the newer version must have exited before the first older process starts.
+Mixed versions against one database are unsupported during a downgrade too.
+
+An older binary does not follow the credential fence protocol. It ignores the
+fence-tracking columns; where those columns remain, new submissions from that
+binary are `untracked`. Such rows do not prove that no fence passed. The
+credential-protection guarantees of fence tracking do not hold under an older
+binary. Reinstalling an older package does not preserve those guarantees.
 
 Because migrations are forward-only, rolling back a release that changed the
 schema means restoring the pre-upgrade database backup and reinstalling the
