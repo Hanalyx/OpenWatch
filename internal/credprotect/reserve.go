@@ -443,6 +443,16 @@ func (s *Store) Fence(ctx context.Context, id uuid.UUID, read func(context.Conte
 		if err := checkOverrideBound(unresolved, r.kind, deref(r.origin), request); err != nil {
 			return fmt.Errorf("%w: %w", ErrFenceRefused, err)
 		}
+		// Any read above can wait on a lock, so the deadline is checked again
+		// with time sampled after the last of them, before admitting. The
+		// earlier check uses an earlier time, which only errs toward the
+		// restrictive side (spec C-21).
+		if now, err = s.now(ctx, tx); err != nil {
+			return err
+		}
+		if !now.Before(r.deadline) {
+			return fmt.Errorf("%w: the reservation's deadline has passed", ErrFenceRefused)
+		}
 		return nil
 	})
 }

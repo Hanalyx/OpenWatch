@@ -214,9 +214,10 @@ type Owner struct {
 // indeterminate owner is never taken as proof that an attempt ended.
 func (o Owner) complete() bool { return o.Machine != "" && o.PID > 0 && o.Start != "" }
 
-// Clock replaces the database's clock, for tests that control time. A
+// clock replaces the database's clock. Only tests can set one: the option
+// that does is in a _test.go file, so no production build can select it. A
 // Store without one decides with database time (spec C-21).
-type Clock interface {
+type clock interface {
 	Now() time.Time
 }
 
@@ -236,15 +237,12 @@ type TxBeginner interface {
 // Store is the protection state, kept in PostgreSQL.
 type Store struct {
 	db    TxBeginner
-	clock Clock
+	clock clock
 	procs Processes
 }
 
 // Option configures a Store.
 type Option func(*Store)
-
-// WithClock replaces database time with c. Only tests use it.
-func WithClock(c Clock) Option { return func(s *Store) { s.clock = c } }
 
 // WithProcesses sets how process liveness is checked.
 func WithProcesses(p Processes) Option { return func(s *Store) { s.procs = p } }
