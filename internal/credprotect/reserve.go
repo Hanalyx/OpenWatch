@@ -473,6 +473,14 @@ func (s *Store) Fence(ctx context.Context, id uuid.UUID, stage FenceStage,
 			 WHERE id = $1 AND fence_tracking = 'unpassed'`, id, now, string(stage)); err != nil {
 			return fmt.Errorf("credprotect: record fence passage: %w", err)
 		}
+		// The passage write can also wait on a lock. Refuse and roll it back
+		// if that wait carried the fence past its deadline (spec C-21).
+		if now, err = s.now(ctx, tx); err != nil {
+			return err
+		}
+		if !now.Before(r.deadline) {
+			return fmt.Errorf("%w: the reservation's deadline has passed", ErrFenceRefused)
+		}
 		return nil
 	})
 }
