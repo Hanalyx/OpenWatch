@@ -172,8 +172,9 @@ func (s *Store) Reserve(ctx context.Context, r Request) (Submission, error) {
 			INSERT INTO credprotect_submissions
 			       (id, identity_id, class, username, credential_id, host_id, kind, stage, secret_kind,
 			        alias_key_ids, alias_ids, owner_machine, owner_pid, owner_start, reserved_at, deadline, snapshot,
-			        slot_held, verification_origin, verification_request_id)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, true, $18, $19)`,
+			        slot_held, verification_origin, verification_request_id, fence_tracking)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, true, $18, $19,
+			        'unpassed')`,
 			sub.ID, t.scope, string(t.class), username, r.CredentialID, r.HostID, string(r.Kind), r.Stage,
 			string(r.Secret.Kind), keys, ids, r.Owner.Machine, r.Owner.PID, r.Owner.Start, now, sub.Deadline,
 			sub.Snapshot, origin, requestID)
@@ -351,7 +352,20 @@ func (s *Store) targetOf(ctx context.Context, tx pgx.Tx, r submissionRow) (targe
 // before it writes the row. read gets the fence's own transaction as a
 // Reader, so the fence never asks the pool for a second connection: fences
 // that each held one and waited for another would exhaust any pool.
-func (s *Store) Fence(ctx context.Context, id uuid.UUID, read func(context.Context, Reader) (Current, error)) error {
+//
+// stage names the transport step this fence guards. The first fence that
+// admits a submission records its passage, with that stage and the time, in
+// the same transaction, so the caller is told to proceed only after the
+// record has committed. A failed commit returns an error, and the caller
+// sends nothing. Every fence runs every check, and a later fence keeps the
+// first passage unchanged. A submission written by a version that does not
+// track stays untracked: recording a passage now could not show whether an
+// earlier transmission happened (spec C-22).
+func (s *Store) Fence(ctx context.Context, id uuid.UUID, stage FenceStage,
+	read func(context.Context, Reader) (Current, error)) error {
+	if !stage.known() {
+		return fmt.Errorf("%w: unknown fence stage %q", ErrFenceRefused, stage)
+	}
 	return s.inTx(ctx, func(tx pgx.Tx) error {
 		r, err := lockSubmission(ctx, tx, id)
 		if err != nil {
@@ -453,8 +467,37 @@ func (s *Store) Fence(ctx context.Context, id uuid.UUID, read func(context.Conte
 		if !now.Before(r.deadline) {
 			return fmt.Errorf("%w: the reservation's deadline has passed", ErrFenceRefused)
 		}
+		if _, err := tx.Exec(ctx, `
+			UPDATE credprotect_submissions
+			   SET fence_tracking = 'passed', fence_passed_at = $2, fence_stage = $3
+			 WHERE id = $1 AND fence_tracking = 'unpassed'`, id, now, string(stage)); err != nil {
+			return fmt.Errorf("credprotect: record fence passage: %w", err)
+		}
 		return nil
 	})
+}
+
+// FenceStage is the transport step a fence guards, recorded with the first
+// passage.
+type FenceStage string
+
+// Fence stages. A sudo invocation fences before it launches sudo and again
+// at the password prompt; either one admitting it marks the attempt passed,
+// because the launch may already reach PAM.
+const (
+	FenceSSHPassword            FenceStage = "ssh_password"
+	FenceSSHPublicKey           FenceStage = "ssh_publickey"
+	FenceSSHKeyboardInteractive FenceStage = "ssh_keyboard_interactive"
+	FenceSudoLaunch             FenceStage = "sudo_launch"
+	FenceSudoPrompt             FenceStage = "sudo_prompt"
+)
+
+func (s FenceStage) known() bool {
+	switch s {
+	case FenceSSHPassword, FenceSSHPublicKey, FenceSSHKeyboardInteractive, FenceSudoLaunch, FenceSudoPrompt:
+		return true
+	}
+	return false
 }
 
 func deref(s *string) string {

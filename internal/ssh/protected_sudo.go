@@ -159,8 +159,8 @@ func ProtectedSudo(ctx context.Context, client *cryptossh.Client, cred *credenti
 	// Both checks use the same transaction-bound credential fence. The first
 	// avoids starting PAM for a refusal already known locally; the second
 	// catches edits committed after launch. Each wait can also expire the profile.
-	fence := func() error {
-		if err := g.fence(); err != nil {
+	fence := func(stage credprotect.FenceStage) error {
+		if err := g.fence(stage); err != nil {
 			return err
 		}
 		if !opts.Profile.admits(auth.HostID, g.cred.Username, command) {
@@ -168,11 +168,11 @@ func ProtectedSudo(ctx context.Context, client *cryptossh.Client, cred *credenti
 		}
 		return nil
 	}
-	runErr := fence()
+	runErr := fence(credprotect.FenceSudoLaunch)
 	if runErr == nil {
 		attempt, runErr = sudoExec(ctx, client, command, true, opts.Mode == SudoVerifyPassword, opts.CaptureLimit,
 			func() (string, error) {
-				if err := fence(); err != nil {
+				if err := fence(credprotect.FenceSudoPrompt); err != nil {
 					return "", err
 				}
 				return g.cred.Password, nil

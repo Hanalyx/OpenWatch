@@ -16,6 +16,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"net"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -170,6 +171,7 @@ type fakeProtection struct {
 	onFence    func() // runs inside Fence, before it answers
 	reserved   []credprotect.Request
 	fenced     []credprotect.Current
+	stages     []credprotect.FenceStage // every fence's stage, in order
 	settled    []credprotect.Outcome
 	settleCtx  []error // the context's error when Settle was called
 }
@@ -185,7 +187,11 @@ func (p *fakeProtection) Reserve(_ context.Context, r credprotect.Request) (cred
 }
 
 // Fence calls read as the real store does, and records what it found.
-func (p *fakeProtection) Fence(ctx context.Context, _ uuid.UUID, read func(context.Context, credprotect.Reader) (credprotect.Current, error)) error {
+func (p *fakeProtection) Fence(ctx context.Context, _ uuid.UUID, stage credprotect.FenceStage,
+	read func(context.Context, credprotect.Reader) (credprotect.Current, error)) error {
+	p.mu.Lock()
+	p.stages = append(p.stages, stage)
+	p.mu.Unlock()
 	if p.onFence != nil {
 		p.onFence()
 	}
@@ -205,6 +211,16 @@ func (p *fakeProtection) Settle(ctx context.Context, _ uuid.UUID, o credprotect.
 	p.settled = append(p.settled, o)
 	p.settleCtx = append(p.settleCtx, ctx.Err())
 	return credprotect.Result{}, p.settleErr
+}
+
+// wantStages fails unless the fences ran with exactly these stages.
+func wantStages(t *testing.T, p *fakeProtection, want ...credprotect.FenceStage) {
+	t.Helper()
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if !slices.Equal(p.stages, want) {
+		t.Fatalf("fence stages %v, want %v", p.stages, want)
+	}
 }
 
 func (p *fakeProtection) calls() (reserved, fenced, settled int) {
@@ -431,6 +447,7 @@ func TestProtectedDial_ReserveAndFenceGateTheSecret(t *testing.T) {
 			if n := got.secretBearing(); n != 0 {
 				t.Fatalf("server received %d publickey requests", n)
 			}
+			wantStages(t, p, credprotect.FenceSSHPublicKey)
 			wantSettled(t, p, credprotect.OutcomeNotSubmitted)
 		})
 
@@ -459,6 +476,7 @@ func TestProtectedDial_ReserveAndFenceGateTheSecret(t *testing.T) {
 					if cur.Active != c.wantActive || cur.Secret.Same(sentID) != c.wantSame {
 						t.Fatalf("fence saw active=%v same=%v, want %v %v", cur.Active, cur.Secret.Same(sentID), c.wantActive, c.wantSame)
 					}
+					wantStages(t, p, credprotect.FenceSSHPassword)
 				})
 			}
 			t.Run("an unreadable credential sends nothing", func(t *testing.T) {
@@ -556,6 +574,7 @@ func TestProtectedDial_KeyboardInteractiveProfileIsEnforced(t *testing.T) {
 			if len(kbd) != 3 || hidden != 1 || len(p.fenced) != 1 {
 				t.Fatalf("rounds %d, hidden answers %d, fences %d; want 3, 1, 1", len(kbd), hidden, len(p.fenced))
 			}
+			wantStages(t, p, credprotect.FenceSSHKeyboardInteractive)
 			wantSettled(t, p, credprotect.OutcomeVerified)
 		})
 

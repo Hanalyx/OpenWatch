@@ -8,7 +8,7 @@
 // the secret to the transport, and settle afterwards:
 //
 //	sub, err := store.Reserve(ctx, req)      // refused: send nothing
-//	err = store.Fence(ctx, sub.ID, read)     // refused: send nothing
+//	err = store.Fence(ctx, sub.ID, stage, read) // refused: send nothing
 //	... one submission ...
 //	_, err = store.Settle(ctx, sub.ID, outcome)
 //

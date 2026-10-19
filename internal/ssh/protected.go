@@ -31,8 +31,10 @@ type Protection interface {
 	Reserve(ctx context.Context, r credprotect.Request) (credprotect.Submission, error)
 	// Fence calls read under its own lock on the credential, on its own
 	// transaction, so the credential it checks is the one as it stands at
-	// the fence.
-	Fence(ctx context.Context, id uuid.UUID, read func(context.Context, credprotect.Reader) (credprotect.Current, error)) error
+	// the fence. stage names the step it guards; the first admission is
+	// recorded with it before Fence returns.
+	Fence(ctx context.Context, id uuid.UUID, stage credprotect.FenceStage,
+		read func(context.Context, credprotect.Reader) (credprotect.Current, error)) error
 	Settle(ctx context.Context, id uuid.UUID, outcome credprotect.Outcome) (credprotect.Result, error)
 }
 
@@ -353,7 +355,7 @@ func (g *gate) pick(offered []string) string {
 // password and publickey call it once per method, and keyboard-interactive
 // answers one hidden prompt and ends the exchange on a refusal. Any error
 // means: send nothing.
-func (g *gate) fence() error {
+func (g *gate) fence(stage credprotect.FenceStage) error {
 	read := func(ctx context.Context, db credprotect.Reader) (credprotect.Current, error) {
 		fresh, err := g.opts.Current(ctx, db)
 		if err != nil || fresh == nil {
@@ -361,7 +363,7 @@ func (g *gate) fence() error {
 		}
 		return credprotect.Current{Active: fresh.IsActive, Secret: g.stillHeld(fresh)}, nil
 	}
-	if err := g.opts.Protection.Fence(g.ctx, g.sub, read); err != nil {
+	if err := g.opts.Protection.Fence(g.ctx, g.sub, stage, read); err != nil {
 		g.abort = fmt.Errorf("%w: %w", ErrProtected, err)
 		return g.abort
 	}
@@ -390,7 +392,7 @@ func (g *gate) stillHeld(fresh *credential.Credential) credprotect.Secret {
 
 // password is the password method's callback.
 func (g *gate) password() (string, error) {
-	if err := g.fence(); err != nil {
+	if err := g.fence(credprotect.FenceSSHPassword); err != nil {
 		return "", err
 	}
 	g.obs.note(PreferPassword)
@@ -401,7 +403,7 @@ func (g *gate) password() (string, error) {
 // signers is the publickey method's callback. The key's query and its
 // signature both follow it, so the fence runs before either.
 func (g *gate) signers() ([]ssh.Signer, error) {
-	if err := g.fence(); err != nil {
+	if err := g.fence(credprotect.FenceSSHPublicKey); err != nil {
 		return nil, err
 	}
 	g.obs.note(PreferKey)
@@ -431,7 +433,7 @@ func (g *gate) challenge(_, _ string, questions []string, echos []bool) ([]strin
 	if hidden == 0 {
 		return []string{}, nil
 	}
-	if err := g.fence(); err != nil {
+	if err := g.fence(credprotect.FenceSSHKeyboardInteractive); err != nil {
 		return nil, err
 	}
 	g.answered = true

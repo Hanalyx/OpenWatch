@@ -191,6 +191,12 @@ func TestProtectedSudo_PromptAndFence(t *testing.T) {
 					t.Fatalf("outcome=%s err=%v", res.Attempt.Outcome, err)
 				}
 				wantSettled(t, p, test.want)
+				// Both sudo fences record their own stage: the launch, then the prompt.
+				if test.noprompt {
+					wantStages(t, p, credprotect.FenceSudoLaunch)
+				} else {
+					wantStages(t, p, credprotect.FenceSudoLaunch, credprotect.FenceSudoPrompt)
+				}
 				if test.repeat && (!errors.Is(err, ErrUnsupportedExchange) || res.Complete) {
 					t.Fatalf("profile violation: err=%v complete=%v", err, res.Complete)
 				}
@@ -386,8 +392,9 @@ func (p *expireSudoProfile) Reserve(ctx context.Context, r credprotect.Request) 
 	return s, err
 }
 
-func (p *expireSudoProfile) Fence(ctx context.Context, id uuid.UUID, read func(context.Context, credprotect.Reader) (credprotect.Current, error)) error {
-	err := p.fakeProtection.Fence(ctx, id, read)
+func (p *expireSudoProfile) Fence(ctx context.Context, id uuid.UUID, stage credprotect.FenceStage,
+	read func(context.Context, credprotect.Reader) (credprotect.Current, error)) error {
+	err := p.fakeProtection.Fence(ctx, id, stage, read)
 	p.fences++
 	if p.fences == p.fenceAt {
 		p.profile.ExpiresAt = time.Now().Add(-time.Second)

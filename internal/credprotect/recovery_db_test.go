@@ -442,7 +442,7 @@ func TestRecovery_LateOutcomesAndTheFenceRecheck(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			err := f.store.Fence(ctx, sub.ID, fresh(Current{Active: true, Secret: pw(1)}))
+			err := f.store.Fence(ctx, sub.ID, FenceSSHPassword, fresh(Current{Active: true, Secret: pw(1)}))
 			f.wantRefused(err, ErrFenceRefused)
 			if !errors.Is(err, ErrOverrideBound) {
 				t.Fatalf("refusal is not the override bound: %v", err)

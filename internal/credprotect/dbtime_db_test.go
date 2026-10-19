@@ -142,7 +142,7 @@ func TestDatabaseTime_SampledAfterTheLocks(t *testing.T) {
 			// The credential row, which the fence takes FOR SHARE.
 			hold := f.holdTx(ctx, `SELECT 1 FROM credentials WHERE id = $1 FOR UPDATE`, c)
 			done := make(chan error, 1)
-			go func() { done <- db.Fence(ctx, sub.ID, fresh(Current{Active: true, Secret: pw(1)})) }()
+			go func() { done <- db.Fence(ctx, sub.ID, FenceSSHPassword, fresh(Current{Active: true, Secret: pw(1)})) }()
 			hold.awaitWaiter(ctx, "", sub.Deadline, done)
 			f.untilDatabaseTime(ctx, sub.Deadline)
 			hold.release(ctx)
@@ -164,7 +164,7 @@ func TestDatabaseTime_SampledAfterTheLocks(t *testing.T) {
 			// check, so this wait is one that check cannot see.
 			hold := f.holdTx(ctx, `LOCK TABLE credprotect_restrictions IN ACCESS EXCLUSIVE MODE`)
 			done := make(chan error, 1)
-			go func() { done <- db.Fence(ctx, sub.ID, fresh(Current{Active: true, Secret: pw(1)})) }()
+			go func() { done <- db.Fence(ctx, sub.ID, FenceSSHPassword, fresh(Current{Active: true, Secret: pw(1)})) }()
 			hold.awaitWaiter(ctx, "credprotect_restrictions", sub.Deadline, done)
 			f.untilDatabaseTime(ctx, sub.Deadline)
 			hold.release(ctx)

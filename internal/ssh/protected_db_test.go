@@ -232,12 +232,13 @@ type editBeforeFence struct {
 	edited bool
 }
 
-func (p *editBeforeFence) Fence(ctx context.Context, id uuid.UUID, read func(context.Context, credprotect.Reader) (credprotect.Current, error)) error {
+func (p *editBeforeFence) Fence(ctx context.Context, id uuid.UUID, stage credprotect.FenceStage,
+	read func(context.Context, credprotect.Reader) (credprotect.Current, error)) error {
 	if err := p.edit(ctx); err != nil {
 		return err
 	}
 	p.edited = true
-	return p.Store.Fence(ctx, id, read)
+	return p.Store.Fence(ctx, id, stage, read)
 }
 
 // @ac AC-33
