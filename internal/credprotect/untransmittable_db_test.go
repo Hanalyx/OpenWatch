@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Hanalyx/openwatch/internal/retention"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -128,6 +129,14 @@ func TestUntransmittable_AtomicExpiry(t *testing.T) {
 				f.wantRefused(f.store.Fence(context.Background(), sub.ID, FenceSSHPassword,
 					fresh(Current{Active: true, Secret: pw(1)})), ErrFenceRefused)
 				before := f.releaseSnapshot()
+				policy, ok := retention.Lookup("credprotect_untransmittable_proofs")
+				if !ok || policy.State != retention.StateNever {
+					t.Fatal("untransmittable proofs must never be swept")
+				}
+				if err := retention.NewSweeper(f.pool, nil).Sweep(context.Background()); err != nil {
+					t.Fatal(err)
+				}
+				f.wantReleaseSnapshot(before)
 				f.clock.Advance(time.Hour)
 				if f.releaseUntransmittable(sub.ID).Released {
 					t.Fatal("repeat released twice")

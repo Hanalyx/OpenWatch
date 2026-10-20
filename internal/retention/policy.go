@@ -178,6 +178,13 @@ var registry = []Policy{
 		Reason: reasonCredentialProtection,
 	},
 	{
+		Table: "credprotect_untransmittable_proofs",
+		State: StateNever,
+		Reason: "Never swept: the proof is a recorded recovery prerequisite. " +
+			"Keep it with its submission so recovery evidence is not lost. " +
+			"Spec system-credential-protection C-23.",
+	},
+	{
 		Table:  "credprotect_recoveries",
 		State:  StateNever,
 		Reason: reasonCredentialProtection,
