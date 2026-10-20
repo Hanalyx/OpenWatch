@@ -68,21 +68,31 @@ func registeredOwner(ctx context.Context, tx pgx.Tx, want Owner) error {
 }
 
 func (s *Store) nativeAbsence(ctx context.Context, tx pgx.Tx, r submissionRow) (Owner, error) {
-	refuse := func(reason string) (Owner, error) {
-		return Owner{}, fmt.Errorf("%w: %s", ErrNotTerminated, reason)
+	if r.ownerRegistration != nil {
+		if err := lockOwnerMachine(ctx, tx, r.ownerMachine); err != nil {
+			return Owner{}, err
+		}
 	}
+	return s.observeNativeAbsence(ctx, tx, r)
+}
+
+// observeNativeAbsence is a diagnostic read, never a persisted proof. The
+// proof writer takes the machine lock before calling it; status does not
+// take machine locks or assert that this observation authorizes release.
+func (s *Store) observeNativeAbsence(ctx context.Context, tx pgx.Tx, r submissionRow) (Owner, error) {
+	refuse := func(reason EvidenceReason) (Owner, error) { return Owner{}, &nativeProofRefusal{reason: reason} }
 	if r.ownerRegistration == nil {
-		return refuse("legacy owner has no registered domain")
-	}
-	if err := lockOwnerMachine(ctx, tx, r.ownerMachine); err != nil {
-		return Owner{}, err
+		return refuse(EvidenceLegacyOwner)
 	}
 	owner, err := readOwner(ctx, tx, *r.ownerRegistration)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return refuse(EvidenceRegistrationMissing)
+	}
 	if err != nil {
-		return refuse("owner registration is unavailable")
+		return Owner{}, err
 	}
 	if !owner.complete() || owner.Machine != r.ownerMachine || owner.PID != r.ownerPID || owner.Start != r.ownerStart {
-		return refuse("owner identity does not match its registration")
+		return refuse(EvidenceRegistrationMismatch)
 	}
 	var duplicate bool
 	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM credprotect_owner_registrations
@@ -90,23 +100,23 @@ func (s *Store) nativeAbsence(ctx context.Context, tx pgx.Tx, r submissionRow) (
 		return Owner{}, err
 	}
 	if duplicate {
-		return refuse("machine ID has conflicting boot registrations")
+		return refuse(EvidenceConflictingBoots)
 	}
 	local, err := s.procs.Self()
 	if err != nil || !local.identityComplete() || !owner.sameDomain(local) {
-		return refuse("local process domain does not match the registered owner")
+		return refuse(EvidenceDomainMismatch)
 	}
 	alive, err := s.procs.Alive(owner.PID, owner.Start)
 	if err != nil {
-		return refuse("process identity could not be read")
+		return refuse(EvidenceProcessUnreadable)
 	}
 	if alive {
-		return refuse("the owner is still present")
+		return refuse(EvidenceOwnerPresent)
 	}
 	// Refuse if /proc became unavailable or its domain changed during the read.
 	after, err := s.procs.Self()
 	if err != nil || !after.identityComplete() || !owner.sameDomain(after) {
-		return refuse("local process domain changed during the check")
+		return refuse(EvidenceDomainChanged)
 	}
 	return owner, nil
 }
