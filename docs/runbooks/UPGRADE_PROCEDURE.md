@@ -51,6 +51,11 @@ as `openwatch` in the host PID namespace, with `/proc` visible. A stopped proces
 termination proof. A missed heartbeat, lost database session or network outage
 is not proof that a process ended.
 
+A hidden or inaccessible process is not proof of termination. A missing
+`/proc/PID/stat` entry alone cannot release an owner. The native check must
+confirm absence with the kernel; uncertainty keeps the attempt unresolved.
+This requires no extra service capabilities.
+
 Do not checkpoint, restore or copy the memory state of OpenWatch processes. This
 includes process checkpoints and VM memory snapshots that could resume an old
 process. These operations are unsupported. The native proof guarantee holds only

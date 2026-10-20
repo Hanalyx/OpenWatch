@@ -6,6 +6,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"syscall"
 )
 
 // LocalProcesses checks processes on this Linux machine through /proc. A
@@ -25,9 +26,22 @@ func (LocalProcesses) Alive(pid int, start string) (bool, error) {
 	if _, err := strconv.ParseUint(start, 10, 64); pid <= 0 || err != nil {
 		return false, errors.New("credprotect: process identity is incomplete")
 	}
+	// The syscall and procfs must name PIDs in the same namespace.
+	if err := checkOwnPIDView(); err != nil {
+		return false, err
+	}
 	got, err := processStart(pid)
 	if errors.Is(err, os.ErrNotExist) {
-		return false, nil
+		// hidepid can make a live process return ENOENT. Signal zero sends
+		// nothing and checks existence without depending on procfs visibility.
+		// Only ESRCH confirms absence. Success, EPERM and every other result
+		// leave the recorded instance uncertain and must refuse proof.
+		if probeErr := syscall.Kill(pid, 0); errors.Is(probeErr, syscall.ESRCH) {
+			return false, nil
+		} else if probeErr != nil {
+			return false, fmt.Errorf("credprotect: confirm process absence: %w", probeErr)
+		}
+		return false, fmt.Errorf("credprotect: process exists but its identity is unreadable: %w", err)
 	}
 	if err != nil {
 		return false, err
@@ -68,11 +82,7 @@ func parseStart(s string) (string, error) {
 // machine or boot identity is an error; a hostname is never a substitute.
 func SelfOwner() (Owner, error) {
 	pid := os.Getpid()
-	status, err := os.ReadFile("/proc/self/status")
-	if err != nil {
-		return Owner{}, err
-	}
-	if err := ownPIDView(string(status), pid); err != nil {
+	if err := checkOwnPIDView(); err != nil {
 		return Owner{}, err
 	}
 	machine, err := os.ReadFile("/etc/machine-id")
@@ -103,6 +113,14 @@ func SelfOwner() (Owner, error) {
 		return Owner{}, fmt.Errorf("credprotect: own start time: %w", err)
 	}
 	return Owner{Machine: machineID, BootID: bootID, PIDNamespace: namespace, PID: pid, Start: start}, nil
+}
+
+func checkOwnPIDView() error {
+	status, err := os.ReadFile("/proc/self/status")
+	if err != nil {
+		return err
+	}
+	return ownPIDView(string(status), os.Getpid())
 }
 
 // NSpid lists PIDs relative to the procfs mount's namespace and descendants.
