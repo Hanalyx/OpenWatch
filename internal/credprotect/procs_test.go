@@ -20,8 +20,8 @@ func TestLocalProcesses(t *testing.T) {
 			t.Fatal(err)
 		}
 		p := LocalProcesses{}
-		if self.Machine == "" || self.Machine != p.Machine() {
-			t.Fatalf("machine %q, want %q", self.Machine, p.Machine())
+		if !self.identityComplete() {
+			t.Fatalf("incomplete local identity: %+v", self)
 		}
 		if alive, err := p.Alive(self.PID, self.Start); err != nil || !alive {
 			t.Fatalf("this process is not alive: %v, %v", alive, err)
@@ -46,5 +46,22 @@ func TestProcessStartParsesAroundTheCommandName(t *testing.T) {
 	got, err := parseStart(stat)
 	if err != nil || got != "777" {
 		t.Fatalf("start = %q, %v; want 777", got, err)
+	}
+}
+
+func TestNativeProcViewRefusesUnknownNamespace(t *testing.T) {
+	for _, status := range []string{"", "Name:\topenwatch\n", "NSpid:\t9\n", "NSpid:\t900 9\n", "NSpid:\tgarbage\n"} {
+		if err := ownPIDView(status, 42); err == nil {
+			t.Fatalf("untrusted proc view accepted: %q", status)
+		}
+	}
+	if err := ownPIDView("Name:\topenwatch\nNSpid:\t42\n", 42); err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range []string{"", "42 (no fields)", "42 broken",
+		"42 (name) S 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 bad 19 20"} {
+		if _, err := parseStart(s); err == nil {
+			t.Fatalf("malformed stat accepted: %q", s)
+		}
 	}
 }

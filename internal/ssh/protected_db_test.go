@@ -36,6 +36,7 @@ type protectedFixture struct {
 	keyring fingerprint.Keyring
 	credID  uuid.UUID
 	hostID  uuid.UUID
+	owner   credprotect.Owner
 }
 
 func newProtectedFixture(t *testing.T, username string) *protectedFixture {
@@ -44,7 +45,7 @@ func newProtectedFixture(t *testing.T, username string) *protectedFixture {
 	ctx := context.Background()
 	for _, q := range []string{
 		`TRUNCATE credprotect_verified_secrets, credprotect_verification_requests, credprotect_recoveries,
-		          credprotect_submissions, credprotect_restrictions, credprotect_credential_classes,
+		          credprotect_submissions, credprotect_owner_registrations, credprotect_restrictions, credprotect_credential_classes,
 		          credprotect_directory_bindings, credprotect_directory_resolutions, credprotect_identities CASCADE`,
 		`TRUNCATE credprotect_fingerprint_keys`,
 		`DELETE FROM credprotect_keyring`,
@@ -72,6 +73,10 @@ func newProtectedFixture(t *testing.T, username string) *protectedFixture {
 	}
 	f := &protectedFixture{pool: pool, store: credprotect.New(pool), keyring: kr,
 		credID: uuid.Must(uuid.NewV7()), hostID: uuid.Must(uuid.NewV7())}
+	f.owner, err = f.store.RegisterOwner(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
 	user := uuid.Must(uuid.NewV7())
 	for _, q := range []struct {
 		sql  string
@@ -97,7 +102,7 @@ func (f *protectedFixture) opts(stored *credential.Credential, kind credprotect.
 	return ProtectedOptions{
 		Mode: ModeTOFU, Timeout: 5 * time.Second,
 		Protection: f.store, CredentialID: f.credID, HostID: f.hostID,
-		Secret: SecretKindPassword, Keyring: f.keyring, Kind: kind,
+		Secret: SecretKindPassword, Keyring: f.keyring, Kind: kind, Owner: f.owner,
 		Current: func(context.Context, credprotect.Reader) (*credential.Credential, error) {
 			c := *stored
 			return &c, nil

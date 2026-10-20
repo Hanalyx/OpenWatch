@@ -366,9 +366,10 @@ func (s *Store) expireLocked(ctx context.Context, tx pgx.Tx, r submissionRow, no
 }
 
 // ReleaseIfTerminated releases a submission's slot, and its count in o,
-// when its owner ran on this machine and that process no longer exists
-// (spec C-08). If no outcome was recorded, it records unknown first, with
-// its restrictive effects, so the slot is never freed while a possible
+// when a same-domain kernel check proves its registered owner absent
+// (spec C-08, C-24). Checkpoint and restore are unsupported. If no outcome
+// was recorded, it records unknown first, with its restrictive effects,
+// so the slot is never freed while a possible
 // rejection is unrecorded. It returns ErrNotTerminated when it cannot
 // verify that the owner has ended.
 func (s *Store) ReleaseIfTerminated(ctx context.Context, id uuid.UUID) (Result, error) {
@@ -385,15 +386,9 @@ func (s *Store) ReleaseIfTerminated(ctx context.Context, id uuid.UUID) (Result, 
 		if r.ended {
 			return nil
 		}
-		if r.ownerMachine != s.procs.Machine() {
-			return fmt.Errorf("%w: the owner ran on another machine", ErrNotTerminated)
-		}
-		alive, err := s.procs.Alive(r.ownerPID, r.ownerStart)
+		owner, err := s.nativeAbsence(ctx, tx, r)
 		if err != nil {
-			return fmt.Errorf("%w: %w", ErrNotTerminated, err)
-		}
-		if alive {
-			return fmt.Errorf("%w: the owner is still running", ErrNotTerminated)
+			return err
 		}
 		now, err := s.now(ctx, tx)
 		if err != nil {
@@ -413,6 +408,13 @@ func (s *Store) ReleaseIfTerminated(ctx context.Context, id uuid.UUID) (Result, 
 			UPDATE credprotect_submissions SET slot_held = false, ended_at = $2, ended_reason = 'termination'
 			 WHERE id = $1`, id, now); err != nil {
 			return fmt.Errorf("credprotect: release slot: %w", err)
+		}
+		if _, err := tx.Exec(ctx, `
+            INSERT INTO credprotect_termination_proofs
+                (submission_id, owner_registration_id, source, machine_id, boot_id, pid_namespace, proved_at)
+            VALUES ($1, $2, 'native_proc', $3, $4, $5, $6)`,
+			id, owner.Registration, owner.Machine, owner.BootID, owner.PIDNamespace, now); err != nil {
+			return fmt.Errorf("credprotect: record native proof: %w", err)
 		}
 		res.Released = true
 		return nil

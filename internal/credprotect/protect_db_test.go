@@ -710,18 +710,10 @@ func (f *fixture) slotHeld(id uuid.UUID) bool {
 	return f.count(`SELECT CASE WHEN slot_held THEN 1 ELSE 0 END FROM credprotect_submissions WHERE id = $1`, id) == 1
 }
 
-func (f *fixture) setOwnerMachine(id uuid.UUID, m string) {
-	f.t.Helper()
-	if _, err := f.pool.Exec(context.Background(),
-		`UPDATE credprotect_submissions SET owner_machine = $2 WHERE id = $1`, id, m); err != nil {
-		f.t.Fatal(err)
-	}
-}
-
 // failingProcs cannot determine whether a process exists.
 type failingProcs struct{}
 
-func (failingProcs) Machine() string { return "m1" }
+func (failingProcs) Self() (Owner, error) { return owner, nil }
 func (failingProcs) Alive(int, string) (bool, error) {
 	return false, errors.New("cannot read the process table")
 }
@@ -750,8 +742,10 @@ func TestSlots(t *testing.T) {
 			t.Fatal("expiry released the slot")
 		}
 		f.procs.kill(4242)
-		f.setOwnerMachine(w1.ID, "m2")
-		_, err := f.store.ReleaseIfTerminated(ctx, w1.ID)
+		foreign := owner
+		foreign.Machine = "m2"
+		observer := New(f.pool, WithClock(f.clock), WithProcesses(&fakeProcs{identity: &foreign}))
+		_, err := observer.ReleaseIfTerminated(ctx, w1.ID)
 		f.wantRefused(err, ErrNotTerminated)
 		f.wantRefused(f.store.Override(ctx, w1.ID, f.user, "", true), ErrOverride)
 		f.wantRefused(f.store.Override(ctx, w1.ID, f.user, "host unreachable", false), ErrOverride)

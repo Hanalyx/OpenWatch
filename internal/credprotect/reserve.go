@@ -94,6 +94,9 @@ func (s *Store) Reserve(ctx context.Context, r Request) (Submission, error) {
 		if err != nil {
 			return err
 		}
+		if err := registeredOwner(ctx, tx, r.Owner); err != nil {
+			return err
+		}
 		if err := checkKeyring(ctx, tx, r.Secret); err != nil {
 			return err
 		}
@@ -172,12 +175,12 @@ func (s *Store) Reserve(ctx context.Context, r Request) (Submission, error) {
 			INSERT INTO credprotect_submissions
 			       (id, identity_id, class, username, credential_id, host_id, kind, stage, secret_kind,
 			        alias_key_ids, alias_ids, owner_machine, owner_pid, owner_start, reserved_at, deadline, snapshot,
-			        slot_held, verification_origin, verification_request_id, fence_tracking)
+			        slot_held, verification_origin, verification_request_id, fence_tracking, owner_registration_id)
 			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, true, $18, $19,
-			        'unpassed')`,
+			        'unpassed', $20)`,
 			sub.ID, t.scope, string(t.class), username, r.CredentialID, r.HostID, string(r.Kind), r.Stage,
 			string(r.Secret.Kind), keys, ids, r.Owner.Machine, r.Owner.PID, r.Owner.Start, now, sub.Deadline,
-			sub.Snapshot, origin, requestID)
+			sub.Snapshot, origin, requestID, r.Owner.Registration)
 		// The conflict check above already covers the scope's own slot under
 		// the username's lock; uq_credprotect_submissions_slot backs it as a
 		// database invariant, and if it ever fires the error refuses too.
@@ -245,26 +248,27 @@ type Current struct {
 
 // submissionRow is a submission as stored.
 type submissionRow struct {
-	id           uuid.UUID
-	identity     uuid.UUID
-	class        Class
-	username     string
-	credentialID *uuid.UUID
-	hostID       *uuid.UUID
-	kind         Kind
-	secret       Secret
-	ownerMachine string
-	ownerPID     int
-	ownerStart   string
-	deadline     time.Time
-	snapshot     []uuid.UUID
-	slotHeld     bool
-	ended        bool
-	overridden   bool
-	outcome      *string
-	outcomeBy    *string
-	lateOutcome  *string
-	tracking     string
+	id                uuid.UUID
+	identity          uuid.UUID
+	class             Class
+	username          string
+	credentialID      *uuid.UUID
+	hostID            *uuid.UUID
+	kind              Kind
+	secret            Secret
+	ownerMachine      string
+	ownerPID          int
+	ownerStart        string
+	ownerRegistration *uuid.UUID
+	deadline          time.Time
+	snapshot          []uuid.UUID
+	slotHeld          bool
+	ended             bool
+	overridden        bool
+	outcome           *string
+	outcomeBy         *string
+	lateOutcome       *string
+	tracking          string
 	// origin and request: a verification's origin and, for an operator
 	// follow-up, its request (spec C-18). NULL for legacy rows.
 	origin  *string
@@ -293,11 +297,11 @@ func lockSubmission(ctx context.Context, tx pgx.Tx, id uuid.UUID) (submissionRow
 		SELECT id, identity_id, class, username, credential_id, host_id, kind, secret_kind, alias_key_ids, alias_ids,
 		       owner_machine, owner_pid, owner_start, deadline, snapshot, slot_held,
 		       ended_at IS NOT NULL, overridden_at IS NOT NULL, outcome, outcome_by, late_outcome,
-		       verification_origin, verification_request_id, fence_tracking
+		       verification_origin, verification_request_id, fence_tracking, owner_registration_id
 		  FROM credprotect_submissions WHERE id = $1 FOR UPDATE`, id).Scan(
 		&r.id, &r.identity, &r.class, &r.username, &r.credentialID, &r.hostID, &r.kind, &secretKind, &keyIDs, &ids,
 		&r.ownerMachine, &r.ownerPID, &r.ownerStart, &r.deadline, &r.snapshot, &r.slotHeld,
-		&r.ended, &r.overridden, &r.outcome, &r.outcomeBy, &r.lateOutcome, &r.origin, &r.request, &r.tracking)
+		&r.ended, &r.overridden, &r.outcome, &r.outcomeBy, &r.lateOutcome, &r.origin, &r.request, &r.tracking, &r.ownerRegistration)
 	if err != nil {
 		return submissionRow{}, fmt.Errorf("credprotect: read submission: %w", err)
 	}

@@ -178,6 +178,18 @@ var registry = []Policy{
 		Reason: reasonCredentialProtection,
 	},
 	{
+		Table: "credprotect_owner_registrations",
+		State: StateNever,
+		Reason: "Never swept: native proofs name an execution registration. " +
+			"Conflicting boot registrations refuse later native proofs. Spec system-credential-protection C-24.",
+	},
+	{
+		Table: "credprotect_termination_proofs",
+		State: StateNever,
+		Reason: "Never swept: native termination evidence supports recovery prerequisites. " +
+			"Deleting it would remove evidence required by recovery. Spec system-credential-protection C-24.",
+	},
+	{
 		Table: "credprotect_untransmittable_proofs",
 		State: StateNever,
 		Reason: "Never swept: the proof is a recorded recovery prerequisite. " +

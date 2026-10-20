@@ -39,11 +39,19 @@ func (c *fakeClock) Advance(d time.Duration) {
 // fakeProcs is a controlled process table: machine m1, with the PIDs in
 // alive running.
 type fakeProcs struct {
-	mu    sync.Mutex
-	alive map[int]string
+	mu       sync.Mutex
+	alive    map[int]string
+	identity *Owner
 }
 
-func (p *fakeProcs) Machine() string { return "m1" }
+func (p *fakeProcs) Self() (Owner, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.identity != nil {
+		return *p.identity, nil
+	}
+	return Owner{Machine: "m1", BootID: "b1", PIDNamespace: "pid:[1]", PID: 4242, Start: "100"}, nil
+}
 
 func (p *fakeProcs) Alive(pid int, start string) (bool, error) {
 	p.mu.Lock()
@@ -73,7 +81,7 @@ func newFixture(t *testing.T) *fixture {
 	ctx := context.Background()
 	for _, table := range []string{
 		"credprotect_verified_secrets", "credprotect_verification_requests", "credprotect_recoveries",
-		"credprotect_submissions", "credprotect_restrictions", "credprotect_credential_classes",
+		"credprotect_submissions", "credprotect_owner_registrations", "credprotect_restrictions", "credprotect_credential_classes",
 		"credprotect_directory_bindings", "credprotect_directory_resolutions", "credprotect_identities",
 	} {
 		if _, err := pool.Exec(ctx, "TRUNCATE "+table+" CASCADE"); err != nil {
@@ -88,6 +96,11 @@ func newFixture(t *testing.T) *fixture {
 		procs: &fakeProcs{alive: map[int]string{4242: "100"}},
 	}
 	f.store = New(pool, WithClock(f.clock), WithProcesses(f.procs))
+	var err error
+	owner, err = f.store.RegisterOwner(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
 	f.user = uuid.Must(uuid.NewV7())
 	if _, err := pool.Exec(ctx, `INSERT INTO users (id, username, email, password_hash) VALUES ($1, $2, $3, $4)`,
 		f.user, "cp-"+f.user.String(), f.user.String()+"@example.com", "argon2id$dummy"); err != nil { // pragma: allowlist secret
@@ -255,7 +268,7 @@ func pw(n byte) Secret {
 	return Secret{Kind: SecretPassword, Keyring: fixtureKeyring.keyring.Snapshot(), Aliases: []Alias{a}}
 }
 
-var owner = Owner{Machine: "m1", PID: 4242, Start: "100"}
+var owner Owner
 
 func (f *fixture) req(cred, host uuid.UUID, s Secret, kind Kind) Request {
 	return Request{CredentialID: cred, HostID: host, Secret: s, Kind: kind, Stage: "ssh", Owner: owner,

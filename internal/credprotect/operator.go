@@ -153,6 +153,9 @@ func (s *Store) RequestVerification(ctx context.Context, credentialID, hostID uu
 				p = PrerequisiteOwner
 			case u.endedReason != nil && *u.endedReason == PrerequisiteTermination:
 				p = PrerequisiteTermination
+				if err := prerequisiteHolds(ctx, tx, u.id, p); err != nil {
+					return err
+				}
 			case u.endedReason != nil && *u.endedReason == PrerequisiteUntransmittable:
 				p = PrerequisiteUntransmittable
 				if err := prerequisiteHolds(ctx, tx, u.id, p); err != nil {

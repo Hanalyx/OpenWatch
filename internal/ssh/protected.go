@@ -97,7 +97,9 @@ type ProtectedOptions struct {
 	PasswordMethod string
 	// Kind is the submission's kind; empty means credprotect.KindOrdinary.
 	Kind credprotect.Kind
-	// Owner holds the reservation; empty means this process.
+	// Owner holds the reservation. With credprotect.Store, supply the
+	// process's startup RegisterOwner result. Empty captures an unregistered
+	// local identity, which that store refuses.
 	Owner credprotect.Owner
 	// TTL is the reservation's lifetime; zero means Timeout plus
 	// DefaultReservationMargin. It never ends before the dial's bound.

@@ -134,8 +134,26 @@ func prerequisiteHolds(ctx context.Context, tx pgx.Tx, initial uuid.UUID, prereq
 		return fmt.Errorf("credprotect: read initial attempt: %w", err)
 	}
 	switch prerequisite {
-	case PrerequisiteOwner, PrerequisiteTermination:
+	case PrerequisiteOwner:
 		if endedReason != nil && *endedReason == prerequisite {
+			return nil
+		}
+	case PrerequisiteTermination:
+		var proved bool
+		err := tx.QueryRow(ctx, `SELECT EXISTS (
+            SELECT 1 FROM credprotect_termination_proofs p
+            JOIN credprotect_submissions s ON s.id = p.submission_id
+            JOIN credprotect_owner_registrations o ON o.id = p.owner_registration_id
+            WHERE s.id = $1 AND s.ended_reason = 'termination'
+                AND s.ended_at IS NOT NULL AND NOT s.slot_held
+                AND s.owner_registration_id = p.owner_registration_id AND p.source = 'native_proc'
+                AND p.proved_at = s.ended_at
+                AND p.machine_id = o.machine_id AND p.boot_id = o.boot_id AND p.pid_namespace = o.pid_namespace
+                AND s.owner_machine = o.machine_id AND s.owner_pid = o.pid AND s.owner_start = o.start_time)`, initial).Scan(&proved)
+		if err != nil {
+			return fmt.Errorf("credprotect: read termination proof: %w", err)
+		}
+		if proved {
 			return nil
 		}
 	case PrerequisiteOverride:

@@ -42,6 +42,28 @@ upgrade. Keep each remaining instance stopped until its packages match the targe
 version. Start additional processes only on that same version. Apply this rule
 when downgrading too; see [Rollback](#rollback) for the protection limits.
 
+### Native owner recovery limits
+
+Native owner recovery reads the kernel's `/proc` on the same machine, boot and
+PID namespace as the registered process. It supports the native service running
+as `openwatch` in the host PID namespace, with `/proc` visible. A stopped process
+(SIGSTOP), or a frozen cgroup, remains present and cannot be released by a
+termination proof. A missed heartbeat, lost database session or network outage
+is not proof that a process ended.
+
+Do not checkpoint, restore or copy the memory state of OpenWatch processes. This
+includes process checkpoints and VM memory snapshots that could resume an old
+process. These operations are unsupported. The native proof guarantee holds only
+without checkpoint, restore or memory clones.
+
+A reboot or machine loss alone cannot prove that an owner that passed its fence
+has ended. Such an attempt stays unresolved unless an accepted proof applies.
+Legacy owner records with no boot ID or PID namespace cannot gain those fields
+from the current host. Conflicting boot registrations for one machine ID refuse
+native proof. Registrations and proofs do not expire by age. Do not delete them
+to clear an unresolved attempt. Optional container and platform proof sources
+require a separate reviewed design; they are not available here.
+
 ## Quick upgrade (automatic, recommended)
 
 > **Before you start**

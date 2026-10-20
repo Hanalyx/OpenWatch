@@ -201,18 +201,26 @@ func (o Outcome) restrictive() bool {
 	return false
 }
 
-// Owner identifies the process that holds a reservation, so a slot can be
-// released when that process is verified gone.
+// Owner binds a reservation to a registered execution instance. RegisterOwner
+// reads the local kernel identity and supplies the random registration ID.
 type Owner struct {
-	Machine string
-	PID     int
-	Start   string
+	Registration uuid.UUID
+	Machine      string
+	BootID       string
+	PIDNamespace string
+	PID          int
+	Start        string
 }
 
-// complete reports whether the owner can later be checked for termination:
-// without all three parts, a process's identity is indeterminate, and an
-// indeterminate owner is never taken as proof that an attempt ended.
-func (o Owner) complete() bool { return o.Machine != "" && o.PID > 0 && o.Start != "" }
+func (o Owner) identityComplete() bool {
+	return o.Machine != "" && o.BootID != "" && o.PIDNamespace != "" && o.PID > 0 && o.Start != ""
+}
+
+func (o Owner) complete() bool { return o.Registration != uuid.Nil && o.identityComplete() }
+
+func (o Owner) sameDomain(other Owner) bool {
+	return o.Machine == other.Machine && o.BootID == other.BootID && o.PIDNamespace == other.PIDNamespace
+}
 
 // clock replaces the database's clock. Only tests can set one: the option
 // that does is in a _test.go file, so no production build can select it. A
@@ -223,8 +231,8 @@ type clock interface {
 
 // Processes answers whether a process still exists on this machine.
 type Processes interface {
-	// Machine identifies this machine, as recorded in Owner.Machine.
-	Machine() string
+	// Self reads this process and the domain in which Alive observes PIDs.
+	Self() (Owner, error)
 	// Alive reports whether a process with this PID and start time exists.
 	Alive(pid int, start string) (bool, error)
 }

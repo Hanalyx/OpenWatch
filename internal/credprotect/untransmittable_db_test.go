@@ -42,7 +42,7 @@ func (f *fixture) releaseSnapshot() map[string]string {
 	out := map[string]string{}
 	for _, table := range []string{"credprotect_submissions", "credprotect_restrictions",
 		"credprotect_recoveries", "credprotect_verification_requests", "credprotect_verified_secrets",
-		"credprotect_untransmittable_proofs"} {
+		"credprotect_untransmittable_proofs", "credprotect_owner_registrations", "credprotect_termination_proofs"} {
 		var rows string
 		if err := f.pool.QueryRow(context.Background(), `SELECT COALESCE(jsonb_agg(to_jsonb(x)
 			ORDER BY to_jsonb(x)::text), '[]')::text FROM `+table+` x`).Scan(&rows); err != nil {
