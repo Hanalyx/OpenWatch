@@ -1,0 +1,127 @@
+package ssh
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"slices"
+
+	cryptossh "golang.org/x/crypto/ssh"
+)
+
+func invocationExec(ctx context.Context, client *cryptossh.Client, d invocationData, password, verify bool, secret func() (string, error)) (*sudoExchange, error) {
+	x := &sudoExchange{out: sudoCapture{limit: int(d.limits.StdoutBytes)}, exit: -1, verifiedOnly: verify}
+	x.prompt.capture.limit = int(d.limits.StderrBytes)
+	nonce := ""
+	var err error
+	if d.text[22] != "none" {
+		nonce, err = sudoNonce()
+		if err != nil {
+			return x, err
+		}
+	}
+	flags := slices.Clone(d.flags)
+	if password {
+		x.prompt.token = "OWPROMPT-" + nonce + ":"
+		flags[3] = x.prompt.token
+	}
+	args := append([]string{d.text[14]}, flags...)
+	switch d.text[13] {
+	case "direct":
+		args = append(args, d.text[23])
+		args = append(args, d.args...)
+	case "shell":
+		x.marker = "OWEXEC-" + nonce + "\n"
+		args = append(args, d.text[25], "-c", d.text[26], "ow-exec", nonce, d.text[27], d.text[28])
+		args = append(args, d.args...)
+	case "none":
+		if !verify {
+			return x, ErrInvalidInvocation
+		}
+	default:
+		return x, ErrInvalidInvocation
+	}
+	// A failed launch can still leave remote work unresolved. Close the owned
+	// transport before returning whenever terminal capture is not complete.
+	// Do not rely on the context callback after its deferred stop removes it.
+	defer func() {
+		if !x.complete {
+			_ = client.Close()
+		}
+	}()
+	stop := context.AfterFunc(ctx, func() { _ = client.Close() })
+	defer stop()
+	if err := ctx.Err(); err != nil {
+		return x, err
+	}
+	session, err := client.NewSession()
+	if err != nil {
+		return x, err
+	}
+	defer func() { _ = session.Close() }()
+	stdin, err := session.StdinPipe()
+	if err != nil {
+		return x, err
+	}
+	defer func() { _ = stdin.Close() }()
+	x.prompt.stdin = stdin
+	x.prompt.secret = secret
+	x.prompt.abort = func() { _ = client.Close() }
+	stdout, err := session.StdoutPipe()
+	if err != nil {
+		return x, err
+	}
+	stderr, err := session.StderrPipe()
+	if err != nil {
+		return x, err
+	}
+	x.invoked = true
+	if err = session.Start(sudoArgv(args...)); err != nil {
+		return x, err
+	}
+	if !password {
+		_ = stdin.Close()
+	}
+	reads := make(chan error, 2)
+	go func() { _, e := io.Copy(&x.out, stdout); reads <- e }()
+	go func() { _, e := io.Copy(&x.prompt, stderr); reads <- e }()
+	err = session.Wait()
+	readErr := errors.Join(<-reads, <-reads)
+	var status *cryptossh.ExitError
+	switch {
+	case err == nil:
+		x.exit = 0
+		x.complete = true
+	case errors.As(err, &status):
+		// ExitError may synthesize 128+signal without an exit-status packet.
+		// Its public API does not expose the origin when a signal is present.
+		// Keep that raw status unknown and preserve the typed error below.
+		if status.Signal() == "" {
+			x.exit = status.ExitStatus()
+			x.complete = true
+		}
+	}
+	if x.out.truncated || x.prompt.capture.truncated || x.prompt.err != nil || readErr != nil || ctx.Err() != nil {
+		x.complete = false
+	}
+	if x.complete {
+		if _, _, e := client.SendRequest("keepalive@openssh.com", true, nil); e != nil {
+			x.complete = false
+			return x, fmt.Errorf("ssh: confirm invocation transport: %w", e)
+		}
+	}
+	if x.prompt.err != nil {
+		return x, x.prompt.err
+	}
+	if readErr != nil {
+		return x, readErr
+	}
+	if ctx.Err() != nil {
+		return x, ctx.Err()
+	}
+	if !x.complete && err == nil {
+		err = errors.New("ssh: incomplete invocation capture")
+	}
+	return x, err
+}

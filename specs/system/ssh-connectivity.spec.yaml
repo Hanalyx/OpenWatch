@@ -220,6 +220,120 @@ spec:
       type: technical
       enforcement: error
 
+
+    - id: C-17
+      description: >-
+        The new SudoSession path uses opaque, session-bound command and
+        verification descriptors. Direct form uses an absolute executable
+        and exact ordered argv. Shell form uses the pinned marker wrapper
+        and exact script/positional args. Target root is explicit. SSH
+        carries a string quoted by posix-single-quote/v1: single-quote every
+        token, replace an embedded quote with the five bytes consisting of
+        single quote, double quote, single quote, double quote, single
+        quote, and join tokens with one ASCII space. No elevated shell is
+        added to direct execution. The remote shell must meet the reviewed
+        POSIX contract. No path lookup, NUL, unknown policy, default limit
+        or form/mode retry is permitted. Format openwatch/sudo-invocation/v1
+        hashes the header hex 4f575355444f0001, then 29 strings in this
+        order: purpose, manifest_id, manifest_version, entry_id, source_pin,
+        consumer, operation, exit_contract, host_uuid, username, target,
+        endpoint_ip, mode, form, sudo_executable, sudo_flag_policy,
+        serializer, remote_shell_profile, environment_policy, cwd_policy,
+        pty_policy, stdin_policy, nonce_policy, executable, wrapper_id,
+        shell_executable, wrapper_bytes, script_bytes, script_argv0. Strings
+        use a U32 big-endian byte length followed by exact bytes. Next
+        encode arrays sudo_flags and args: U32 count then each length-
+        prefixed string. Finally encode endpoint_port U32, timeout_ms U64,
+        stdout_bytes U32, stderr_bytes U32, all big-endian. Empty fields
+        remain present, with no padding or trailing bytes. Host UUID is
+        canonical lowercase, IP is netip.Unmap().String() without a zone;
+        account bytes are not normalized. Check lengths, counts, total
+        allocation, duration with reservation margin and capture limits
+        before casting or allocation. Fixed vectors in testdata/sudo-
+        invocation-v1.json are normative expectations, not catalog approval.
+        Source pin includes manifest provenance: openwatch:<full-
+        commit>:commands-sha256:<hash>, or
+        kensa:<version>:module-h1:<payload>:corpus-sha256:<hash>. Source
+        content hash uses OWSUDO-SOURCES/v1 plus zero, U32 file count, then
+        sorted root-relative S(path) and raw SHA-256(file). The source lock
+        is compiled; acceptance verifies it against actual files, module
+        checksum and the full corpus. Runtime neither fetches sources nor
+        generates approved pins. Cached command flags are [-n,-u,root,--];
+        password command flags [-k,-S,-p,@prompt,-u,root,--]; verification
+        flags [-k,-S,-p,@prompt,-u,root,-v]. No extra flags. Fixed policy
+        identifiers are sudo-argv/v1, posix-single-quote/v1, posix-sh-
+        exec/v1, inherit-login-env/v1, login-home/v1, no-pty/v1. No
+        environment override, PTY, cd prefix or sudo -D is allowed. Cached
+        direct uses stdin eof/v1 and no nonce. Password uses one-password-
+        line-then-eof/v1. Shell or password work uses hex128-lower/v1, 16
+        cryptographic random bytes as 32 lowercase hex. Only flags index 3
+        @prompt and the fixed shell nonce argument vary per exchange. The
+        prompt is OWPROMPT-<nonce>:. Shell uses /bin/sh -c wrapper, ow-exec,
+        nonce, script, ow-command, args. The exact wrapper is printf
+        'OWEXEC-%s\n' "$1" >&2 && shift && exec /bin/sh -c "$@". Nonces,
+        credentials and fingerprints are not stable hash inputs. Host
+        evidence must cover the actual invocation; no wildcard host grant is
+        inferred. Equal hashes never waive P6-02 revisions or session
+        ownership.
+      type: technical
+      enforcement: error
+    - id: C-18
+      description: >-
+        A private compiled reviewed catalog owns source lock, entry, exact
+        input, consumer, operation, form, exit meaning and mode eligibility.
+        No public raw descriptor factory or runtime registration exists.
+        Inventory cannot grant password admission. Production catalog
+        validation and fixture tests use the same private validator and
+        exact lookup. Unknown/stale pins, changed input, forged labels,
+        zero/foreign descriptors and altered resolved fields refuse before
+        reservation or command session. Session owns the checked account,
+        registered owner and exclusively used connection; descriptors own
+        mode and positive reviewed timeout/capture bounds. Cached mode
+        rejects supplied password material and reserves none. Password
+        preparation must match the complete account and method. Run
+        hardcodes ordinary admission; Verify has its own built-in entry,
+        descriptor, digest-bound profile and verification admission, never
+        arbitrary commands. Profile provider is trusted composition, not
+        user input. Exact format/digest, host, username, root target,
+        evidence ID, expiry, one try, one PAM failure and invoking-user
+        properties are checked before admission and at both fences. Missing
+        profiles permit cached work only. Both password fences and
+        settlement remain mandatory. Results separate raw bounded output,
+        nullable exit, complete capture, execution evidence, password write
+        and settlement. Pre-launch refusal is not_started; launched
+        uncertainty is not_established and cannot settle as not_submitted
+        merely because no password was written. Preserve unknown and
+        unsupported_profile rules. Legacy ProtectedSudo and its string
+        profile remain unchanged and cannot feed or receive fallback from
+        this API. Durable profiles, epochs, database-time expiry and
+        revocation belong to later work. No production consumer is
+        activated.
+      type: technical
+      enforcement: error
+    - id: C-19
+      description: >-
+        Cached direct nonzero cannot prove execution or compliance,
+        regardless of diagnostic text or permission listing. Preserve raw
+        evidence with ErrExecutionNotEstablished. Cached direct zero needs
+        complete capture and a received status. A trusted shell marker with
+        complete output preserves an ordinary negative answer without
+        claiming auth rejection. Cache/NOPASSWD never verifies stored
+        password. Direct password commands require ACTIVE ordinary
+        admission, an exact profile and a reviewed zero-or-error entry.
+        Direct password Kensa checks and capability probes remain excluded
+        even with a profile. Password sent plus direct nonzero is
+        unsuccessful, not rejected; incomplete launched evidence is unknown.
+        A second nonce prompt is unsupported_profile. No automatic mode/form
+        retry follows denial, command error, lost capture or cancellation.
+        An unresolved exchange, including launch errors or absent terminal
+        status, closes its owned connection before returning. A signal-derived
+        code is not a received numeric status; retain the typed signal error
+        and leave raw status unknown when its origin cannot be established.
+        No new host grants or claim of full runtime/OS coverage follows from
+        this enabler.
+      type: technical
+      enforcement: error
+
   acceptance_criteria:
     - id: AC-01
       description: Dial against a reachable test SSH server with a valid password credential completes the handshake within 1 second.
@@ -507,3 +621,96 @@ spec:
         reader.
       priority: critical
       references_constraints: [C-16]
+
+    - id: AC-44
+      description: >-
+        Actual received direct argv preserves spaces, empty values, quotes,
+        newlines and metacharacters under a command-only sudo rule that
+        denies a shell.
+      priority: critical
+      references_constraints: [C-17]
+
+    - id: AC-45
+      description: >-
+        Explicit shell preserves exact script and positional arguments. A
+        changed form never retries a command.
+      priority: critical
+      references_constraints: [C-17, C-19]
+
+    - id: AC-46
+      description: >-
+        All 21 fixed byte/hash vectors match. Every field position,
+        provenance, option, wrapper and context is bound. Array and empty
+        boundaries differ. Checked overflow and invalid limits refuse before
+        effects. Hash identity alone does not admit a catalog entry.
+      priority: critical
+      references_constraints: [C-17]
+
+    - id: AC-47
+      description: >-
+        Real catalog lookup rejects zero/foreign descriptors, unknown or
+        stale pins, changed input, wrong account/method, invalid limits and
+        cached password input before reservation/session. Caller slice
+        mutation cannot change a resolved descriptor.
+      priority: critical
+      references_constraints: [C-18]
+
+    - id: AC-48
+      description: >-
+        Root target is explicit. Other targets, wrong command paths and
+        unauthorized arguments refuse without changing form or host policy.
+      priority: critical
+      references_constraints: [C-17, C-19]
+
+    - id: AC-49
+      description: >-
+        Direct nonzero stays not established. Real catalog validation and
+        lookup reject forged consumer/operation/form/exit semantics;
+        profiles cannot override check exclusion.
+      priority: critical
+      references_constraints: [C-18, C-19]
+
+    - id: AC-50
+      description: >-
+        Successful permission listing cannot authorize later execution after
+        policy change, missing executable or timestamp expiry. Both listpw
+        directions are covered.
+      priority: critical
+      references_constraints: [C-19]
+
+    - id: AC-51
+      description: >-
+        Lost, split or truncated capture cannot establish an answer or cause
+        mode/form replay. Split complete prompts still permit at most one
+        password write. An unresolved exchange closes its owned connection
+        before returning and prevents later work on that connection. Healthy
+        completed exchanges remain sequentially reusable. Signal-only replies
+        leave raw exit status unknown and preserve typed signal evidence;
+        actual numeric statuses, including signal-like values, remain intact.
+      priority: critical
+      references_constraints: [C-18, C-19]
+
+    - id: AC-52
+      description: >-
+        An authorized shell marker and complete normal nonzero result retain
+        the negative answer. Cache and NOPASSWD cannot verify a password.
+        Incomplete capture forbids an established answer.
+      priority: critical
+      references_constraints: [C-18, C-19]
+
+    - id: AC-53
+      description: >-
+        Chosen mode never falls back after denial, command failure or
+        cancellation. A state-changing counter runs at most once.
+      priority: critical
+      references_constraints: [C-19]
+
+    - id: AC-54
+      description: >-
+        Direct password work retains both fences and settlement; nonzero is
+        unsuccessful. Run reserves ordinary work only; Verify uses its own
+        entry/type/profile and verification admission. Commands cannot spend
+        verification allowance. Legacy string profiles cannot enter either
+        new path.
+      priority: critical
+      references_constraints: [C-18, C-19]

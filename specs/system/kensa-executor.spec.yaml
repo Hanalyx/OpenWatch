@@ -1,7 +1,7 @@
 spec:
   id: system-kensa-executor
   title: Kensa executor wrapper
-  version: "2.10.1"
+  version: "2.11.0"
   status: approved
   tier: 1
 
@@ -169,6 +169,22 @@ spec:
       type: security
       enforcement: error
 
+
+    - id: C-17
+      description: >-
+        The P6-03a command catalog inventories the pinned engine, full
+        packaged corpus and OpenWatch command sources. Source locks bind
+        exact engine/module/corpus inputs and reviewed entry semantics. A
+        generator is not an approval mechanism. Unknown strings, stale
+        source pins, generated values and forged labels cannot gain password
+        eligibility. Direct password checks/probes are excluded. Source
+        counts distinguish nodes, call sites and runtime coverage. No
+        consumer wiring or production password catalog is approved by this
+        inventory; legacy C-15 transport behavior stays unchanged until
+        consumer integration.
+      type: technical
+      enforcement: error
+
   acceptance_criteria:
     - id: AC-01
       description: executor.Run(ctx, hostID, policyVersion) returns a non-nil *Result on success with one entry per rule that Kensa scanned (rules whose `when:` capability gate didn't match the host are absent — by Kensa's design). Each entry carries rule_id, status, severity, evidence, and framework_refs as framework_id -> list of control ids (all controls preserved when one framework maps the rule more than once).
@@ -260,3 +276,13 @@ spec:
       description: 'Source-inspection — both cmd/openwatch/main.go (serve) and cmd/openwatch/worker.go gate the OPENWATCH_KENSA_RULES_DIR read behind a warning that names it DEVELOPMENT ONLY and references the signed kensa-rules package for production/air-gapped installs; ScanFuncDeps.RulesDir documents that empty selects the kensa-rules package default path.'
       priority: critical
       references_constraints: [C-16]
+
+    - id: AC-24
+      description: >-
+        Real compiled source locks match engine/module checksum, full corpus
+        and OpenWatch source inputs. Real catalog validation/lookup refuses
+        changed pins, unknown/generated strings, unreviewed mappings and
+        forged labels before password admission. Report explicit unsupported
+        coverage; do not infer expanded runtime coverage from static counts.
+      priority: critical
+      references_constraints: [C-17]
