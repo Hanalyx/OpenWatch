@@ -28,7 +28,7 @@ spec:
   # slice 2), entered as never with the same shared reason: the fingerprint
   # keys identify every password in the protection history, so deleting one
   # would make its records unmatchable. The undecided list is unchanged.
-  version: "1.4.0"
+  version: "1.5.0"
   status: approved
   tier: 1
 
@@ -320,6 +320,14 @@ spec:
         state of the decision and pointing at bugs/OW-013.
       type: technical
       enforcement: error
+    - id: C-14
+      description: >-
+        credprotect_classification_events and
+        credprotect_classification_heads are StateNever, with reasons and no
+        TTL/grace. Preserve history after current-class removal and
+        permitted credential deletion.
+      type: security
+      enforcement: error
 
   acceptance_criteria:
     - id: AC-01
@@ -513,3 +521,11 @@ spec:
         while both of them stay green.
       priority: critical
       references_constraints: [C-13, C-06]
+    - id: AC-17
+      description: >-
+        Both classification events and heads are registered StateNever with
+        nonempty reasons and no TTL/grace. A real sweep preserves the A to
+        unconfirmed to B chain and head, along with existing protection,
+        including after permitted credential deletion.
+      priority: critical
+      references_constraints: [C-14]

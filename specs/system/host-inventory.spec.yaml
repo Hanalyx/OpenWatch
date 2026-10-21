@@ -1,7 +1,7 @@
 spec:
   id: system-host-inventory
   title: Host inventory CRUD with soft delete and tags
-  version: "1.0.0"
+  version: "1.1.0"
   status: approved
   tier: 2
 
@@ -58,6 +58,21 @@ spec:
       description: created_by MUST reference a users(id) row that is not soft-deleted at creation time (FK enforces existence; check enforces "not soft-deleted")
       type: technical
       enforcement: error
+    - id: C-06
+      description: >-
+        Database BEFORE INSERT/UPDATE triggers own positive BIGINT
+        auth_revision, initially 1. Hosts bump once for changes to hostname,
+        ip_address, port, username or deleted_at. Credentials bump once for
+        username, auth_method, the three ciphertext columns, is_active,
+        scope or scope_id. NULL-safe no-ops and metadata/default/fact-only
+        changes do not bump. Reject manual counter changes, invalid initial
+        values, primary-key rewrites and overflow. Rollbacks undo bumps.
+        UPDATE-based A to B to A invalidates old snapshots. Identical same-
+        UUID delete/reinsert or restore with live processes is unsupported;
+        revisions alone do not detect it. Supported restore stops every
+        process and discards prepared memory and connections.
+      type: security
+      enforcement: error
 
   acceptance_criteria:
     - id: AC-01
@@ -104,3 +119,24 @@ spec:
       description: SoftDelete sets deleted_at and returns nil; subsequent GetByID returns ErrHostNotFound; the row remains physically present (verifiable via a raw COUNT(*) query on hosts).
       priority: critical
       references_constraints: [C-03]
+    - id: AC-13
+      description: >-
+        Create starts at revision 1; real patch and soft delete bump only
+        for the exact host auth field list, including NULL versus empty
+        username. Metadata and no-op updates do not bump.
+      priority: critical
+      references_constraints: [C-06]
+    - id: AC-14
+      description: >-
+        Target, maintenance, discovery OS facts and monitoring writes
+        preserve auth_revision. They add no protection advisory lock or
+        reverse lock edge.
+      priority: critical
+      references_constraints: [C-06]
+    - id: AC-15
+      description: >-
+        Two committed host override edits A to B to A advance twice. Rolling
+        the changes back restores the original revision. Concurrent edits
+        serialize with monotonic revisions.
+      priority: critical
+      references_constraints: [C-06]

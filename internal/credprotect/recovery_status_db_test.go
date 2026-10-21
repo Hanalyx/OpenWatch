@@ -141,7 +141,7 @@ func TestRecoveryStatus_DegradedAndBound(t *testing.T) {
 		before := f.releaseSnapshot()
 		f.pool.Reset()
 		f.clock.Advance(30 * 24 * time.Hour)
-		restarted := New(f.pool, WithClock(f.clock), WithProcesses(f.procs))
+		restarted := fixtureView(New(f.pool, WithClock(f.clock), WithProcesses(f.procs)), f)
 		after, err := restarted.Status(ctx, c, h, pw(1))
 		if err != nil {
 			t.Fatal(err)
@@ -215,17 +215,17 @@ func TestRecoveryStatus_EvidenceDiagnostics(t *testing.T) {
 				case "absent":
 					f.procs.kill(owner.PID)
 				case "unreadable":
-					db = New(f.pool, WithClock(f.clock), WithProcesses(&statusUnreadableProcs{self: owner}))
+					db = fixtureView(New(f.pool, WithClock(f.clock), WithProcesses(&statusUnreadableProcs{self: owner})), f)
 				case "foreign domain":
 					foreign := owner
 					foreign.BootID = "another-boot"
-					db = New(f.pool, WithClock(f.clock), WithProcesses(&fakeProcs{identity: &foreign}))
+					db = fixtureView(New(f.pool, WithClock(f.clock), WithProcesses(&fakeProcs{identity: &foreign})), f)
 				case "duplicate boot":
 					duplicate := owner
 					duplicate.BootID = "another-boot"
 					f.registeredProcess(duplicate)
 				case "domain changes":
-					db = New(f.pool, WithClock(f.clock), WithProcesses(&changingDomain{owner: owner}))
+					db = fixtureView(New(f.pool, WithClock(f.clock), WithProcesses(&changingDomain{owner: owner})), f)
 				}
 				before := f.releaseSnapshot()
 				st, err := db.Status(context.Background(), c, h, pw(1))
@@ -320,7 +320,7 @@ func TestRecoveryStatus_LiveStoppedOwnerAndLostSessions(t *testing.T) {
 		awaitStopped(t, worker.owner.PID)
 		f.pool.Reset()
 		f.clock.Advance(30 * 24 * time.Hour)
-		db := New(f.pool, WithClock(f.clock))
+		db := fixtureView(New(f.pool, WithClock(f.clock)), f)
 		before := f.releaseSnapshot()
 		st, err := db.Status(context.Background(), c, h, nativeSecret)
 		if err != nil {
@@ -349,7 +349,7 @@ func TestRecoveryStatus_FailuresAndPayloads(t *testing.T) {
 		sub := f.reserve(c, h, pw(1), KindVerification)
 		before := f.releaseSnapshot()
 		for _, committed := range []bool{false, true} {
-			broken := New(commitFault{pool: f.pool, afterCommit: committed}, WithClock(f.clock), WithProcesses(f.procs))
+			broken := fixtureView(New(commitFault{pool: f.pool, afterCommit: committed}, WithClock(f.clock), WithProcesses(f.procs)), f)
 			out, err := broken.Status(context.Background(), c, h, pw(1))
 			if err == nil || !reflect.DeepEqual(out, Status{}) {
 				t.Fatalf("uncertain status: %+v %v", out, err)
@@ -360,7 +360,7 @@ func TestRecoveryStatus_FailuresAndPayloads(t *testing.T) {
 		if out, err := f.store.Status(canceled, c, h, pw(1)); err == nil || !reflect.DeepEqual(out, Status{}) {
 			t.Fatalf("canceled: %+v %v", out, err)
 		}
-		db := New(f.pool, WithClock(f.clock), WithProcesses(&statusUnreadableProcs{self: owner}))
+		db := fixtureView(New(f.pool, WithClock(f.clock), WithProcesses(&statusUnreadableProcs{self: owner})), f)
 		st, err := db.Status(context.Background(), c, h, pw(1))
 		if err != nil {
 			t.Fatal(err)
@@ -390,7 +390,7 @@ func TestRecoveryStatus_SamplesAfterReads(t *testing.T) {
 				f := newFixture(t)
 				c, h := f.cred("ops"), f.host()
 				f.activate(c, h, pw(1))
-				db := New(f.pool, WithProcesses(f.procs))
+				db := fixtureView(New(f.pool, WithProcesses(f.procs)), f)
 				req := f.req(c, h, pw(1), KindOrdinary)
 				req.TTL = 2 * time.Second
 				sub, err := db.Reserve(ctx, req)
@@ -525,7 +525,7 @@ func TestRecoveryStatus_HiddenOwner(t *testing.T) {
 				f := newFixture(t)
 				k := startVisibilityKernel(t, mode)
 				registered := f.registeredProcess(k.owner)
-				db := New(f.pool, WithClock(f.clock), WithProcesses(k))
+				db := fixtureView(New(f.pool, WithClock(f.clock), WithProcesses(k)), f)
 				c, h := f.cred("hidden"), f.host()
 				req := f.req(c, h, pw(1), KindVerification)
 				req.Owner = registered
@@ -642,7 +642,7 @@ func TestRecoveryStatus_CooldownAfterReadWait(t *testing.T) {
 			t.Fatal(err)
 		}
 		hold := f.holdTx(ctx, `LOCK TABLE credprotect_owner_registrations IN ACCESS EXCLUSIVE MODE`)
-		db := New(f.pool, WithProcesses(f.procs))
+		db := fixtureView(New(f.pool, WithProcesses(f.procs)), f)
 		done := make(chan error, 1)
 		result := make(chan Status, 1)
 		go func() { st, err := db.Status(ctx, c, h, pw(1)); result <- st; done <- err }()

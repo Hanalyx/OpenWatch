@@ -136,7 +136,7 @@ func TestSettlementQueue_ProcessCrash(t *testing.T) {
 		if !f.slotHeld(sub.ID) || f.submissionField(sub.ID, "outcome") != nil {
 			t.Fatal("restart completed the attempt")
 		}
-		native := New(f.pool, WithClock(f.clock))
+		native := fixtureView(New(f.pool, WithClock(f.clock)), f)
 		if r, err := native.ReleaseIfTerminated(context.Background(), sub.ID); err != nil || !r.Released {
 			t.Fatalf("native proof: %+v %v", r, err)
 		}

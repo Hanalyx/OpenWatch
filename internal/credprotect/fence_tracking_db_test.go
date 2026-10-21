@@ -125,7 +125,10 @@ func TestFenceTracking_Passage(t *testing.T) {
 			f.activate(c, h, pw(1))
 			sub := f.reserve(c, h, pw(1), KindOrdinary)
 			f.wantPassage(sub.ID, "unpassed", "", time.Time{})
-			f.wantRefused(f.store.Fence(ctx, sub.ID, FenceSSHPassword, fresh(Current{Active: true, Secret: pw(2)})),
+			if _, err := f.prepareSecret(ctx, c, h, pw(2)); err != nil {
+				t.Fatal(err)
+			}
+			f.wantRefused(f.store.Fence(ctx, sub.ID, FenceSSHPassword, fresh(Current{Active: true, Secret: pw(1)})),
 				ErrFenceRefused)
 			f.wantPassage(sub.ID, "unpassed", "", time.Time{})
 		})
@@ -160,6 +163,13 @@ func TestFenceTracking_Passage(t *testing.T) {
 				"deactivated":    {Active: false, Secret: pw(1)},
 			} {
 				t.Run(name, func(t *testing.T) {
+					edit := `UPDATE credentials SET encrypted_password=encrypted_password || '\x00'::bytea WHERE id=$1`
+					if !read.Active {
+						edit = `UPDATE credentials SET is_active=false WHERE id=$1`
+					}
+					if _, err := f.pool.Exec(ctx, edit, c); err != nil {
+						t.Fatal(err)
+					}
 					f.wantRefused(f.store.Fence(ctx, sub.ID, FenceSudoPrompt, fresh(read)), ErrFenceRefused)
 					f.wantPassage(sub.ID, "passed", FenceSudoLaunch, first)
 				})
@@ -189,7 +199,7 @@ func TestFenceTracking_Passage(t *testing.T) {
 			f := newFixture(t)
 			c, h := f.cred("ops"), f.host()
 			f.activate(c, h, pw(1))
-			db := New(f.pool, WithProcesses(f.procs))
+			db := fixtureView(New(f.pool, WithProcesses(f.procs)), f)
 			sub, err := db.Reserve(ctx, f.req(c, h, pw(1), KindOrdinary))
 			if err != nil {
 				t.Fatal(err)
@@ -248,8 +258,8 @@ func TestFenceTracking_CommitBeforeProceed(t *testing.T) {
 				cr, h := f.cred("ops"), f.host()
 				f.activate(cr, h, pw(1))
 				sub := f.reserve(cr, h, pw(1), KindOrdinary)
-				faulty := New(commitFault{pool: f.pool, afterCommit: c.afterCommit},
-					WithClock(f.clock), WithProcesses(f.procs))
+				faulty := fixtureView(New(commitFault{pool: f.pool, afterCommit: c.afterCommit},
+					WithClock(f.clock), WithProcesses(f.procs)), f)
 				err := faulty.Fence(ctx, sub.ID, FenceSSHPassword, fresh(cur()))
 				if err == nil || !strings.Contains(err.Error(), "credprotect: commit:") {
 					t.Fatalf("err = %v, want the commit's failure", err)
@@ -360,13 +370,16 @@ func TestFenceTracking_MixedVersions(t *testing.T) {
 			f.wantRefused(f.store.Fence(ctx, legacy, FenceSSHPassword, fresh(Current{Active: true, Secret: pw(2)})),
 				ErrFenceRefused)
 			f.wantPassage(legacy, "untracked", "", time.Time{})
-			if err := f.store.Fence(ctx, legacy, FenceSSHPassword, fresh(cur())); err != nil {
-				t.Fatalf("a legacy row that passes every check: %v", err)
+			f.wantRefused(f.store.Fence(ctx, legacy, FenceSSHPassword, fresh(cur())), ErrAccountBindingMissing)
+			f.settle(legacy, OutcomeNotSubmitted)
+			bound := f.boundUntracked(old.ID)
+			if err := f.store.Fence(ctx, bound, FenceSSHPassword, fresh(cur())); err != nil {
+				t.Fatalf("fully bound untracked fence: %v", err)
 			}
-			f.wantPassage(legacy, "untracked", "", time.Time{})
+			f.wantPassage(bound, "untracked", "", time.Time{})
 			f.clock.Advance(10 * time.Minute)
-			f.wantRefused(f.store.Fence(ctx, legacy, FenceSSHPassword, fresh(cur())), ErrFenceRefused)
-			f.wantPassage(legacy, "untracked", "", time.Time{})
+			f.wantRefused(f.store.Fence(ctx, bound, FenceSSHPassword, fresh(cur())), ErrFenceRefused)
+			f.wantPassage(bound, "untracked", "", time.Time{})
 		})
 
 		// rows creates one submission in each tracking state, all ended so
@@ -462,4 +475,29 @@ func TestFenceTracking_MixedVersions(t *testing.T) {
 			}
 		})
 	})
+}
+
+// boundUntracked isolates tracking from account-binding compatibility.
+func (f *fixture) boundUntracked(from uuid.UUID) uuid.UUID {
+	f.t.Helper()
+	id := newID()
+	_, err := f.pool.Exec(context.Background(), `INSERT INTO credprotect_submissions
+ (id,identity_id,class,username,credential_id,host_id,kind,stage,secret_kind,alias_key_ids,alias_ids,
+ owner_machine,owner_pid,owner_start,reserved_at,deadline,snapshot,slot_held,
+ owner_registration_id,verification_origin,verification_request_id,
+ binding_version,bound_host_id,bound_credential_id,bound_hostname,bound_ip,bound_port,bound_login,
+ bound_host_revision,bound_credential_revision,bound_root_id,bound_host_record_id,bound_keyring_generation,bound_keyring_digest)
+ SELECT $2,identity_id,class,username,credential_id,host_id,kind,stage,secret_kind,alias_key_ids,alias_ids,
+ owner_machine,owner_pid,owner_start,$3,$4,snapshot,true,
+ owner_registration_id,verification_origin,verification_request_id,
+ binding_version,bound_host_id,bound_credential_id,bound_hostname,bound_ip,bound_port,bound_login,
+ bound_host_revision,bound_credential_revision,bound_root_id,bound_host_record_id,bound_keyring_generation,bound_keyring_digest
+ FROM credprotect_submissions WHERE id=$1`, from, id, f.clock.Now(), f.clock.Now().Add(5*time.Minute))
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	f.prepareMu.Lock()
+	f.subAuth[id] = f.subAuth[from]
+	f.prepareMu.Unlock()
+	return id
 }

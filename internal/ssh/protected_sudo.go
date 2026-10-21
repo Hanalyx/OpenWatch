@@ -6,13 +6,15 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"net"
+	"net/netip"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/google/uuid"
 	cryptossh "golang.org/x/crypto/ssh"
 
-	"github.com/Hanalyx/openwatch/internal/credential"
 	"github.com/Hanalyx/openwatch/internal/credprotect"
 )
 
@@ -57,14 +59,15 @@ func (p *ValidatedSudoProfile) admits(host uuid.UUID, username, command string) 
 		p.PasswordTries == 1 && p.MaxPAMFailures == 1 && p.InvokingUser // pragma: allowlist secret (policy counts)
 }
 
-// ProtectedSudoOptions configures one invocation. Auth supplies the same
-// reservation, keyring and transaction-bound Current reader as ProtectedDial.
+// ProtectedSudoOptions configures one invocation. Auth supplies protection
+// and owner settings. Password modes need matching prepared authentication.
 // Password modes share SSH's password protection state; Stage is attribution.
 type ProtectedSudoOptions struct {
-	Mode    ProtectedSudoMode
-	Auth    ProtectedOptions
-	Profile *ValidatedSudoProfile
-	Timeout time.Duration
+	Mode                   ProtectedSudoMode
+	Auth                   ProtectedOptions
+	PasswordAuthentication credprotect.PreparedAuthentication
+	Profile                *ValidatedSudoProfile
+	Timeout                time.Duration
 	// CaptureLimit bounds each output stream. Zero selects one MiB.
 	CaptureLimit int
 }
@@ -87,12 +90,26 @@ type SudoResult struct {
 // give it exclusive use of that connection for the call: cancellation,
 // refusal during authentication, and failed settlement close it. Ordinary
 // command failures do not retry. No production consumer uses this adapter yet.
-func ProtectedSudo(ctx context.Context, client *cryptossh.Client, cred *credential.Credential,
+func ProtectedSudo(ctx context.Context, client *cryptossh.Client, account credprotect.AccountSnapshot,
 	command string, opts ProtectedSudoOptions) (SudoResult, error) {
 	res := SudoResult{ExitCode: -1}
 	if client == nil {
 		return res, errors.New("ssh: protected sudo needs a client")
 	}
+	if opts.Auth.Protection == nil {
+		return res, fmt.Errorf("%w: %w", ErrProtected, credprotect.ErrInvalid)
+	}
+	if err := opts.Auth.Protection.CheckAccount(ctx, account); err != nil {
+		return res, fmt.Errorf("%w: %w", ErrProtected, err)
+	}
+	ip, port := account.Endpoint()
+	remote, remotePort, err := net.SplitHostPort(client.RemoteAddr().String())
+	remoteIP, ipErr := netip.ParseAddr(remote)
+	parsedPort, portErr := strconv.Atoi(remotePort)
+	if err != nil || ipErr != nil || portErr != nil || remoteIP.Unmap() != ip || parsedPort != int(port) || client.User() != account.Username() {
+		return res, ErrSudoProfile
+	}
+
 	switch opts.Mode {
 	case SudoCachedOnly, SudoPasswordOnly, SudoReadOnlyFallback:
 		if strings.TrimSpace(command) == "" || strings.ContainsRune(command, 0) {
@@ -120,7 +137,12 @@ func ProtectedSudo(ctx context.Context, client *cryptossh.Client, cred *credenti
 			return res, err
 		}
 	}
-	if cred == nil || client.User() != cred.Username || !opts.Profile.admits(opts.Auth.HostID, cred.Username, command) {
+	passwordAuth := opts.PasswordAuthentication
+	cred, prepErr := passwordAuth.TransportCredential()
+	if prepErr != nil || passwordAuth.Kind() != credprotect.SecretPassword || passwordAuth.Account() != account {
+		return res, fmt.Errorf("%w: %w", ErrProtected, credprotect.ErrInvalid)
+	}
+	if !opts.Profile.admits(account.HostID(), account.Username(), command) {
 		return res, ErrSudoProfile
 	}
 	// A line is the entire response. Embedded delimiters would add responses.
@@ -128,28 +150,22 @@ func ProtectedSudo(ctx context.Context, client *cryptossh.Client, cred *credenti
 		return res, errors.New("ssh: sudo password is not a single supported line")
 	}
 	auth := opts.Auth
-	auth.Secret = SecretKindPassword // pragma: allowlist secret (method name)
 	if opts.Mode == SudoVerifyPassword {
 		auth.Kind = credprotect.KindVerification
 	}
 	if auth.Kind == credprotect.KindVerification && opts.Mode != SudoVerifyPassword {
 		return res, errors.New("ssh: recovery must use a dedicated sudo verification")
 	}
-	var err error
-	auth, err = auth.complete(cred)
+	auth, err = auth.complete()
 	if err != nil {
 		return res, err
 	}
 	// A privileged command holds its reservation until it ends, not just auth.
 	auth.TTL = opts.Timeout + DefaultReservationMargin
-	g := &gate{opts: auth, ctx: ctx}
-	g.cred, _, g.secret, err = identify(cred, auth)
-	if err != nil {
-		return res, err
-	}
+	g := &gate{opts: auth, ctx: ctx, auth: passwordAuth, kind: SecretKindPassword, cred: cred}
 	sub, err := auth.Protection.Reserve(ctx, credprotect.Request{
-		CredentialID: auth.CredentialID, HostID: auth.HostID, Secret: g.secret,
-		Kind: auth.Kind, Stage: "sudo", Owner: auth.Owner, TTL: auth.TTL,
+		Authentication: passwordAuth,
+		Kind:           auth.Kind, Stage: "sudo", Owner: auth.Owner, TTL: auth.TTL,
 	})
 	if err != nil {
 		return res, fmt.Errorf("%w: %w", ErrProtected, err)
@@ -163,7 +179,7 @@ func ProtectedSudo(ctx context.Context, client *cryptossh.Client, cred *credenti
 		if err := g.fence(stage); err != nil {
 			return err
 		}
-		if !opts.Profile.admits(auth.HostID, g.cred.Username, command) {
+		if !opts.Profile.admits(account.HostID(), g.cred.Username, command) {
 			return ErrSudoProfile
 		}
 		return nil

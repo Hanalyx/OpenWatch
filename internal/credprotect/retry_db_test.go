@@ -35,7 +35,7 @@ func TestSettlementQueue_StoreReplay(t *testing.T) {
 				c, h := f.cred("ops"), f.host()
 				sub := f.reserve(c, h, pw(1), KindVerification)
 				before := f.releaseSnapshot()
-				faulty := New(commitFault{pool: f.pool, afterCommit: committed}, WithClock(f.clock), WithProcesses(f.procs))
+				faulty := fixtureView(New(commitFault{pool: f.pool, afterCommit: committed}, WithClock(f.clock), WithProcesses(f.procs)), f)
 				if _, err := faulty.Settle(context.Background(), sub.ID, OutcomeVerified); err == nil {
 					t.Fatal("fault not exercised")
 				}
@@ -94,7 +94,7 @@ func TestSettlementQueue_ExpiryBeforeReplay(t *testing.T) {
 				f := newFixture(t)
 				c, h := f.cred("ops"), f.host()
 				sub := f.reserve(c, h, pw(1), KindVerification)
-				faulty := New(commitFault{pool: f.pool}, WithClock(f.clock), WithProcesses(f.procs))
+				faulty := fixtureView(New(commitFault{pool: f.pool}, WithClock(f.clock), WithProcesses(f.procs)), f)
 				if _, err := faulty.Settle(context.Background(), sub.ID, o); err == nil {
 					t.Fatal("fault not exercised")
 				}
@@ -140,7 +140,7 @@ func TestSettlementQueue_RecordingFailureKeepsStoreUnresolved(t *testing.T) {
 		c, h := f.cred("ops"), f.host()
 		sub := f.reserve(c, h, pw(1), KindVerification)
 		before := f.releaseSnapshot()
-		faulty := New(commitFault{pool: f.pool}, WithClock(f.clock), WithProcesses(f.procs))
+		faulty := fixtureView(New(commitFault{pool: f.pool}, WithClock(f.clock), WithProcesses(f.procs)), f)
 		if _, err := faulty.Settle(context.Background(), sub.ID, OutcomeVerified); err == nil {
 			t.Fatal("fault not exercised")
 		}

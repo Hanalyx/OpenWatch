@@ -1,7 +1,7 @@
 spec:
   id: system-ssh-connectivity
   title: SSH connectivity check against resolved credentials
-  version: "1.7.0"
+  version: "1.8.0"
   status: approved
   tier: 2
 
@@ -137,77 +137,86 @@ spec:
       description: >-
         v1.6.0 (features/OW-122 slice 4). ProtectedDial submits one of a
         credential's secrets, a password or a key, under credential
-        protection (system-credential-protection). It reserves the submission
-        before any network I/O, identifying the secret from the material it
-        will send: a password through the loaded fingerprint keyring, a key by
-        the SHA-256 of its public key. A refused reservation, or a protection
-        store that cannot be reached, opens no connection. A key that cannot
-        be decrypted reserves nothing. The dial offers exactly one
-        secret-bearing method, through ClientConfig.AuthCallback: after the
-        none method it hands crypto/ssh that method if the server offers it,
-        and after that method it ends the exchange, whatever the result. A key
-        is sent by publickey and never falls through to the password. A
-        password goes by the host's learned method when offered, otherwise by
-        the other password method when offered, and on first contact password
-        before keyboard-interactive. A method the server does not offer is not
-        sent. The fence runs once, inside the method's callback, immediately
-        before the secret is handed to crypto/ssh. The store's fence reads
-        the credential again through Current under its own lock on the
-        credential row (system-credential-protection C-07): it must be
-        active, have the same username, and still hold the secret being
-        sent, so an edit committed before the fence is seen. A refused fence returns an error
-        from the callback, so crypto/ssh writes nothing. Keyboard-interactive
-        is answered only inside the C-14 profile: a round with a visible
-        prompt, with several prompts, or with a second hidden prompt is
-        refused before any response is written, and is unsupported_profile.
-        A partial success is unsupported_profile, never verified: the login
-        needs a step the dial does not take. Every reserved submission is
-        settled exactly once with the C-14 outcome of its secret, however the
-        dial ends, on a context the dial's cancellation does not reach; an
-        outcome the dial cannot name settles as unknown. If the outcome cannot
-        be recorded, the connection is closed and the error wraps
+        protection (system-credential-protection). It reserves the
+        submission before any network I/O, using store-prepared
+        authentication that binds endpoint, exact effective account,
+        revisions and selected material. A refused reservation, or a
+        protection store that cannot be reached, opens no connection. A key
+        that cannot be decrypted reserves nothing. The dial offers exactly
+        one secret-bearing method, through ClientConfig.AuthCallback: after
+        the none method it hands crypto/ssh that method if the server offers
+        it, and after that method it ends the exchange, whatever the result.
+        A key is sent by publickey and never falls through to the password.
+        A password goes by the host's learned method when offered, otherwise
+        by the other password method when offered, and on first contact
+        password before keyboard-interactive. A method the server does not
+        offer is not sent. The fence runs once, inside the method's
+        callback, immediately before the secret is handed to crypto/ssh. The
+        store's fence uses its own transaction reader under host and
+        credential row locks (system-credential-protection C-07): it must be
+        active, have the same bound effective account and revisions, and
+        still hold the secret being sent, so an edit committed before the
+        fence is seen. A refused fence returns an error from the callback,
+        so crypto/ssh writes nothing. Keyboard-interactive is answered only
+        inside the C-14 profile: a round with a visible prompt, with several
+        prompts, or with a second hidden prompt is refused before any
+        response is written, and is unsupported_profile. A partial success
+        is unsupported_profile, never verified: the login needs a step the
+        dial does not take. Every reserved submission is settled exactly
+        once with the C-14 outcome of its secret, however the dial ends, on
+        a context the dial's cancellation does not reach; an outcome the
+        dial cannot name settles as unknown. If the outcome cannot be
+        recorded, the connection is closed and the error wraps
         ErrNotRecorded; the reservation then expires as unknown. Against
         OpenSSH with pam_faillock, a password rotated on the host and still
         held adds one failure to the account's tally across concurrent
         workers and repeated dials. Hosted Go CI and the strict local gate
-        run that container test with OPENWATCH_SSH_CONTAINER_TESTS=1.
+        run that container test with OPENWATCH_SSH_CONTAINER_TESTS=1. No
+        unbound Current callback or caller-supplied aliases may feed
+        admission.
       type: technical
       enforcement: error
 
     - id: C-16
       description: >-
         v1.7.0 (OW-122 slice 5). ProtectedSudo runs on an established SSH
-        connection with a mode chosen before execution. Password mode needs a
-        validated, unexpired profile for the host, username and exact command,
-        or the empty command for verification. The profile covers one password
-        try, at most one PAM failure, and the invoking user. Unknown profiles
-        refuse before reservation or a password session. This precondition is trusted
-        configuration, not a property inferred from a login or sudo output.
-        Every password invocation reserves the shared password state before
-        opening its session, fences through the transaction reader before launch
-        and again at the full fresh nonce prompt, writes one line, then closes
-        stdin. Profile expiry is checked after each fence wait. A pre-launch
-        fence refusal settles not_submitted without starting PAM or blocking
-        the secret. An edit between the two checks can still cost a PAM failure. It never
-        answers a second prompt. An unsuccessful launched invocation can count
-        at PAM without a password write and is unknown, unless complete
-        evidence supports a more precise outcome. A complete prompt and exit
-        zero verify a dedicated fresh check; an execution marker after a
-        submission verifies an ordinary command's authentication, even when
-        that command fails. No-prompt success is not_submitted and cannot
-        recover. A complete failed submission without a marker is unsuccessful;
-        a second nonce prompt is unsupported_profile even with incomplete output;
-        other lost or incomplete evidence is unknown. Settlement is bounded and
-        independent of cancellation; failed settlement closes the connection.
-        Cached-only and password-only commands never fall back. Read-only
-        fallback needs a normal nonzero exit, complete output and no fresh
-        marker. Signal exits refuse fallback. Stream errors are collected apart
-        from exit status, and a keepalive response confirms that channel EOF
-        was not transport loss. The marker script receives separately quoted args.
-        A started command, capture limit, lost channel or cancellation forbids
-        fallback. Passwords with line breaks or NUL are refused. Cancellation
-        closes the caller's exclusively owned connection. Output is bounded.
-        The profile and consumer contracts are in docs/guides/protected-sudo.md.
+        connection with a mode chosen before execution. Password mode needs
+        a validated, unexpired profile for the host, username and exact
+        command, or the empty command for verification. The profile covers
+        one password try, at most one PAM failure, and the invoking user.
+        Unknown profiles refuse before reservation or a password session.
+        This precondition is trusted configuration, not a property inferred
+        from a login or sudo output. Every password invocation reserves the
+        shared password state before opening its session, fences through the
+        transaction reader before launch and again at the full fresh nonce
+        prompt, writes one line, then closes stdin. Profile expiry is
+        checked after each fence wait. A pre-launch fence refusal settles
+        not_submitted without starting PAM or blocking the secret. An edit
+        between the two checks can still cost a PAM failure. It never
+        answers a second prompt. An unsuccessful launched invocation can
+        count at PAM without a password write and is unknown, unless
+        complete evidence supports a more precise outcome. A complete prompt
+        and exit zero verify a dedicated fresh check; an execution marker
+        after a submission verifies an ordinary command's authentication,
+        even when that command fails. No-prompt success is not_submitted and
+        cannot recover. A complete failed submission without a marker is
+        unsuccessful; a second nonce prompt is unsupported_profile even with
+        incomplete output; other lost or incomplete evidence is unknown.
+        Settlement is bounded and independent of cancellation; failed
+        settlement closes the connection. Cached-only and password-only
+        commands never fall back. Read-only fallback needs a normal nonzero
+        exit, complete output and no fresh marker. Signal exits refuse
+        fallback. Stream errors are collected apart from exit status, and a
+        keepalive response confirms that channel EOF was not transport loss.
+        The marker script receives separately quoted args. A started
+        command, capture limit, lost channel or cancellation forbids
+        fallback. Passwords with line breaks or NUL are refused.
+        Cancellation closes the caller's exclusively owned connection.
+        Output is bounded. The profile and consumer contracts are in
+        docs/guides/protected-sudo.md. Every mode first checks a store-built
+        account snapshot and exact client user/remote endpoint. Password
+        submission requires matching store-prepared authentication; cached-
+        only needs metadata alone and cannot verify a password.
       type: technical
       enforcement: error
 
@@ -366,10 +375,12 @@ spec:
         v1.6.0. A refused reservation opens no connection and fences and
         settles nothing. A refused fence sends nothing over password,
         keyboard-interactive or publickey, and settles not_submitted. The
-        fence receives the credential as stored now, so a changed password, a
-        changed username and a deactivation reach it, and a credential that
-        cannot be read sends nothing. The reserved identifier is the one
-        computed from the material sent.
+        fence receives the credential as stored now, so a changed password,
+        a changed username and a deactivation reach it, and a credential
+        that cannot be read sends nothing. The reserved identifier is the
+        one computed from the material sent. Its authoritative reader is
+        owned by the store and also checks the bound host and both
+        revisions.
       priority: critical
       references_constraints: [C-15]
     - id: AC-30
@@ -410,7 +421,9 @@ spec:
         v1.6.0. With the real credential service and protection store, a
         password rotation or a soft deletion committed through the service
         after the dial asks for the fence, and before the store's fence
-        takes its locks, sends nothing, and the dial returns ErrFenceRefused.
+        takes its locks, sends nothing, and the dial returns
+        ErrFenceRefused. Host override/endpoint changes and ABA are also
+        refused with no secret write.
       priority: critical
       references_constraints: [C-15]
     - id: AC-34
@@ -427,12 +440,27 @@ spec:
       references_constraints: [C-15]
     - id: AC-35
       description: >-
-        v1.7.0. Initially unknown, expired, mismatched or unsupported profiles refuse before execution. A refused reservation and a multiline password start no command. Expiry during reservation or the pre-launch fence prevents execution. A changed or inactive stored credential is refused before launch with zero PAM failures and no block. Expiry during the prompt-time fence prevents the password write and records unknown for the launched invocation.
+        v1.7.0. Initially unknown, expired, mismatched or unsupported
+        profiles refuse before execution. A refused reservation and a
+        multiline password start no command. Expiry during reservation or
+        the pre-launch fence prevents execution. A changed or inactive
+        stored credential is refused before launch with zero PAM failures
+        and no block. Expiry during the prompt-time fence prevents the
+        password write and records unknown for the launched invocation. The
+        checked effective account, client endpoint and prepared binding must
+        match.
       priority: critical
       references_constraints: [C-16]
     - id: AC-36
       description: >-
-        v1.7.0. After the pre-launch fence, only the complete nonce prompt triggers the second fence and one password line. Split prompts work; lecture punctuation does not trigger a write. A prompt-time refusal sends nothing and returns the fence error without a misleading output-read error. No-prompt success cannot verify. A second prompt gets no second response and records unsupported_profile, even with incomplete output.
+        v1.7.0. After the pre-launch fence, only the complete nonce prompt
+        triggers the second fence and one password line. Split prompts work;
+        lecture punctuation does not trigger a write. A prompt-time refusal
+        sends nothing and returns the fence error without a misleading
+        output-read error. No-prompt success cannot verify. A second prompt
+        gets no second response and records unsupported_profile, even with
+        incomplete output. A binding edit before the prompt fence refuses
+        transmission without an automatic retry.
       priority: critical
       references_constraints: [C-16]
     - id: AC-37
@@ -453,5 +481,29 @@ spec:
     - id: AC-40
       description: >-
         v1.7.0. Mandatory container tests show that NOPASSWD sends no password and cannot verify. Cached access does not validate a wrong stored password; a fresh check prompts and fails. Commands are quoted, a failing command executes once, and an unknown profile is refused before PAM.
+      priority: critical
+      references_constraints: [C-16]
+    - id: AC-41
+      description: >-
+        A real protected dial uses bound IP/port, exact effective login and
+        selected material for password, keyboard-interactive and key. Stale
+        preparation opens no connection. An edit after Reserve but before
+        Fence writes no secret, with no alternate method or legacy retry.
+      priority: critical
+      references_constraints: [C-15]
+    - id: AC-42
+      description: >-
+        Wrong client user or remote IP/port refuses every sudo mode before
+        any command. Cached-only uses checked account metadata without DEK
+        or fingerprint keys and never submits or verifies a password. Read-
+        only fallback requires matching prepared password material.
+      priority: critical
+      references_constraints: [C-16]
+    - id: AC-43
+      description: >-
+        An effective-account or revision edit between sudo launch and prompt
+        fences sends no password, retains launched uncertainty and never
+        retries an operation. Both fences use the store-owned transaction
+        reader.
       priority: critical
       references_constraints: [C-16]

@@ -14,21 +14,18 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/Hanalyx/openwatch/internal/credprotect/fingerprint"
 )
 
 type uuidT = uuid.UUID
 
-func keySecret(n byte) Secret {
-	var a Alias
-	a.ID[0] = n
-	return Secret{Kind: SecretKey, Aliases: []Alias{a}}
-}
+func keySecret(n byte) Secret { _, s := fixtureKey(n); return s }
 
 // realPassword identifies a password through the fixture's real keyring.
 func realPassword(password string) Secret {
-	return PasswordSecret(fixtureKeyring.keyring, "ops", password)
+	return rememberMaterial(PasswordSecret(fixtureKeyring.keyring, "ops", password), fixtureMaterial{password: password})
 }
 
 // waitForLockWait waits until a backend in this database is waiting on a
@@ -123,12 +120,13 @@ func TestKeyring_AdmitsOnlyTheKeyringTheAliasesCameFrom(t *testing.T) {
 				}
 			})
 		}
-		t.Run("an alias under a key the keyring does not hold", func(t *testing.T) {
+		t.Run("caller aliases cannot construct prepared authentication", func(t *testing.T) {
 			f := newFixture(t)
-			s := pw(1)
-			s.Aliases[0].KeyID = "00000000-0000-7000-8000-00000000dead"
-			_, err := f.store.Reserve(ctx, f.req(f.cred("ops"), f.host(), s, KindOrdinary))
-			f.wantRefused(err, ErrKeyringChanged)
+			_, err := f.store.Store.Reserve(ctx, Request{Kind: KindOrdinary, Stage: "ssh", Owner: owner, TTL: time.Minute})
+			f.wantRefused(err, ErrInvalid)
+			if f.count(`SELECT count(*) FROM credprotect_submissions`) != 0 {
+				t.Fatal("zero preparation reserved")
+			}
 		})
 		t.Run("a password without a snapshot is invalid", func(t *testing.T) {
 			f := newFixture(t)
@@ -284,5 +282,74 @@ func TestKeyring_OutcomesWaitForAKeyringChangeAndAreAlwaysRecorded(t *testing.T)
 				t.Errorf("outcome %q, want unknown", outcome)
 			}
 		})
+	})
+}
+
+// @spec system-credential-protection
+// @ac AC-64
+func TestBoundRetainedKeyRotation(t *testing.T) {
+	t.Run("system-credential-protection/AC-64", func(t *testing.T) {
+		f, h, p := accountFixture(t)
+		ctx := context.Background()
+		var wrapped []byte
+		if err := f.pool.QueryRow(ctx, `DELETE FROM credprotect_fingerprint_keys WHERE id=$1 RETURNING wrapped`, fixtureKeyring.previous).Scan(&wrapped); err != nil {
+			t.Fatal(err)
+		}
+		oldRing, err := fingerprint.Load(ctx, f.pool, fixtureKeyring.wrapper, time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		old, err := f.store.PrepareAuthentication(ctx, p.Account(), SecretPassword, &oldRing)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(old.value.secret.Aliases) != 1 {
+			t.Fatal("old state did not contain one retained key")
+		}
+		v := boundReserve(t, f, old, KindVerification)
+		f.settle(v.ID, OutcomeVerified)
+		if _, err := f.pool.Exec(ctx, `UPDATE credprotect_fingerprint_keys SET is_current=false`); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.pool.Exec(ctx, `INSERT INTO credprotect_fingerprint_keys(id,wrapped,is_current,created_at) VALUES($1,$2,true,clock_timestamp())`, fixtureKeyring.previous, wrapped); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.pool.Exec(ctx, `UPDATE credprotect_keyring SET generation=generation+1`); err != nil {
+			t.Fatal(err)
+		}
+		nextRing, err := fingerprint.Load(ctx, f.pool, fixtureKeyring.wrapper, time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		next, err := f.store.PrepareAuthentication(ctx, p.Account(), SecretPassword, &nextRing)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(next.value.secret.Aliases) != 2 || !next.value.secret.Same(old.value.secret) {
+			t.Fatal("rotation lost retained identity")
+		}
+		if _, err := f.store.Store.Status(ctx, old); !errors.Is(err, ErrKeyringChanged) {
+			t.Fatalf("old ring admitted: %v", err)
+		}
+		if exactMode(t, f, next) != ModeActive {
+			t.Fatal("old verification did not match through retained key")
+		}
+		held := boundReserve(t, f, next, KindOrdinary)
+		f.settle(held.ID, OutcomeRejected)
+		// Historical readers with only the old alias still see the new rejection.
+		err = f.store.inTx(ctx, func(tx pgx.Tx) error {
+			target, err := f.store.resolveTarget(ctx, tx, p.Account().credential, h, "ops")
+			if err != nil {
+				return err
+			}
+			state, err := readState(ctx, tx, target, old.value.secret, f.clock.Now())
+			if err == nil && state.mode() != ModeBlocked {
+				return errors.New("new rejection lost old retained alias")
+			}
+			return err
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
 	})
 }

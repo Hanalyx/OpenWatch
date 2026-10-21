@@ -366,7 +366,7 @@ func TestRecovery_UnresolvedOverrideCanBePermanent(t *testing.T) {
 		f.wantRefused(f.store.Override(ctx, second.ID, f.user, "r", true), ErrOverrideBound)
 
 		f.clock.Advance(30 * 24 * time.Hour)
-		restarted := New(f.pool, WithClock(f.clock), WithProcesses(f.procs))
+		restarted := fixtureView(New(f.pool, WithClock(f.clock), WithProcesses(f.procs)), f)
 		st, err := restarted.Status(ctx, c, h, pw(1))
 		if err != nil {
 			t.Fatal(err)

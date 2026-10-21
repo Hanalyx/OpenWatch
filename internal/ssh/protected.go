@@ -14,7 +14,6 @@ import (
 
 	"github.com/Hanalyx/openwatch/internal/credential"
 	"github.com/Hanalyx/openwatch/internal/credprotect"
-	"github.com/Hanalyx/openwatch/internal/credprotect/fingerprint"
 )
 
 // The protected dial submits one secret under credential protection
@@ -28,13 +27,12 @@ import (
 // Protection is the part of credential protection a protected dial uses.
 // *credprotect.Store implements it.
 type Protection interface {
+	CheckAccount(context.Context, credprotect.AccountSnapshot) error
 	Reserve(ctx context.Context, r credprotect.Request) (credprotect.Submission, error)
-	// Fence calls read under its own lock on the credential, on its own
-	// transaction, so the credential it checks is the one as it stands at
-	// the fence. stage names the step it guards; the first admission is
-	// recorded with it before Fence returns.
+	// Fence checks the bound account and material in its own transaction.
+	// The first admitted stage is recorded before Fence returns.
 	Fence(ctx context.Context, id uuid.UUID, stage credprotect.FenceStage,
-		read func(context.Context, credprotect.Reader) (credprotect.Current, error)) error
+		auth credprotect.PreparedAuthentication) error
 	Settle(ctx context.Context, id uuid.UUID, outcome credprotect.Outcome) (credprotect.Result, error)
 }
 
@@ -80,16 +78,7 @@ type ProtectedOptions struct {
 	Store   KnownHostsStore
 	Timeout time.Duration
 
-	Protection   Protection
-	CredentialID uuid.UUID
-	HostID       uuid.UUID
-	// Secret is the one secret this dial submits: SecretKindPassword or
-	// SecretKindKey. A key that fails never falls through to the password;
-	// a password attempt is a dial of its own.
-	Secret string
-	// Keyring identifies a password: the loaded fingerprint.Keyring.
-	// Required when Secret is a password.
-	Keyring credprotect.PasswordKeyring
+	Protection Protection
 	// PasswordMethod is the host's learned password method,
 	// MethodPassword or MethodKeyboardInteractive. It is tried first when
 	// the server offers it; otherwise the other one is, if offered. Empty
@@ -104,13 +93,6 @@ type ProtectedOptions struct {
 	// TTL is the reservation's lifetime; zero means Timeout plus
 	// DefaultReservationMargin. It never ends before the dial's bound.
 	TTL time.Duration
-	// Current reads the credential again through db, the fence's own
-	// transaction, for example with credential.GetByIDWith. The fence
-	// calls it under its lock on the credential row, and refuses unless
-	// the record is active, still has this username, and still holds the
-	// secret being sent. Reading through anything but db would take a
-	// second connection while the fence holds one.
-	Current func(ctx context.Context, db credprotect.Reader) (*credential.Credential, error)
 }
 
 // ProtectedResult is what a protected dial reserved, sent and recorded.
@@ -128,35 +110,44 @@ type ProtectedResult struct {
 	Report  AuthReport
 }
 
-// ProtectedDial dials host:port and submits one of cred's secrets under
+// ProtectedDial uses the prepared endpoint, exact login and selected method under
 // credential protection. On success it returns a live client, which the
 // caller must close. Every reserved submission is settled before it
 // returns; if settlement fails, the client is closed and the error wraps
 // ErrNotRecorded.
 //
 // Spec C-15.
-func ProtectedDial(ctx context.Context, host string, port int, cred *credential.Credential, opts ProtectedOptions) (*ssh.Client, ProtectedResult, error) {
+func ProtectedDial(ctx context.Context, auth credprotect.PreparedAuthentication, opts ProtectedOptions) (*ssh.Client, ProtectedResult, error) {
 	var res ProtectedResult
-	opts, err := opts.complete(cred)
+	cred, err := auth.TransportCredential()
+	if err != nil {
+		return nil, res, fmt.Errorf("%w: %w", ErrProtected, err)
+	}
+	endpoint, port := auth.Account().Endpoint()
+	host := endpoint.String()
+	opts, err = opts.complete()
 	if err != nil {
 		return nil, res, err
 	}
-	g := &gate{opts: opts, rec: newAuthRecorder()}
+	g := &gate{opts: opts, auth: auth, kind: string(auth.Kind()), rec: newAuthRecorder()}
 	g.obs = &authObserver{rec: g.rec}
-	g.cred, g.signer, g.secret, err = identify(cred, opts)
+	g.cred = cred
+	if auth.Kind() == credprotect.SecretKey {
+		g.signer, err = parseSigner([]byte(cred.PrivateKey), cred.PrivateKeyPassphrase)
+	}
 	if err != nil {
 		// Nothing was reserved and nothing sent; a key that cannot be
 		// decrypted is local_decrypt_failed, which changes nothing.
-		res.Report = AuthReport{Outcomes: map[string]OutcomeKind{opts.Secret: OutcomeNotSubmitted}}
+		res.Report = AuthReport{Outcomes: map[string]OutcomeKind{g.kind: OutcomeNotSubmitted}}
 		if isLocalDecryptFailure(err) {
-			res.Report.Outcomes[opts.Secret] = OutcomeLocalDecryptFailed
+			res.Report.Outcomes[g.kind] = OutcomeLocalDecryptFailed
 		}
 		return nil, res, err
 	}
 
 	sub, err := opts.Protection.Reserve(ctx, credprotect.Request{
-		CredentialID: opts.CredentialID, HostID: opts.HostID, Secret: g.secret,
-		Kind: opts.Kind, Stage: "ssh", Owner: opts.Owner, TTL: opts.TTL,
+		Authentication: auth,
+		Kind:           opts.Kind, Stage: "ssh", Owner: opts.Owner, TTL: opts.TTL,
 	})
 	if err != nil {
 		return nil, res, fmt.Errorf("%w: %w", ErrProtected, err)
@@ -164,9 +155,9 @@ func ProtectedDial(ctx context.Context, host string, port int, cred *credential.
 	res.Reserved, res.Submission = true, sub.ID
 	g.sub = sub.ID
 
-	client, herr := g.dial(ctx, host, port)
+	client, herr := g.dial(ctx, host, int(port))
 
-	res.Report = g.rec.report([]string{opts.Secret})
+	res.Report = g.rec.report([]string{g.kind})
 	res.Outcome = g.outcome(res.Report)
 	if sentWith(res.Report) {
 		res.Method = g.method
@@ -187,29 +178,9 @@ func ProtectedDial(ctx context.Context, host string, port int, cred *credential.
 }
 
 // complete validates opts for cred and fills the defaults.
-func (o ProtectedOptions) complete(cred *credential.Credential) (ProtectedOptions, error) {
-	switch {
-	case o.Protection == nil || o.Current == nil:
-		return o, errors.New("ssh: protected dial needs Protection and Current")
-	case o.CredentialID == uuid.Nil || o.HostID == uuid.Nil:
-		return o, errors.New("ssh: protected dial needs a credential and a host")
-	case cred == nil:
-		return o, ErrNoAuthMethod
-	}
-	switch o.Secret {
-	case SecretKindPassword:
-		if cred.Password == "" {
-			return o, ErrNoAuthMethod
-		}
-		if o.Keyring == nil || o.Keyring.Snapshot() == (fingerprint.Snapshot{}) {
-			return o, errors.New("ssh: protected dial of a password needs a loaded keyring")
-		}
-	case SecretKindKey:
-		if cred.PrivateKey == "" {
-			return o, ErrNoAuthMethod
-		}
-	default:
-		return o, fmt.Errorf("ssh: protected dial: unknown secret %q", o.Secret)
+func (o ProtectedOptions) complete() (ProtectedOptions, error) {
+	if o.Protection == nil {
+		return o, errors.New("ssh: protected dial needs Protection")
 	}
 	if o.PasswordMethod != "" && o.PasswordMethod != MethodPassword && o.PasswordMethod != MethodKeyboardInteractive {
 		return o, fmt.Errorf("ssh: protected dial: unknown password method %q", o.PasswordMethod)
@@ -236,26 +207,6 @@ func (o ProtectedOptions) complete(cred *credential.Credential) (ProtectedOption
 	return o, nil
 }
 
-// identify returns the credential reduced to the one secret being sent,
-// its signer for a key, and the secret's identifier, computed from the
-// very material the dial sends.
-func identify(cred *credential.Credential, o ProtectedOptions) (*credential.Credential, ssh.Signer, credprotect.Secret, error) {
-	one := &credential.Credential{Username: cred.Username, AuthMethod: cred.AuthMethod}
-	if o.Secret == SecretKindPassword {
-		one.Password = cred.Password
-		return one, nil, credprotect.PasswordSecret(o.Keyring, cred.Username, cred.Password), nil
-	}
-	one.PrivateKey, one.PrivateKeyPassphrase = cred.PrivateKey, cred.PrivateKeyPassphrase
-	if err := ValidateAuthKey([]byte(cred.PrivateKey), cred.PrivateKeyPassphrase); err != nil {
-		return nil, nil, credprotect.Secret{}, err
-	}
-	signer, err := parseSigner([]byte(cred.PrivateKey), cred.PrivateKeyPassphrase)
-	if err != nil {
-		return nil, nil, credprotect.Secret{}, err
-	}
-	return one, signer, credprotect.KeySecret(signer.PublicKey().Marshal()), nil
-}
-
 // gate runs one protected dial's authentication. crypto/ssh calls its
 // methods from the goroutine running the handshake, one at a time, and
 // the dial reads it only after the handshake has returned.
@@ -265,7 +216,8 @@ type gate struct {
 	sub    uuid.UUID
 	cred   *credential.Credential // only the secret being sent
 	signer ssh.Signer
-	secret credprotect.Secret
+	auth   credprotect.PreparedAuthentication
+	kind   string
 	rec    *authRecorder
 	obs    *authObserver
 
@@ -336,7 +288,7 @@ func (g *gate) next(ac *ssh.ClientAuthContext) (ssh.AuthMethod, error) {
 // or "" when it offers none.
 func (g *gate) pick(offered []string) string {
 	order := []string{"publickey"}
-	if g.opts.Secret == SecretKindPassword {
+	if g.kind == SecretKindPassword {
 		order = []string{MethodPassword, MethodKeyboardInteractive}
 		if g.opts.PasswordMethod == MethodKeyboardInteractive {
 			order = []string{MethodKeyboardInteractive, MethodPassword}
@@ -352,47 +304,19 @@ func (g *gate) pick(offered []string) string {
 
 // fence runs credential protection's fence immediately before the secret
 // is handed to crypto/ssh. The fence reads the credential again through
-// opts.Current, on its own transaction, while it holds its lock on the
-// credential, so an edit that committed before the fence is seen. Each method reaches it once:
+// the store transaction while it holds the host and credential locks.
+// An edit committed before the fence is seen. Each method reaches it once:
 // password and publickey call it once per method, and keyboard-interactive
 // answers one hidden prompt and ends the exchange on a refusal. Any error
 // means: send nothing.
 func (g *gate) fence(stage credprotect.FenceStage) error {
-	read := func(ctx context.Context, db credprotect.Reader) (credprotect.Current, error) {
-		fresh, err := g.opts.Current(ctx, db)
-		if err != nil || fresh == nil {
-			return credprotect.Current{}, err
-		}
-		return credprotect.Current{Active: fresh.IsActive, Secret: g.stillHeld(fresh)}, nil
-	}
-	if err := g.opts.Protection.Fence(g.ctx, g.sub, stage, read); err != nil {
+	if err := g.opts.Protection.Fence(g.ctx, g.sub, stage, g.auth); err != nil {
 		g.abort = fmt.Errorf("%w: %w", ErrProtected, err)
 		return g.abort
 	}
 	return nil
 }
 
-// stillHeld identifies the secret fresh holds, if it is the account and
-// secret this dial sends; otherwise it returns no secret, which the fence
-// refuses. The username must match exactly: it is what goes on the wire.
-func (g *gate) stillHeld(fresh *credential.Credential) credprotect.Secret {
-	if fresh.Username != g.cred.Username {
-		return credprotect.Secret{}
-	}
-	if g.opts.Secret == SecretKindPassword {
-		if fresh.Password == "" {
-			return credprotect.Secret{}
-		}
-		return credprotect.PasswordSecret(g.opts.Keyring, fresh.Username, fresh.Password)
-	}
-	signer, err := parseSigner([]byte(fresh.PrivateKey), fresh.PrivateKeyPassphrase)
-	if err != nil {
-		return credprotect.Secret{}
-	}
-	return credprotect.KeySecret(signer.PublicKey().Marshal())
-}
-
-// password is the password method's callback.
 func (g *gate) password() (string, error) {
 	if err := g.fence(credprotect.FenceSSHPassword); err != nil {
 		return "", err
@@ -453,7 +377,7 @@ func (g *gate) outcome(rep AuthReport) credprotect.Outcome {
 	if g.partial {
 		return credprotect.OutcomeUnsupportedProfile
 	}
-	switch rep.Outcomes[g.opts.Secret] {
+	switch rep.Outcomes[g.kind] {
 	case OutcomeVerified:
 		return credprotect.OutcomeVerified
 	case OutcomeUnsuccessful:

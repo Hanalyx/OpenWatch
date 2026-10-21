@@ -47,6 +47,8 @@ type countingServer struct {
 type received struct {
 	mu           sync.Mutex
 	passwords    []string
+	usernames    []string
+	connections  int
 	kbdResponses [][]string // one entry per answered round
 	publickey    int        // PublicKeyCallback calls: queries and signatures
 }
@@ -85,12 +87,16 @@ func startCountingServer(t *testing.T, s countingServer) (string, int, *received
 			if err != nil {
 				return
 			}
+			got.mu.Lock()
+			got.connections++
+			got.mu.Unlock()
 			cfg := &cryptossh.ServerConfig{}
 			cfg.AddHostKey(signer)
 			if s.offerPassword {
-				cfg.PasswordCallback = func(_ cryptossh.ConnMetadata, pw []byte) (*cryptossh.Permissions, error) {
+				cfg.PasswordCallback = func(meta cryptossh.ConnMetadata, pw []byte) (*cryptossh.Permissions, error) {
 					got.mu.Lock()
 					got.passwords = append(got.passwords, string(pw))
+					got.usernames = append(got.usernames, meta.User())
 					got.mu.Unlock()
 					if s.dropOnPassword {
 						_ = raw.Close()
@@ -110,7 +116,10 @@ func startCountingServer(t *testing.T, s countingServer) (string, int, *received
 				}
 			}
 			if len(s.kbdRounds) > 0 {
-				cfg.KeyboardInteractiveCallback = func(_ cryptossh.ConnMetadata, ch cryptossh.KeyboardInteractiveChallenge) (*cryptossh.Permissions, error) {
+				cfg.KeyboardInteractiveCallback = func(meta cryptossh.ConnMetadata, ch cryptossh.KeyboardInteractiveChallenge) (*cryptossh.Permissions, error) {
+					got.mu.Lock()
+					got.usernames = append(got.usernames, meta.User())
+					got.mu.Unlock()
 					ok := true
 					for _, r := range s.kbdRounds {
 						answers, err := ch("", "", r.prompts, r.echos)
@@ -133,9 +142,10 @@ func startCountingServer(t *testing.T, s countingServer) (string, int, *received
 				}
 			}
 			if s.offerPublicKey {
-				cfg.PublicKeyCallback = func(_ cryptossh.ConnMetadata, k cryptossh.PublicKey) (*cryptossh.Permissions, error) {
+				cfg.PublicKeyCallback = func(meta cryptossh.ConnMetadata, k cryptossh.PublicKey) (*cryptossh.Permissions, error) {
 					got.mu.Lock()
 					got.publickey++
+					got.usernames = append(got.usernames, meta.User())
 					got.mu.Unlock()
 					if s.authorizedKey != nil && string(k.Marshal()) == string(s.authorizedKey.Marshal()) {
 						return &cryptossh.Permissions{}, nil
@@ -169,8 +179,8 @@ type fakeProtection struct {
 	fenceErr   error
 	settleErr  error
 	onFence    func() // runs inside Fence, before it answers
-	reserved   []credprotect.Request
-	fenced     []credprotect.Current
+	reserved   []fixtureRecordedRequest
+	fenced     []fixtureCurrent
 	stages     []credprotect.FenceStage // every fence's stage, in order
 	settled    []credprotect.Outcome
 	settleCtx  []error // the context's error when Settle was called
@@ -179,7 +189,8 @@ type fakeProtection struct {
 func (p *fakeProtection) Reserve(_ context.Context, r credprotect.Request) (credprotect.Submission, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.reserved = append(p.reserved, r)
+	c, _ := r.Authentication.TransportCredential()
+	p.reserved = append(p.reserved, fixtureRecordedRequest{Request: r, Secret: fixtureSecret(r.Authentication, c), CredentialID: r.Authentication.Account().CredentialID(), HostID: r.Authentication.Account().HostID()})
 	if p.reserveErr != nil {
 		return credprotect.Submission{}, p.reserveErr
 	}
@@ -188,14 +199,21 @@ func (p *fakeProtection) Reserve(_ context.Context, r credprotect.Request) (cred
 
 // Fence calls read as the real store does, and records what it found.
 func (p *fakeProtection) Fence(ctx context.Context, _ uuid.UUID, stage credprotect.FenceStage,
-	read func(context.Context, credprotect.Reader) (credprotect.Current, error)) error {
+	auth credprotect.PreparedAuthentication) error {
 	p.mu.Lock()
 	p.stages = append(p.stages, stage)
 	p.mu.Unlock()
 	if p.onFence != nil {
 		p.onFence()
 	}
-	cur, err := read(ctx, nil)
+	source, _ := fixtureSources.Load(auth)
+	info := source.(fixturePreparedSource)
+	c, err := info.current(ctx, nil)
+	cur := fixtureCurrent{}
+	if c != nil {
+		cur.Active = c.IsActive
+		cur.Secret = fixtureSecret(auth, c)
+	}
 	if err != nil {
 		return err
 	}
@@ -246,8 +264,8 @@ func (stubKeyring) Password(username, password string) []fingerprint.Alias {
 
 var testKeyring = stubKeyring{}
 
-func protectedOpts(p Protection, secret string, current *credential.Credential) ProtectedOptions {
-	return ProtectedOptions{
+func protectedOpts(p Protection, secret string, current *credential.Credential) fixtureProtectedOptions {
+	return fixtureProtectedOptions{
 		Mode: ModeTOFU, Timeout: 3 * time.Second,
 		Protection: p, CredentialID: uuid.Must(uuid.NewV7()), HostID: uuid.Must(uuid.NewV7()),
 		Secret: secret, Keyring: testKeyring,
@@ -263,9 +281,9 @@ func activePassword(user, pw string) *credential.Credential {
 	return &credential.Credential{Username: user, AuthMethod: credential.AuthPassword, Password: pw, IsActive: true}
 }
 
-func protectedDial(t *testing.T, host string, port int, cred *credential.Credential, opts ProtectedOptions) (ProtectedResult, error) {
+func protectedDial(t *testing.T, host string, port int, cred *credential.Credential, opts fixtureProtectedOptions) (ProtectedResult, error) {
 	t.Helper()
-	c, res, err := ProtectedDial(context.Background(), host, port, cred, opts)
+	c, res, err := fixtureProtectedDial(t, context.Background(), host, port, cred, opts)
 	if err == nil {
 		_ = c.Close()
 	}
@@ -644,7 +662,7 @@ func TestProtectedDial_EverySubmissionIsSettled(t *testing.T) {
 			host, port, _ := startCountingServer(t, countingServer{password: "right", offerPassword: true})
 			ctx, cancel := context.WithCancel(context.Background())
 			p := &fakeProtection{onFence: cancel}
-			_, _, err := ProtectedDial(ctx, host, port, cred, protectedOpts(p, SecretKindPassword, cred))
+			_, _, err := fixtureProtectedDial(t, ctx, host, port, cred, protectedOpts(p, SecretKindPassword, cred))
 			if err == nil {
 				t.Fatal("dial succeeded after cancel")
 			}
@@ -656,7 +674,7 @@ func TestProtectedDial_EverySubmissionIsSettled(t *testing.T) {
 		t.Run("an outcome that cannot be recorded closes the connection", func(t *testing.T) {
 			host, port, _ := startCountingServer(t, countingServer{password: "right", offerPassword: true})
 			p := &fakeProtection{settleErr: errors.New("store down")}
-			c, res, err := ProtectedDial(context.Background(), host, port, cred, protectedOpts(p, SecretKindPassword, cred))
+			c, res, err := fixtureProtectedDial(t, context.Background(), host, port, cred, protectedOpts(p, SecretKindPassword, cred))
 			if !errors.Is(err, ErrNotRecorded) || c != nil {
 				t.Fatalf("client %v, err %v; want no client and ErrNotRecorded", c, err)
 			}
@@ -682,7 +700,7 @@ func TestProtectedDial_EverySubmissionIsSettled(t *testing.T) {
 		})
 
 		t.Run("every outcome kind maps to the outcome of its name, and nothing else admits", func(t *testing.T) {
-			g := &gate{opts: ProtectedOptions{Secret: SecretKindPassword}}
+			g := &gate{kind: SecretKindPassword}
 			for _, k := range []OutcomeKind{OutcomeVerified, OutcomeUnsuccessful, OutcomeAmbiguous,
 				OutcomeUnsupportedProfile, OutcomeNotSubmitted, OutcomeLocalDecryptFailed} {
 				if got := g.outcome(AuthReport{Outcomes: map[string]OutcomeKind{SecretKindPassword: k}}); string(got) != string(k) {
@@ -696,4 +714,11 @@ func TestProtectedDial_EverySubmissionIsSettled(t *testing.T) {
 			}
 		})
 	})
+}
+
+func (p *fakeProtection) CheckAccount(_ context.Context, a credprotect.AccountSnapshot) error {
+	if a.HostID() == uuid.Nil {
+		return credprotect.ErrInvalid
+	}
+	return nil
 }

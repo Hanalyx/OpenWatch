@@ -97,7 +97,7 @@ func TestFence_TakesNoSecondConnection(t *testing.T) {
 					t.Fatal(err)
 				}
 				defer pool.Close()
-				store := New(pool, WithClock(f.clock), WithProcesses(f.procs))
+				store := fixtureView(New(pool, WithClock(f.clock), WithProcesses(f.procs)), f)
 				creds := make([]uuid.UUID, n)
 				subs := make([]Submission, n)
 				for i := range n {

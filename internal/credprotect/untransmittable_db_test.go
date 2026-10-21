@@ -172,7 +172,7 @@ func TestUntransmittable_AtomicExpiry(t *testing.T) {
 				before := f.releaseSnapshot()
 				db := f.store
 				if point == "commit" || point == "lost reply" {
-					db = New(commitFault{pool: f.pool, afterCommit: point == "lost reply"}, WithClock(f.clock), WithProcesses(f.procs))
+					db = fixtureView(New(commitFault{pool: f.pool, afterCommit: point == "lost reply"}, WithClock(f.clock), WithProcesses(f.procs)), f)
 				} else {
 					table, event, when := "credprotect_untransmittable_proofs", "INSERT", ""
 					if point == "effects" {
@@ -250,7 +250,7 @@ func TestUntransmittable_Eligibility(t *testing.T) {
 			f.activate(c, h, pw(1))
 			sub := f.reserve(c, h, pw(1), KindOrdinary)
 			f.settle(sub.ID, OutcomeNotSubmitted)
-			legacy := f.legacySubmission(sub.ID)
+			legacy := f.boundUntracked(sub.ID)
 			if err := f.store.Fence(context.Background(), legacy, FenceSSHPassword, fresh(Current{Active: true, Secret: pw(1)})); err != nil {
 				t.Fatal(err)
 			}
@@ -296,7 +296,7 @@ func TestUntransmittable_Eligibility(t *testing.T) {
 			f := newFixture(t)
 			c, h := f.cred("ops"), f.host()
 			f.activate(c, h, pw(1))
-			db := New(f.pool, WithProcesses(f.procs))
+			db := fixtureView(New(f.pool, WithProcesses(f.procs)), f)
 			req := f.req(c, h, pw(1), KindOrdinary)
 			req.TTL = 2 * time.Second
 			sub, err := db.Reserve(ctx, req)
@@ -493,7 +493,7 @@ func TestUntransmittable_ConcurrentAndPreserved(t *testing.T) {
 						match = "ended_reason = 'untransmittable'"
 					}
 					gate := &writeGate{pool: f.pool, match: match, entered: make(chan int32, 1), proceed: make(chan struct{})}
-					db := New(gate, WithClock(f.clock), WithProcesses(f.procs))
+					db := fixtureView(New(gate, WithClock(f.clock), WithProcesses(f.procs)), f)
 					type result struct {
 						res Result
 						err error
@@ -505,15 +505,15 @@ func TestUntransmittable_ConcurrentAndPreserved(t *testing.T) {
 						releaseDone <- result{r, err}
 					}
 					if releaseFirst {
-						go release(db)
+						go release(db.Store)
 					} else {
-						go settle(db)
+						go settle(db.Store)
 					}
 					pid := receive(t, ctx, gate.entered)
 					if releaseFirst {
-						go settle(f.store)
+						go settle(f.store.Store)
 					} else {
-						go release(f.store)
+						go release(f.store.Store)
 					}
 					(&lockHolder{t: t, f: f, pid: pid}).awaitNWaiters(ctx, 1)
 					close(gate.proceed)

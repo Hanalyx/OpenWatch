@@ -127,6 +127,9 @@ var registry = []Policy{
 	},
 
 	// ---- never ----------------------------------------------------
+	{Table: "credprotect_classification_events", State: StateNever, Reason: "Retain atomic account classification history, including unconfirmed and deleted credentials."},
+	{Table: "credprotect_classification_heads", State: StateNever, Reason: "Keep event-chain continuity after the current classification is removed."},
+
 	{
 		Table:  "api_tokens",
 		State:  StateNever,
@@ -351,7 +354,7 @@ const reasonHostDiscoveryBackoff = "Never swept: it is current state, not histor
 	"host (ON DELETE CASCADE). A sweep by age would remove a failing host's " +
 	"backoff and let the scheduler retry it at once. bugs/OW-120."
 
-// reasonCredentialProtection covers the eleven credprotect_ tables.
+// reasonCredentialProtection covers the credprotect_ tables.
 const reasonCredentialProtection = "Never swept: this is protection state, and its history is part of it. " +
 	"A block stays until a recovery record names it by id; a used verification allowance " +
 	"is never removed; submissions holding a slot or counted in an override bound decide " +

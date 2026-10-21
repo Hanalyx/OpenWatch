@@ -28,10 +28,10 @@ import (
 // as during a fingerprint-key rotation.
 func rotated() Secret {
 	s := pw(1)
-	var k2 Alias
-	k2.KeyID = fixtureKeyring.previous
-	k2.ID[0] = 0xA2
-	return Secret{Kind: SecretPassword, Keyring: s.Keyring, Aliases: []Alias{k2, s.Aliases[0]}}
+	for i, j := 0, len(s.Aliases)-1; i < j; i, j = i+1, j-1 {
+		s.Aliases[i], s.Aliases[j] = s.Aliases[j], s.Aliases[i]
+	}
+	return s
 }
 
 // @ac AC-01
@@ -367,7 +367,7 @@ func TestReservation(t *testing.T) {
 			}
 			closed.Close()
 			before := f.count(`SELECT count(*) FROM credprotect_submissions`)
-			s := New(closed, WithClock(f.clock), WithProcesses(f.procs))
+			s := fixtureView(New(closed, WithClock(f.clock), WithProcesses(f.procs)), f)
 			if _, err := s.Reserve(ctx, f.req(c, h, p1, KindOrdinary)); err == nil {
 				t.Fatal("Reserve succeeded with the store unreachable")
 			}
@@ -505,7 +505,7 @@ func TestEveryWriteTakesTheUsernameLock(t *testing.T) {
 				t.Fatal(err)
 			}
 			release()
-			g.wantRefused(<-errc, ErrInvalid)
+			g.wantRefused(<-errc, ErrAccountSnapshotChanged)
 			if n := g.count(`SELECT count(*) FROM credprotect_submissions`); n != 0 {
 				t.Fatal("a reservation was made under the old username")
 			}
@@ -521,16 +521,16 @@ func TestReservationNeedsItsParts(t *testing.T) {
 		h := f.host()
 		c := f.cred("ops")
 		ctx := context.Background()
-		for name, mut := range map[string]func(*Request){
-			"no TTL":         func(r *Request) { r.TTL = 0 },
-			"no stage":       func(r *Request) { r.Stage = "" },
-			"no machine":     func(r *Request) { r.Owner.Machine = "" },
-			"no pid":         func(r *Request) { r.Owner.PID = 0 },
-			"no start time":  func(r *Request) { r.Owner.Start = "" },
-			"no host":        func(r *Request) { r.HostID = uuid.Nil },
-			"unknown kind":   func(r *Request) { r.Kind = "bulk" },
-			"no identifier":  func(r *Request) { r.Secret.Aliases = nil },
-			"unknown secret": func(r *Request) { r.Secret.Kind = "token" },
+		for name, mut := range map[string]func(*fixtureRequest){
+			"no TTL":         func(r *fixtureRequest) { r.TTL = 0 },
+			"no stage":       func(r *fixtureRequest) { r.Stage = "" },
+			"no machine":     func(r *fixtureRequest) { r.Owner.Machine = "" },
+			"no pid":         func(r *fixtureRequest) { r.Owner.PID = 0 },
+			"no start time":  func(r *fixtureRequest) { r.Owner.Start = "" },
+			"no host":        func(r *fixtureRequest) { r.HostID = uuid.Nil },
+			"unknown kind":   func(r *fixtureRequest) { r.Kind = "bulk" },
+			"no identifier":  func(r *fixtureRequest) { r.Secret.Aliases = nil },
+			"unknown secret": func(r *fixtureRequest) { r.Secret.Kind = "token" },
 		} {
 			r := f.req(c, h, pw(1), KindVerification)
 			mut(&r)
@@ -570,13 +570,29 @@ func TestFence(t *testing.T) {
 			Aliases: []Alias{k2, p1.Aliases[0]}}})); err != nil {
 			t.Fatalf("the fence refused the secret under a second alias: %v", err)
 		}
-		f.wantRefused(f.store.Fence(ctx, sub.ID, FenceSSHPassword, fresh(Current{Active: true, Secret: Secret{Kind: SecretKey,
-			Aliases: p1.Aliases}})), ErrFenceRefused)
-		f.wantRefused(f.store.Fence(ctx, sub.ID, FenceSSHPassword, fresh(Current{Active: false, Secret: p1})), ErrFenceRefused)
-		f.wantRefused(f.store.Fence(ctx, sub.ID, FenceSSHPassword, fresh(Current{Active: true, Secret: pw(2)})), ErrFenceRefused)
+		f.settle(sub.ID, OutcomeNotSubmitted)
+		for _, edit := range []string{"key", "inactive", "password"} {
+			changed := f.cred("ops")
+			held := f.reserve(changed, h, p1, KindOrdinary)
+			if edit == "inactive" {
+				if _, err := f.pool.Exec(ctx, `UPDATE credentials SET is_active=false WHERE id=$1`, changed); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				secret := pw(2)
+				if edit == "key" {
+					secret = keySecret(1)
+				}
+				if _, err := f.prepareSecret(ctx, changed, h, secret); err != nil {
+					t.Fatal(err)
+				}
+			}
+			f.wantRefused(f.store.Fence(ctx, held.ID, FenceSSHPassword, fresh(cur)), ErrFenceRefused)
+			f.settle(held.ID, OutcomeNotSubmitted)
+		}
 		f.clock.Advance(5 * time.Minute)
 		f.wantRefused(f.store.Fence(ctx, sub.ID, FenceSSHPassword, fresh(cur)), ErrFenceRefused)
-		f.settle(sub.ID, OutcomeVerified)
+		f.settle(sub.ID, OutcomeNotSubmitted)
 
 		t.Run("a released slot, before its deadline", func(t *testing.T) {
 			s := f.reserve(c, h, p1, KindOrdinary)
@@ -744,7 +760,7 @@ func TestSlots(t *testing.T) {
 		f.procs.kill(4242)
 		foreign := owner
 		foreign.Machine = "m2"
-		observer := New(f.pool, WithClock(f.clock), WithProcesses(&fakeProcs{identity: &foreign}))
+		observer := fixtureView(New(f.pool, WithClock(f.clock), WithProcesses(&fakeProcs{identity: &foreign})), f)
 		_, err := observer.ReleaseIfTerminated(ctx, w1.ID)
 		f.wantRefused(err, ErrNotTerminated)
 		f.wantRefused(f.store.Override(ctx, w1.ID, f.user, "", true), ErrOverride)
@@ -776,7 +792,7 @@ func TestSlots(t *testing.T) {
 		s2 := f.reserve(c, h, p2, KindOrdinary)
 		_, err = f.store.ReleaseIfTerminated(ctx, s2.ID)
 		f.wantRefused(err, ErrNotTerminated)
-		indeterminate := New(f.pool, WithClock(f.clock), WithProcesses(failingProcs{}))
+		indeterminate := fixtureView(New(f.pool, WithClock(f.clock), WithProcesses(failingProcs{})), f)
 		_, err = indeterminate.ReleaseIfTerminated(ctx, s2.ID)
 		f.wantRefused(err, ErrNotTerminated)
 		if !f.slotHeld(s2.ID) {

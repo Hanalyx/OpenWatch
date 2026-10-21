@@ -42,6 +42,30 @@ upgrade. Keep each remaining instance stopped until its packages match the targe
 version. Start additional processes only on that same version. Apply this rule
 when downgrading too; see [Rollback](#rollback) for the protection limits.
 
+### Account snapshots and restore
+
+Auth revisions protect edits to a continuing host or credential row. They
+cannot detect identical row replacement with the same UUID and revision.
+UUID reuse while any OpenWatch process remains alive is unsupported.
+
+For a database restore or maintenance that reuses UUIDs, stop every OpenWatch
+process first. End the processes to discard all prepared values, connections
+and in-memory settlement queues. Complete the restore and schema work before
+starting fresh processes. Do not carry process memory or prepared values across
+a restore. New preparations use the restored rows. Evidence absent from the
+backup does not return through this procedure.
+
+Legacy attempts without full account binding cannot transmit. Their outcomes,
+expiry and accepted owner proofs remain recordable. Legacy or mismatched
+classification account bindings are unconfirmed. No migration infers the old
+account or revisions from current rows. Classification history and its retained
+head survive ordinary class removal and credential deletion.
+
+An older binary does not enforce account snapshots or these revision checks.
+A schema rollback can remove binding and classification history. Reinstalling
+an older package or applying a schema again does not restore that evidence.
+Keep the [rollback limits](#rollback) and the full-stop requirement in force.
+
 ### Native owner recovery limits
 
 Native owner recovery reads the kernel's `/proc` on the same machine, boot and

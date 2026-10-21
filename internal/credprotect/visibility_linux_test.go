@@ -389,7 +389,7 @@ func TestNativeOwner_Visibility(t *testing.T) {
 				// The child supplies its actual kernel identity over the pipe.
 				// Database I/O stays outside the networkless test container.
 				registered := f.registeredProcess(k.owner)
-				db := New(f.pool, WithClock(f.clock), WithProcesses(k))
+				db := fixtureView(New(f.pool, WithClock(f.clock), WithProcesses(k)), f)
 				c, h := f.cred("visibility"), f.host()
 				req := f.req(c, h, pw(1), KindVerification)
 				req.Owner = registered

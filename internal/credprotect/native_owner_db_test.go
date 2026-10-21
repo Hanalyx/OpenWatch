@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/Hanalyx/openwatch/internal/retention"
+	"github.com/Hanalyx/openwatch/internal/secretkey"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -26,7 +27,7 @@ import (
 func (f *fixture) registeredProcess(identity Owner) Owner {
 	f.t.Helper()
 	p := &fakeProcs{identity: &identity}
-	got, err := New(f.pool, WithClock(f.clock), WithProcesses(p)).RegisterOwner(context.Background())
+	got, err := fixtureView(New(f.pool, WithClock(f.clock), WithProcesses(p)), f).RegisterOwner(context.Background())
 	if err != nil {
 		f.t.Fatal(err)
 	}
@@ -80,7 +81,7 @@ func TestNativeOwner_Registration(t *testing.T) {
 				identity.Start = ""
 			}
 			before := f.releaseSnapshot()
-			db := New(f.pool, WithProcesses(&fakeProcs{identity: &identity}))
+			db := fixtureView(New(f.pool, WithProcesses(&fakeProcs{identity: &identity})), f)
 			registered, err := db.RegisterOwner(ctx)
 			if !errors.Is(err, ErrInvalid) || registered != (Owner{}) {
 				t.Fatalf("incomplete %s accepted: %+v %v", missing, registered, err)
@@ -88,7 +89,7 @@ func TestNativeOwner_Registration(t *testing.T) {
 			f.wantReleaseSnapshot(before)
 		}
 		for _, lost := range []bool{false, true} {
-			db := New(commitFault{pool: f.pool, afterCommit: lost}, WithClock(f.clock), WithProcesses(f.procs))
+			db := fixtureView(New(commitFault{pool: f.pool, afterCommit: lost}, WithClock(f.clock), WithProcesses(f.procs)), f)
 			before := f.count(`SELECT count(*) FROM credprotect_owner_registrations`)
 			registered, err := db.RegisterOwner(ctx)
 			if err == nil || registered != (Owner{}) {
@@ -161,7 +162,7 @@ func TestNativeOwner_DomainAndLegacy(t *testing.T) {
 					p = &changingDomain{owner: observer}
 				}
 				before := f.releaseSnapshot()
-				_, err := New(f.pool, WithClock(f.clock), WithProcesses(p)).ReleaseIfTerminated(context.Background(), sub.ID)
+				_, err := fixtureView(New(f.pool, WithClock(f.clock), WithProcesses(p)), f).ReleaseIfTerminated(context.Background(), sub.ID)
 				f.wantRefused(err, ErrNotTerminated)
 				f.wantReleaseSnapshot(before)
 			})
@@ -257,12 +258,12 @@ type nativeReport struct {
 	Result Result
 }
 
-var nativeSecret = KeySecret([]byte("native owner test public key"))
+var nativeSecret = keySecret(250)
 
 func startNativeWorker(t *testing.T, f *fixture) *nativeWorker {
 	t.Helper()
 	cmd := exec.CommandContext(boundedCtx(t), os.Args[0], "-test.run=^TestNativeOwnerWorker$", "-test.timeout=25s")
-	cmd.Env = append(os.Environ(), "OPENWATCH_NATIVE_WORKER=1", "OPENWATCH_NATIVE_WORKER_DSN="+f.pool.Config().ConnString())
+	cmd.Env = append(os.Environ(), "OPENWATCH_NATIVE_WORKER=1", "OPENWATCH_NATIVE_WORKER_DSN="+f.pool.Config().ConnString(), "OPENWATCH_NATIVE_WORKER_DEK="+f.dekPath)
 	cmd.Stderr = os.Stderr
 	input, err := cmd.StdinPipe()
 	if err != nil {
@@ -329,7 +330,22 @@ func TestNativeOwnerWorker(t *testing.T) {
 	if err := in.Decode(&cmd); err != nil {
 		t.Fatal(err)
 	}
-	if err := store.Fence(ctx, cmd.Submission, FenceSSHPublicKey, fresh(Current{Active: true, Secret: nativeSecret})); err != nil {
+	if err := secretkey.LoadFromFile(os.Getenv("OPENWATCH_NATIVE_WORKER_DEK")); err != nil {
+		t.Fatal(err)
+	}
+	binding, err := readBinding(ctx, pool, cmd.Submission)
+	if err != nil {
+		t.Fatal(err)
+	}
+	account, err := store.PrepareAccount(ctx, binding.account.host, binding.account.credential)
+	if err != nil {
+		t.Fatal(err)
+	}
+	auth, err := store.PrepareAuthentication(ctx, account, SecretKey, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Fence(ctx, cmd.Submission, FenceSSHPublicKey, auth); err != nil {
 		t.Fatal(err)
 	}
 	submission := cmd.Submission
@@ -383,7 +399,7 @@ func TestNativeOwner_KilledAndStopped(t *testing.T) {
 	t.Run("system-credential-protection/AC-44", func(t *testing.T) {
 		t.Run("killed after fence records same-domain proof", func(t *testing.T) {
 			f := newFixture(t)
-			f.store = New(f.pool)
+			f.store = fixtureView(New(f.pool), f)
 			w := startNativeWorker(t, f)
 			c, h := f.cred("ops"), f.host()
 			req := f.req(c, h, nativeSecret, KindVerification)
@@ -417,7 +433,7 @@ func TestNativeOwner_KilledAndStopped(t *testing.T) {
 		for _, override := range []bool{false, true} {
 			t.Run(fmt.Sprintf("SIGSTOP then SIGCONT override %v", override), func(t *testing.T) {
 				f := newFixture(t)
-				f.store = New(f.pool)
+				f.store = fixtureView(New(f.pool), f)
 				w := startNativeWorker(t, f)
 				c, h := f.cred("ops"), f.host()
 				req := f.req(c, h, nativeSecret, KindVerification)
@@ -601,7 +617,7 @@ func TestNativeOwner_AtomicAndPreserved(t *testing.T) {
 				before := f.releaseSnapshot()
 				db := f.store
 				if point == "commit" || point == "lost reply" {
-					db = New(commitFault{pool: f.pool, afterCommit: point == "lost reply"}, WithClock(f.clock), WithProcesses(f.procs))
+					db = fixtureView(New(commitFault{pool: f.pool, afterCommit: point == "lost reply"}, WithClock(f.clock), WithProcesses(f.procs)), f)
 				} else {
 					table, event, when := "credprotect_termination_proofs", "INSERT", ""
 					if point == "effects" {
@@ -694,7 +710,7 @@ func TestNativeOwner_Concurrent(t *testing.T) {
 					match = "ended_reason = 'termination'"
 				}
 				gate := &writeGate{pool: f.pool, match: match, entered: make(chan int32, 1), proceed: make(chan struct{})}
-				db := New(gate, WithClock(f.clock), WithProcesses(f.procs))
+				db := fixtureView(New(gate, WithClock(f.clock), WithProcesses(f.procs)), f)
 				ownerDone, releaseDone := make(chan nativeResult, 1), make(chan nativeResult, 1)
 				settle := func(store *Store) {
 					r, err := store.Settle(ctx, sub.ID, OutcomeVerified)
@@ -705,15 +721,15 @@ func TestNativeOwner_Concurrent(t *testing.T) {
 					releaseDone <- nativeResult{r, err}
 				}
 				if releaseFirst {
-					go release(db)
+					go release(db.Store)
 				} else {
-					go settle(db)
+					go settle(db.Store)
 				}
 				pid := receive(t, ctx, gate.entered)
 				if releaseFirst {
-					go settle(f.store)
+					go settle(f.store.Store)
 				} else {
-					go release(f.store)
+					go release(f.store.Store)
 				}
 				(&lockHolder{t: t, f: f, pid: pid}).awaitNWaiters(ctx, 1)
 				close(gate.proceed)
@@ -753,7 +769,7 @@ func TestNativeOwner_Concurrent(t *testing.T) {
 					close(gate.proceed)
 				}
 			})
-			registering := New(gate, WithClock(f.clock), WithProcesses(&fakeProcs{identity: &conflict}))
+			registering := fixtureView(New(gate, WithClock(f.clock), WithProcesses(&fakeProcs{identity: &conflict})), f)
 			registered := make(chan error, 1)
 			go func() { _, err := registering.RegisterOwner(ctx); registered <- err }()
 			pid := receive(t, ctx, gate.entered)

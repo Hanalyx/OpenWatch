@@ -148,7 +148,7 @@ type recoveryRow struct {
 }
 
 func readRecoveryRows(ctx context.Context, tx pgx.Tx, t target) ([]recoveryRow, error) {
-	rows, err := tx.Query(ctx, `SELECT s.id, s.identity_id, s.host_id, s.credential_id, s.kind, s.stage,
+	rows, err := tx.Query(ctx, `SELECT s.id, s.identity_id, COALESCE(s.host_id,s.bound_host_id), COALESCE(s.credential_id,s.bound_credential_id), s.kind, s.stage,
   s.deadline, s.slot_held, s.ended_at IS NOT NULL, s.overridden_at IS NOT NULL, s.fence_tracking,
   s.owner_registration_id, s.owner_machine, s.owner_pid, s.owner_start,
   COALESCE(o.machine_id, s.owner_machine), COALESCE(o.boot_id, ''), COALESCE(o.pid_namespace, ''),

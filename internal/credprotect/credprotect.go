@@ -4,19 +4,19 @@
 // before a secret reaches a transport, and the conditional settlement of
 // each submission's outcome. It sends nothing itself.
 //
-// Callers reserve before any network I/O, fence immediately before handing
-// the secret to the transport, and settle afterwards:
+// Callers prepare an account and one method, reserve before network I/O,
+// fence immediately before transmission, and settle afterwards:
 //
 //	sub, err := store.Reserve(ctx, req)      // refused: send nothing
-//	err = store.Fence(ctx, sub.ID, stage, read) // refused: send nothing
+//	err = store.Fence(ctx, sub.ID, stage, auth) // refused: send nothing
 //	... one submission ...
 //	_, err = store.Settle(ctx, sub.ID, outcome)
 //
 // If the store cannot be reached, Reserve fails and the caller must not dial.
 //
-// Every write takes the username's lock first (lockUsername). All identities
-// for one username share a root, so that one lock serializes every decision
-// that could interact, and a single lock order rules out deadlock.
+// Decisions take account locks before row locks. Classification locks both
+// old and new account keys in signed numeric order, then rechecks the rows.
+// All identities for one normalized username share a root.
 //
 // Spec system-credential-protection; features/OW-122, contract r2, slice 3.
 package credprotect

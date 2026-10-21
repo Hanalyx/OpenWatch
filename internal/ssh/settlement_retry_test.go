@@ -53,7 +53,7 @@ func TestSettlementRetry_NeverRepeatsRemoteOperation(t *testing.T) {
 						_ = s.Exit(0)
 					})
 					o := sudoTestOptions(p, "", SudoVerifyPassword)
-					r, err := ProtectedSudo(context.Background(), client, activePassword("ops", "P1"), "", o)
+					r, err := fixtureProtectedSudo(t, context.Background(), client, activePassword("ops", "P1"), "", o)
 					res, original = r.Attempt, err
 					receivedCount = func() int {
 						if sessions.Load() != 1 {

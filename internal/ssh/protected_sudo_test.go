@@ -51,9 +51,9 @@ func sudoTestClient(t *testing.T, handler gossh.Handler) *cryptossh.Client {
 	return client
 }
 
-func sudoTestOptions(p *fakeProtection, command string, mode ProtectedSudoMode) ProtectedSudoOptions {
+func sudoTestOptions(p *fakeProtection, command string, mode ProtectedSudoMode) fixtureProtectedSudoOptions {
 	auth := protectedOpts(p, SecretKindPassword, activePassword("ops", "P1"))
-	return ProtectedSudoOptions{Mode: mode, Auth: auth, Timeout: 3 * time.Second,
+	return fixtureProtectedSudoOptions{Mode: mode, Auth: auth, Timeout: 3 * time.Second,
 		Profile: &ValidatedSudoProfile{HostID: auth.HostID, Username: "ops", Command: command,
 			EvidenceID: "synthetic-profile", ExpiresAt: time.Now().Add(time.Hour), PasswordTries: 1, MaxPAMFailures: 1, InvokingUser: true}}
 }
@@ -122,7 +122,7 @@ func TestProtectedSudo_Admission(t *testing.T) {
 				case "multiline":
 					c.Password = "P1\nP2" // pragma: allowlist secret (synthetic fixture)
 				}
-				res, err := ProtectedSudo(context.Background(), client, c, "true", o)
+				res, err := fixtureProtectedSudo(t, context.Background(), client, c, "true", o)
 				if err == nil || calls.Load() != 0 || res.Attempt.Reserved {
 					t.Fatalf("err=%v executions=%d", err, calls.Load())
 				}
@@ -178,7 +178,7 @@ func TestProtectedSudo_PromptAndFence(t *testing.T) {
 					}
 				}
 				o := sudoTestOptions(p, "", SudoVerifyPassword)
-				res, err := ProtectedSudo(context.Background(), client, activePassword("ops", "P1"), "", o)
+				res, err := fixtureProtectedSudo(t, context.Background(), client, activePassword("ops", "P1"), "", o)
 				got := <-received
 				want := "P1\n"
 				if test.deny || test.noprompt {
@@ -255,7 +255,7 @@ func TestProtectedSudo_ExecutionAndFallback(t *testing.T) {
 				if name == "mutating password" {
 					o.Mode = SudoPasswordOnly
 				}
-				res, err := ProtectedSudo(context.Background(), client, activePassword("ops", "P1"), o.Profile.Command, o)
+				res, err := fixtureProtectedSudo(t, context.Background(), client, activePassword("ops", "P1"), o.Profile.Command, o)
 				want := int32(1)
 				if name == "safe fallback" {
 					want = 2
@@ -309,7 +309,7 @@ func TestProtectedSudo_OutcomesAndCancellation(t *testing.T) {
 				if name == "cancel" {
 					go func() { <-ready; cancel() }()
 				}
-				res, err := ProtectedSudo(ctx, client, activePassword("ops", "P1"), "", o)
+				res, err := fixtureProtectedSudo(t, ctx, client, activePassword("ops", "P1"), "", o)
 				want := credprotect.OutcomeUnsuccessful
 				if name == "cancel" || name == "no prompt failure" {
 					want = credprotect.OutcomeUnknown
@@ -365,7 +365,7 @@ func TestSudoArgvIsData(t *testing.T) {
 				_, _ = io.WriteString(s.Stderr(), sudoTestMarker(s))
 				_ = s.Exit(0)
 			})
-			res, err := ProtectedSudo(context.Background(), client, nil, command, ProtectedSudoOptions{Mode: SudoCachedOnly})
+			res, err := fixtureProtectedSudo(t, context.Background(), client, nil, command, fixtureProtectedSudoOptions{Mode: SudoCachedOnly})
 			if err != nil || !res.CommandStarted {
 				t.Fatalf("err=%v started=%v", err, res.CommandStarted)
 			}
@@ -393,8 +393,8 @@ func (p *expireSudoProfile) Reserve(ctx context.Context, r credprotect.Request) 
 }
 
 func (p *expireSudoProfile) Fence(ctx context.Context, id uuid.UUID, stage credprotect.FenceStage,
-	read func(context.Context, credprotect.Reader) (credprotect.Current, error)) error {
-	err := p.fakeProtection.Fence(ctx, id, stage, read)
+	auth credprotect.PreparedAuthentication) error {
+	err := p.fakeProtection.Fence(ctx, id, stage, auth)
 	p.fences++
 	if p.fences == p.fenceAt {
 		p.profile.ExpiresAt = time.Now().Add(-time.Second)
@@ -415,7 +415,7 @@ func TestProtectedSudo_ProfileExpiryDuringFence(t *testing.T) {
 		p := &fakeProtection{}
 		o := sudoTestOptions(p, "", SudoVerifyPassword)
 		o.Auth.Protection = &expireSudoProfile{fakeProtection: p, profile: o.Profile, fenceAt: 2}
-		res, err := ProtectedSudo(context.Background(), client, activePassword("ops", "P1"), "", o)
+		res, err := fixtureProtectedSudo(t, context.Background(), client, activePassword("ops", "P1"), "", o)
 		got := <-received
 		if got != "" || !errors.Is(err, ErrSudoProfile) || res.Attempt.Outcome != credprotect.OutcomeUnknown {
 			t.Fatalf("received=%q err=%v outcome=%s", got, err, res.Attempt.Outcome)
@@ -432,7 +432,7 @@ func TestProtectedSudo_ProfileExpiryDuringReservation(t *testing.T) {
 		p := &fakeProtection{}
 		o := sudoTestOptions(p, "true", SudoPasswordOnly)
 		o.Auth.Protection = &expireSudoProfile{fakeProtection: p, profile: o.Profile}
-		res, err := ProtectedSudo(context.Background(), client, activePassword("ops", "P1"), "true", o)
+		res, err := fixtureProtectedSudo(t, context.Background(), client, activePassword("ops", "P1"), "true", o)
 		if !errors.Is(err, ErrSudoProfile) || calls.Load() != 0 || res.Attempt.Outcome != credprotect.OutcomeNotSubmitted {
 			t.Fatalf("err=%v executions=%d outcome=%s", err, calls.Load(), res.Attempt.Outcome)
 		}
@@ -456,7 +456,7 @@ func TestProtectedSudo_PrelaunchAdmission(t *testing.T) {
 					o.Auth.Protection = &expireSudoProfile{fakeProtection: p, profile: o.Profile, fenceAt: 1}
 					wantErr = ErrSudoProfile
 				}
-				res, err := ProtectedSudo(context.Background(), client, activePassword("ops", "P1"), "true", o)
+				res, err := fixtureProtectedSudo(t, context.Background(), client, activePassword("ops", "P1"), "true", o)
 				if !errors.Is(err, wantErr) || commands.Load() != 0 || res.PromptSeen || res.Submitted || res.Attempt.Outcome != credprotect.OutcomeNotSubmitted {
 					t.Fatalf("err=%v commands=%d prompt=%v submitted=%v outcome=%s", err, commands.Load(), res.PromptSeen, res.Submitted, res.Attempt.Outcome)
 				}

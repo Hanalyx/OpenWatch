@@ -132,7 +132,7 @@ func TestDatabaseTime_SampledAfterTheLocks(t *testing.T) {
 			f := newFixture(t)
 			c, h := f.cred("ops"), f.host()
 			f.activate(c, h, pw(1))
-			db := New(f.pool, WithProcesses(f.procs))
+			db := fixtureView(New(f.pool, WithProcesses(f.procs)), f)
 			req := f.req(c, h, pw(1), KindOrdinary)
 			req.TTL = 2 * time.Second
 			sub, err := db.Reserve(ctx, req)
@@ -153,7 +153,7 @@ func TestDatabaseTime_SampledAfterTheLocks(t *testing.T) {
 			f := newFixture(t)
 			c, h := f.cred("ops"), f.host()
 			f.activate(c, h, pw(1))
-			db := New(f.pool, WithProcesses(f.procs))
+			db := fixtureView(New(f.pool, WithProcesses(f.procs)), f)
 			req := f.req(c, h, pw(1), KindOrdinary)
 			req.TTL = 2 * time.Second
 			sub, err := db.Reserve(ctx, req)
@@ -175,7 +175,7 @@ func TestDatabaseTime_SampledAfterTheLocks(t *testing.T) {
 			f := newFixture(t)
 			c, h := f.cred("ops"), f.host()
 			f.activate(c, h, pw(1))
-			db := New(f.pool, WithProcesses(f.procs))
+			db := fixtureView(New(f.pool, WithProcesses(f.procs)), f)
 			hold := f.holdTx(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, "credprotect:ops")
 			req := f.req(c, h, pw(1), KindOrdinary)
 			req.TTL = 2 * time.Second

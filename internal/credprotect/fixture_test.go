@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Hanalyx/openwatch/internal/credential"
+
 	"github.com/Hanalyx/openwatch/internal/credprotect/fingerprint"
 	"github.com/Hanalyx/openwatch/internal/secretkey"
 
@@ -67,12 +69,16 @@ func (p *fakeProcs) kill(pid int) {
 }
 
 type fixture struct {
-	t     *testing.T
-	pool  *pgxpool.Pool
-	store *Store
-	clock *fakeClock
-	procs *fakeProcs
-	user  uuid.UUID
+	t         *testing.T
+	pool      *pgxpool.Pool
+	store     *fixtureStore
+	prepareMu sync.Mutex
+	prepared  map[string]PreparedAuthentication
+	subAuth   map[uuid.UUID]PreparedAuthentication
+	dekPath   string
+	clock     *fakeClock
+	procs     *fakeProcs
+	user      uuid.UUID
 }
 
 func newFixture(t *testing.T) *fixture {
@@ -80,7 +86,7 @@ func newFixture(t *testing.T) *fixture {
 	pool := dbtest.Pool(t)
 	ctx := context.Background()
 	for _, table := range []string{
-		"credprotect_verified_secrets", "credprotect_verification_requests", "credprotect_recoveries",
+		"credprotect_classification_events", "credprotect_classification_heads", "credprotect_verified_secrets", "credprotect_verification_requests", "credprotect_recoveries",
 		"credprotect_submissions", "credprotect_owner_registrations", "credprotect_restrictions", "credprotect_credential_classes",
 		"credprotect_directory_bindings", "credprotect_directory_resolutions", "credprotect_identities",
 	} {
@@ -95,7 +101,20 @@ func newFixture(t *testing.T) *fixture {
 		clock: &fakeClock{t: time.Date(2026, 10, 14, 12, 0, 0, 0, time.UTC)},
 		procs: &fakeProcs{alive: map[int]string{4242: "100"}},
 	}
-	f.store = New(pool, WithClock(f.clock), WithProcesses(f.procs))
+	f.prepared = make(map[string]PreparedAuthentication)
+	f.subAuth = make(map[uuid.UUID]PreparedAuthentication)
+	rawDEK := make([]byte, secretkey.KeySize)
+	if _, err := rand.Read(rawDEK); err != nil {
+		t.Fatal(err)
+	}
+	f.dekPath = filepath.Join(t.TempDir(), "fixture-dek")
+	if err := os.WriteFile(f.dekPath, rawDEK, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := secretkey.LoadFromFile(f.dekPath); err != nil {
+		t.Fatal(err)
+	}
+	f.store = fixtureView(New(pool, WithClock(f.clock), WithProcesses(f.procs)), f)
 	var err error
 	owner, err = f.store.RegisterOwner(ctx)
 	if err != nil {
@@ -120,17 +139,12 @@ func (f *fixture) host() uuid.UUID {
 	return id
 }
 
-// cred seeds a password credential for username. The stored ciphertext is
-// a placeholder: this package never decrypts.
+// cred creates a password credential through the encryption service.
 func (f *fixture) cred(username string) uuid.UUID {
 	f.t.Helper()
-	id := uuid.Must(uuid.NewV7())
-	if _, err := f.pool.Exec(context.Background(), `
-		INSERT INTO credentials (id, scope, scope_id, name, username, auth_method,
-		                         encrypted_password, is_default, is_active, created_by)
-		VALUES ($1, 'system', NULL, $2, $3, 'password', '\x01'::bytea, false, true, $4)`,
-		id, "cred-"+id.String(), username, f.user); err != nil {
-		f.t.Fatalf("seed credential: %v", err)
+	id, err := credential.NewService(f.pool).NewCredential(context.Background(), credential.NewParams{Scope: credential.ScopeSystem, Name: "fixture-" + uuid.NewString(), Username: username, AuthMethod: credential.AuthPassword, Password: "fixture-password-1", CreatedBy: f.user})
+	if err != nil {
+		f.t.Fatal(err)
 	}
 	return id
 }
@@ -259,19 +273,12 @@ func newTestKeyring(t *testing.T, pool *pgxpool.Pool) testKeyring {
 
 // pw is a password identified under the fixture keyring's current key,
 // with an arbitrary identifier n.
-func pw(n byte) Secret {
-	var a Alias
-	a.KeyID = fixtureKeyring.current
-	for i := range a.ID {
-		a.ID[i] = n
-	}
-	return Secret{Kind: SecretPassword, Keyring: fixtureKeyring.keyring.Snapshot(), Aliases: []Alias{a}}
-}
+func pw(n byte) Secret { return fixturePassword(n) }
 
 var owner Owner
 
-func (f *fixture) req(cred, host uuid.UUID, s Secret, kind Kind) Request {
-	return Request{CredentialID: cred, HostID: host, Secret: s, Kind: kind, Stage: "ssh", Owner: owner,
+func (f *fixture) req(cred, host uuid.UUID, s Secret, kind Kind) fixtureRequest {
+	return fixtureRequest{CredentialID: cred, HostID: host, Secret: s, Kind: kind, Stage: "ssh", Owner: owner,
 		TTL: 5 * time.Minute}
 }
 

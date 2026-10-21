@@ -448,7 +448,15 @@ func (s *Store) Override(ctx context.Context, id, actor uuid.UUID, reason string
 		}
 		// At most one unresolved override may reach an account: a second
 		// would open a third possibly counted attempt (spec C-19).
-		unresolved, err := unresolvedConflicting(ctx, tx, r.username, r.identity, r.class, r.hostID)
+		binding, err := readBinding(ctx, tx, r.id)
+		if err != nil {
+			return err
+		}
+		host := r.hostID
+		if binding.version == 1 {
+			host = &binding.account.host
+		}
+		unresolved, err := unresolvedConflicting(ctx, tx, r.username, r.identity, r.class, host)
 		if err != nil {
 			return err
 		}
