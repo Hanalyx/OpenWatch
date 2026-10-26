@@ -17,6 +17,7 @@ type Request struct {
 	Stage          string
 	Owner          Owner
 	TTL            time.Duration
+	Sudo           *SudoAdmission
 }
 
 // Reserve revalidates preparation and records its binding before any transmission.
@@ -25,6 +26,20 @@ func (s *Store) Reserve(ctx context.Context, b Request) (Submission, error) {
 		return Submission{}, ErrInvalid
 	}
 	a := b.Authentication.Account()
+	if b.Sudo == nil && b.Stage == "sudo" {
+		return Submission{}, ErrSudoProfileUnavailable
+	}
+	var admission *SudoAdmission
+	if b.Sudo != nil {
+		if b.Authentication.Kind() != SecretPassword || b.Stage != "sudo" {
+			return Submission{}, ErrSudoProfileUnavailable
+		}
+		v := *b.Sudo
+		admission = &v
+		if !sudoKind(b.Kind, v.Descriptor.Purpose) {
+			return Submission{}, ErrSudoProfileUnavailable
+		}
+	}
 	r := reservationInput{CredentialID: a.credential, HostID: a.host, Secret: b.Authentication.value.secret, Kind: b.Kind, Stage: b.Stage, Owner: b.Owner, TTL: b.TTL}
 	if err := r.Secret.valid(); err != nil {
 		return Submission{}, err
@@ -39,7 +54,17 @@ func (s *Store) Reserve(ctx context.Context, b Request) (Submission, error) {
 	var sub Submission
 	err := s.inTx(ctx, func(tx pgx.Tx) error {
 		username := normalizeUsername(a.username)
-		if err := lockAccount(ctx, tx, a, "FOR SHARE"); err != nil {
+		var profile sudoProfileRow
+		if admission != nil {
+			if err := s.sudoAccountLock(ctx, tx, a, false); err != nil {
+				return err
+			}
+			var err error
+			profile, err = s.checkSudoProfile(ctx, tx, a, *admission)
+			if err != nil {
+				return err
+			}
+		} else if err := lockAccount(ctx, tx, a, "FOR SHARE"); err != nil {
 			return err
 		}
 		if err := registeredOwner(ctx, tx, r.Owner); err != nil {
@@ -143,12 +168,25 @@ func (s *Store) Reserve(ctx context.Context, b Request) (Submission, error) {
 		if err != nil {
 			return fmt.Errorf("credprotect: reserve: %w", err)
 		}
+		if admission != nil {
+			if err := bindSudoSubmission(ctx, tx, sub.ID, profile); err != nil {
+				return err
+			}
+		}
 		if t.class == ClassDirectory {
 			if _, err := tx.Exec(ctx, `
 				INSERT INTO credprotect_directory_bindings (host_id, username, directory_id, created_at)
 				VALUES ($1, $2, $3, $4)
 				ON CONFLICT DO NOTHING`, t.host, username, t.scope, now); err != nil {
 				return fmt.Errorf("credprotect: record binding intent: %w", err)
+			}
+		}
+		// Every reservation write can wait, including the directory binding.
+		// Sample profile expiry after the final write so a late admission
+		// rolls back the submission and both bindings together (spec C-34).
+		if admission != nil {
+			if _, err := s.checkSudoProfile(ctx, tx, a, *admission); err != nil {
+				return err
 			}
 		}
 		return nil
@@ -357,9 +395,39 @@ func (s *Store) fenceObserved(ctx context.Context, id uuid.UUID, stage FenceStag
 		return fmt.Errorf("%w: unknown fence stage %q", ErrFenceRefused, stage)
 	}
 	return s.inTx(ctx, func(tx pgx.Tx) error {
+		// Pre-read only to choose the lock prefix. Immutable metadata is checked again below.
+		prefix, err := readBinding(ctx, tx, id)
+		if err != nil {
+			return fmt.Errorf("%w: %w", ErrFenceRefused, err)
+		}
+		if prefix.version != 1 {
+			return fmt.Errorf("%w: %w", ErrFenceRefused, ErrAccountBindingMissing)
+		}
+		if !auth.valid() || prefix.account != auth.Account() {
+			return fmt.Errorf("%w: %w", ErrFenceRefused, ErrAccountSnapshotChanged)
+		}
+		if err := lockUsername(ctx, tx, normalizeUsername(prefix.account.username)); err != nil {
+			return err
+		}
+		var sudoBound bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM credprotect_sudo_submission_bindings WHERE submission_id=$1)`, id).Scan(&sudoBound); err != nil {
+			return err
+		}
+		if sudoBound {
+			if err := sudoGuard(ctx, tx, prefix.account.host, false); err != nil {
+				return err
+			}
+		}
+		if err := recheckAccount(ctx, tx, prefix.account, "FOR SHARE"); err != nil {
+			return fmt.Errorf("%w: %w", ErrFenceRefused, err)
+		}
 		r, err := lockSubmission(ctx, tx, id)
 		if err != nil {
 			return err
+		}
+		expires, err := s.checkSudoSubmission(ctx, tx, id, auth.Account(), stage, r.kind, r.stage)
+		if err != nil {
+			return fmt.Errorf("%w: %w", ErrFenceRefused, err)
 		}
 		b, err := readBinding(ctx, tx, id)
 		if err != nil {
@@ -456,6 +524,9 @@ func (s *Store) fenceObserved(ctx context.Context, id uuid.UUID, stage FenceStag
 		if !now.Before(r.deadline) {
 			return fmt.Errorf("%w: the reservation's deadline has passed", ErrFenceRefused)
 		}
+		if !expires.IsZero() && !now.Before(expires) {
+			return fmt.Errorf("%w: %w", ErrFenceRefused, ErrSudoProfileStale)
+		}
 		if _, err := tx.Exec(ctx, `
 			UPDATE credprotect_submissions
 			   SET fence_tracking = 'passed', fence_passed_at = $2, fence_stage = $3
@@ -469,6 +540,9 @@ func (s *Store) fenceObserved(ctx context.Context, id uuid.UUID, stage FenceStag
 		}
 		if !now.Before(r.deadline) {
 			return fmt.Errorf("%w: the reservation's deadline has passed", ErrFenceRefused)
+		}
+		if !expires.IsZero() && !now.Before(expires) {
+			return fmt.Errorf("%w: %w", ErrFenceRefused, ErrSudoProfileStale)
 		}
 		return nil
 	})

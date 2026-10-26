@@ -41,6 +41,7 @@ func invocationContainerFixture(t *testing.T, c *sshdContainer, e catalogEntry) 
 			entries = append(entries, entry)
 		}
 	}
+	installInvocationProtocolProtection(s)
 	s.catalog = catalogFixture(t, entries...)
 	return s, f, p
 }

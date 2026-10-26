@@ -43,12 +43,9 @@ type protectedFixture struct {
 
 func newProtectedFixture(t *testing.T, username string) *protectedFixture {
 	t.Helper()
-	pool := dbtest.Pool(t)
+	pool := dbtest.FreshPool(t)
 	ctx := context.Background()
 	for _, q := range []string{
-		`TRUNCATE credprotect_classification_events,credprotect_classification_heads,credprotect_verified_secrets, credprotect_verification_requests, credprotect_recoveries,
-		          credprotect_submissions, credprotect_owner_registrations, credprotect_restrictions, credprotect_credential_classes,
-		          credprotect_directory_bindings, credprotect_directory_resolutions, credprotect_identities CASCADE`,
 		`TRUNCATE credprotect_fingerprint_keys`,
 		`DELETE FROM credprotect_keyring`,
 		`INSERT INTO credprotect_keyring (singleton) VALUES (true)`,
@@ -112,7 +109,7 @@ func newProtectedFixture(t *testing.T, username string) *protectedFixture {
 func (f *protectedFixture) opts(stored *credential.Credential, kind credprotect.Kind) fixtureProtectedOptions {
 	return fixtureProtectedOptions{
 		Mode: ModeTOFU, Timeout: 5 * time.Second,
-		Protection: f.store, Fixture: f, CredentialID: f.credID, HostID: f.hostID,
+		Protection: legacySudoProtocolProtection{f.store}, Fixture: f, CredentialID: f.credID, HostID: f.hostID,
 		Secret: SecretKindPassword, Keyring: f.keyring, Kind: kind, Owner: f.owner,
 		Current: func(context.Context, credprotect.Reader) (*credential.Credential, error) {
 			c := *stored

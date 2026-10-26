@@ -233,7 +233,12 @@ func TestUntransmittable_Eligibility(t *testing.T) {
 				f := newFixture(t)
 				c, h := f.cred("ops"), f.host()
 				f.activate(c, h, pw(1))
-				sub := f.reserve(c, h, pw(1), KindOrdinary)
+				var sub Submission
+				if stage == FenceSSHPassword {
+					sub = f.reserve(c, h, pw(1), KindOrdinary)
+				} else {
+					sub = f.reserveSudo(c, h, pw(1), KindOrdinary)
+				}
 				if err := f.store.Fence(context.Background(), sub.ID, stage, fresh(Current{Active: true, Secret: pw(1)})); err != nil {
 					t.Fatal(err)
 				}

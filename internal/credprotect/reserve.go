@@ -117,6 +117,7 @@ type submissionRow struct {
 	credentialID      *uuid.UUID
 	hostID            *uuid.UUID
 	kind              Kind
+	stage             string
 	secret            Secret
 	ownerMachine      string
 	ownerPID          int
@@ -159,11 +160,11 @@ func lockSubmission(ctx context.Context, tx pgx.Tx, id uuid.UUID) (submissionRow
 		SELECT id, identity_id, class, username, credential_id, host_id, kind, secret_kind, alias_key_ids, alias_ids,
 		       owner_machine, owner_pid, owner_start, deadline, snapshot, slot_held,
 		       ended_at IS NOT NULL, overridden_at IS NOT NULL, outcome, outcome_by, late_outcome,
-		       verification_origin, verification_request_id, fence_tracking, owner_registration_id
+		       verification_origin, verification_request_id, fence_tracking, owner_registration_id, stage
 		  FROM credprotect_submissions WHERE id = $1 FOR UPDATE`, id).Scan(
 		&r.id, &r.identity, &r.class, &r.username, &r.credentialID, &r.hostID, &r.kind, &secretKind, &keyIDs, &ids,
 		&r.ownerMachine, &r.ownerPID, &r.ownerStart, &r.deadline, &r.snapshot, &r.slotHeld,
-		&r.ended, &r.overridden, &r.outcome, &r.outcomeBy, &r.lateOutcome, &r.origin, &r.request, &r.tracking, &r.ownerRegistration)
+		&r.ended, &r.overridden, &r.outcome, &r.outcomeBy, &r.lateOutcome, &r.origin, &r.request, &r.tracking, &r.ownerRegistration, &r.stage)
 	if err != nil {
 		return submissionRow{}, fmt.Errorf("credprotect: read submission: %w", err)
 	}

@@ -66,6 +66,28 @@ A schema rollback can remove binding and classification history. Reinstalling
 an older package or applying a schema again does not restore that evidence.
 Keep the [rollback limits](#rollback) and the full-stop requirement in force.
 
+### Durable sudo profile migration
+
+Migration 0074 adds retained sudo challenges, evidence, profiles, submission
+bindings and revocation history. It does not turn existing observations or
+legacy connection hints into trusted evidence. The first validation challenge
+or guarded source writer captures current stored observations at policy epoch
+1. That baseline grants no permission. Production issuance stays disabled until
+a validator passes its own review. Consumer wiring and rollout evidence remain
+separate work.
+
+Stop every OpenWatch process before applying this migration or its rollback.
+Mixed versions are unsupported. Unbound legacy sudo attempts cannot transmit;
+their settlement, expiry and accepted proofs remain recordable. The new records
+are retained without a time limit. Do not delete, truncate or reset them to
+clear a refusal. Direct policy edits must follow the guarded maintenance
+protocol; replacing policy tables during live operation is unsupported.
+
+Rolling back 0074 drops these records and their binding and revocation checks.
+Archive the evidence before an approved rollback. A restore cannot recover
+records absent from its backup. Keep the full-stop, process-memory discard and
+UUID-reuse limits above. This migration supplies no release approval.
+
 ### Native owner recovery limits
 
 Native owner recovery reads the kernel's `/proc` on the same machine, boot and

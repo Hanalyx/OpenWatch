@@ -1,7 +1,7 @@
 spec:
   id: system-os-intelligence
   title: Host OS Intelligence — recurring snapshot + diff-driven event log
-  version: "1.4.0"
+  version: "1.5.0"
   status: approved
   tier: 2
 
@@ -121,6 +121,11 @@ spec:
       type: technical
       enforcement: error
 
+    - id: C-11
+      description: "Collector persists policy epochs atomically with actual OLD/NEW source state, not stale Diff input. Preserve known/unknown freshness, map/set normalization and reboot invalidation. No command or source-pin edits."
+      type: technical
+      enforcement: error
+
   acceptance_criteria:
     - id: AC-01
       description: 'taxonomy.Codes() returns at least 20 entries spanning account, security, system categories. Every code matches the dotted regex ^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*){2}$ — three-segment hierarchy (category.subcategory.action)'
@@ -202,3 +207,11 @@ spec:
       description: 'v1.4.0 reason (computeSnapFreshness): a stale category whose SnapCategory appears in the attempts map with "denied" / "timeout" carries that reason; a stale category absent from attempts defaults to reason "failed" (never a false "denied"); an observed category carries no reason. The attempts map is threaded from the cycle Snapshot.Attempts.'
       priority: high
       references_constraints: [C-10]
+    - id: AC-21
+      description: "Collector persists policy epochs atomically with actual OLD/NEW source state, not stale Diff input. Preserve known/unknown freshness, map/set normalization and reboot invalidation. No command or source-pin edits. Test real INSERT/conflict, changed/no-op, rollback and actual stored epoch/projection."
+      priority: critical
+      references_constraints: [C-11]
+    - id: AC-22
+      description: "Exercise real writer against admission, guard contention and cancellation. Refuse unguarded policy edits. No late guard upgrade or source-pin change. Discovery lost lease rolls back all effects; collector uses actual OLD despite stale Diff."
+      priority: critical
+      references_constraints: [C-11]

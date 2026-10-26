@@ -28,7 +28,7 @@ import (
 // package writes to.
 func freshPool(t *testing.T) *pgxpool.Pool {
 	t.Helper()
-	pool := dbtest.Pool(t)
+	pool := dbtest.FreshPool(t)
 	ctx := context.Background()
 
 	// Truncate everything the scheduler touches, in FK order.
@@ -37,8 +37,6 @@ func freshPool(t *testing.T) *pgxpool.Pool {
 		"TRUNCATE TABLE host_compliance_schedule CASCADE",
 		"TRUNCATE TABLE job_queue CASCADE",
 		"TRUNCATE TABLE groups CASCADE",
-		"TRUNCATE TABLE hosts CASCADE",
-		"TRUNCATE TABLE users CASCADE",
 		"TRUNCATE TABLE audit_events CASCADE",
 	} {
 		if _, err := pool.Exec(ctx, stmt); err != nil {

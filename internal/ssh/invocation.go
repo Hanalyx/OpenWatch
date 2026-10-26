@@ -71,7 +71,7 @@ type SudoInvocation struct {
 // SudoVerification is a dedicated fresh check, never an arbitrary command.
 type SudoVerification struct{ invocation SudoInvocation }
 
-// SudoProfileBinding identifies exact trusted in-memory evidence.
+// SudoProfileBinding is legacy claim metadata. It grants no durable authority.
 type SudoProfileBinding struct {
 	FormatVersion                 string
 	Digest                        [32]byte
@@ -83,10 +83,14 @@ type SudoProfileBinding struct {
 }
 
 // CommandProfileEvidence cannot implicitly satisfy verification.
-type CommandProfileEvidence struct{ Binding SudoProfileBinding }
+type CommandProfileEvidence struct {
+	Reference credprotect.SudoProfileReference
+}
 
 // VerificationProfileEvidence belongs only to the built-in check.
-type VerificationProfileEvidence struct{ Binding SudoProfileBinding }
+type VerificationProfileEvidence struct {
+	Reference credprotect.SudoProfileReference
+}
 
 // TrustedSudoProfiles supplies evidence; it never overrides catalog policy.
 type TrustedSudoProfiles interface {

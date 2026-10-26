@@ -244,9 +244,10 @@ type TxBeginner interface {
 
 // Store is the protection state, kept in PostgreSQL.
 type Store struct {
-	db    TxBeginner
-	clock clock
-	procs Processes
+	db          TxBeginner
+	clock       clock
+	procs       Processes
+	sudoSources map[string]*sudoSource
 }
 
 // Option configures a Store.
@@ -257,7 +258,7 @@ func WithProcesses(p Processes) Option { return func(s *Store) { s.procs = p } }
 
 // New returns a Store over db.
 func New(db TxBeginner, opts ...Option) *Store {
-	s := &Store{db: db, procs: LocalProcesses{}}
+	s := &Store{db: db, procs: LocalProcesses{}, sudoSources: productionSudoSources}
 	for _, o := range opts {
 		o(s)
 	}

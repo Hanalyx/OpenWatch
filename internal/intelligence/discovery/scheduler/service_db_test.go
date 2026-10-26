@@ -21,10 +21,7 @@ import (
 // freshPool returns a pool against a migrated DB with hosts emptied.
 func freshPool(t *testing.T) *pgxpool.Pool {
 	t.Helper()
-	pool := dbtest.Pool(t)
-	ctx := context.Background()
-	_, _ = pool.Exec(ctx, "TRUNCATE TABLE hosts CASCADE")
-	_, _ = pool.Exec(ctx, "TRUNCATE TABLE users CASCADE")
+	pool := dbtest.FreshPool(t)
 	return pool
 }
 

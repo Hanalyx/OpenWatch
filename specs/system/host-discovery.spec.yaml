@@ -1,7 +1,7 @@
 spec:
   id: system-host-discovery
   title: Host OS fingerprint discovery via SSH
-  version: "1.8.0"
+  version: "1.9.0"
   status: approved
   tier: 1
 
@@ -175,6 +175,11 @@ spec:
       type: technical
       enforcement: error
 
+    - id: C-17
+      description: "Discovery lease, facts, host mirrors, hint changes and policy events commit together. Enter the guard at the first facts UPSERT before conflict row locks. No new probe or command source."
+      type: technical
+      enforcement: error
+
   acceptance_criteria:
     - id: AC-01
       description: 'probe.ParseOSRelease on /etc/os-release contents from RHEL 9 (NAME="Red Hat Enterprise Linux", VERSION_ID="9.4", ID="rhel", ID_LIKE="fedora") returns {OSName: "Red Hat Enterprise Linux", OSVersion: "9.4", OSID: "rhel", OSIDLike: "fedora"} with no error.'
@@ -295,3 +300,11 @@ spec:
         raised above RunTimeout, and RunTimeout is below StaleDeadline.
       priority: critical
       references_constraints: [C-16]
+    - id: AC-32
+      description: "Discovery lease, facts, host mirrors, hint changes and policy events commit together. Enter the guard at the first facts UPSERT before conflict row locks. No new probe or command source. Test real INSERT/conflict, changed/no-op, rollback and actual stored epoch/projection."
+      priority: critical
+      references_constraints: [C-17]
+    - id: AC-33
+      description: "Exercise real writer against admission, guard contention and cancellation. Refuse unguarded policy edits. No late guard upgrade or source-pin change. Discovery lost lease rolls back all effects; collector uses actual OLD despite stale Diff."
+      priority: critical
+      references_constraints: [C-17]

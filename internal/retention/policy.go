@@ -127,6 +127,15 @@ var registry = []Policy{
 	},
 
 	// ---- never ----------------------------------------------------
+	{Table: "credprotect_sudo_host_policy", State: StateNever, Reason: "Keep host policy epochs and observation baselines after live deletion; resetting them could revive old evidence."},
+	{Table: "credprotect_sudo_account_gates", State: StateNever, Reason: "Keep account revocation epochs across secrets and commands; no delete/reinsert reset."},
+	{Table: "credprotect_sudo_challenges", State: StateNever, Reason: "Keep validation context, action idempotence and receipt provenance after issuance."},
+	{Table: "credprotect_sudo_evidence", State: StateNever, Reason: "Retain verified nonsecret proof and its digest for expired, revoked and current profiles."},
+	{Table: "credprotect_sudo_profiles", State: StateNever, Reason: "Keep immutable family revisions and exact invocation bindings for past and outstanding attempts."},
+	{Table: "credprotect_sudo_submission_bindings", State: StateNever, Reason: "Settlement and proof use this recorded association without live admission or provider lookup."},
+	{Table: "credprotect_sudo_revocations", State: StateNever, Reason: "Keep the reason and source of each account epoch advance, including late violations."},
+	{Table: "credprotect_sudo_policy_events", State: StateNever, Reason: "Keep source projections and causes that own each host policy epoch advance."},
+
 	{Table: "credprotect_classification_events", State: StateNever, Reason: "Retain atomic account classification history, including unconfirmed and deleted credentials."},
 	{Table: "credprotect_classification_heads", State: StateNever, Reason: "Keep event-chain continuity after the current classification is removed."},
 

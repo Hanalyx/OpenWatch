@@ -74,7 +74,7 @@ func TestAccountBindingImmutabilityAndMissingRows(t *testing.T) {
 		if err := f.store.Store.Fence(ctx, held.ID, FenceSSHPassword, p); !errors.Is(err, ErrAccountSnapshotChanged) {
 			t.Fatalf("FK-null transmission: %v", err)
 		}
-		if _, err := f.pool.Exec(ctx, `DELETE FROM hosts WHERE id=$1`, h); err != nil {
+		if _, err := fixtureMaintenanceExec(ctx, f.pool, `DELETE FROM hosts WHERE id=$1`, h); err != nil {
 			t.Fatal(err)
 		}
 		f.clock.Advance(2 * time.Minute)

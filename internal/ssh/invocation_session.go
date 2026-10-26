@@ -10,7 +10,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/Hanalyx/openwatch/internal/credprotect"
 	"github.com/google/uuid"
@@ -41,7 +40,7 @@ func (s *SudoCommandSession) checkAccount(ctx context.Context) error {
 		return err
 	}
 	if err := s.deps.Protection.CheckAccount(ctx, s.account); err != nil {
-		return fmt.Errorf("%w: %w", ErrProtected, err)
+		return sudoAdmissionError(err)
 	}
 	host, p, err := net.SplitHostPort(s.client.RemoteAddr().String())
 	ip, ipErr := netip.ParseAddr(host)
@@ -153,31 +152,27 @@ func (s *SudoCommandSession) checkInvocation(i SudoInvocation, verify bool) erro
 	}
 	return nil
 }
-func (s *SudoCommandSession) profile(ctx context.Context, i SudoInvocation, verify bool) (SudoProfileBinding, error) {
+func (s *SudoCommandSession) profile(ctx context.Context, i SudoInvocation, verify bool) (credprotect.SudoAdmission, error) {
+	var admission credprotect.SudoAdmission
 	if s.deps.Profiles == nil {
-		return SudoProfileBinding{}, ErrSudoProfile
+		return admission, ErrSudoProfile
 	}
-	var b SudoProfileBinding
 	var err error
 	if verify {
 		var p VerificationProfileEvidence
 		p, err = s.deps.Profiles.Verification(ctx, SudoVerification{invocation: i})
-		b = p.Binding
+		admission.Reference = p.Reference
+		admission.Descriptor, _ = DescribeSudoVerification(SudoVerification{invocation: i})
 	} else {
 		var p CommandProfileEvidence
 		p, err = s.deps.Profiles.Command(ctx, i)
-		b = p.Binding
+		admission.Reference = p.Reference
+		admission.Descriptor, _ = DescribeSudoInvocation(i)
 	}
 	if err != nil {
-		return b, fmt.Errorf("%w: %w", ErrSudoProfile, err)
+		return admission, fmt.Errorf("%w: %w", ErrSudoProfile, err)
 	}
-	if !s.profileMatches(i, b) {
-		return b, ErrSudoProfile
-	}
-	return b, nil
-}
-func (s *SudoCommandSession) profileMatches(i SudoInvocation, b SudoProfileBinding) bool {
-	return b.FormatVersion == invocationFormat && b.Digest == i.Digest() && b.HostID == s.account.HostID() && b.Username == s.account.Username() && b.Target == "root" && strings.TrimSpace(b.EvidenceID) != "" && time.Now().Before(b.ExpiresAt) && b.PasswordTries == 1 && b.MaxPAMFailures == 1 && b.InvokingUser
+	return admission, nil
 }
 
 // Run never reserves a verification allowance or switches command mode.
@@ -229,7 +224,7 @@ func (s *SudoCommandSession) execute(ctx context.Context, i SudoInvocation, pass
 	}
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	var profile SudoProfileBinding
+	var profile credprotect.SudoAdmission
 	var err error
 	if passwordMode {
 		profile, err = s.profile(ctx, i, verify)
@@ -243,18 +238,15 @@ func (s *SudoCommandSession) execute(ctx context.Context, i SudoInvocation, pass
 		if verify {
 			kind = credprotect.KindVerification
 		}
-		sub, err = s.deps.Protection.Reserve(ctx, credprotect.Request{Authentication: password, Kind: kind, Stage: "sudo", Owner: s.deps.Owner, TTL: timeout + DefaultReservationMargin})
+		sub, err = s.deps.Protection.Reserve(ctx, credprotect.Request{Authentication: password, Kind: kind, Stage: "sudo", Owner: s.deps.Owner, TTL: timeout + DefaultReservationMargin, Sudo: &profile})
 		if err != nil {
-			return result, fmt.Errorf("%w: %w", ErrProtected, err)
+			return result, sudoAdmissionError(err)
 		}
 		result.Attempt = ProtectedResult{Reserved: true, Submission: sub.ID}
 	}
 	fence := func(stage credprotect.FenceStage) error {
 		if err := s.deps.Protection.Fence(ctx, sub.ID, stage, password); err != nil {
-			return fmt.Errorf("%w: %w", ErrProtected, err)
-		}
-		if !s.profileMatches(i, profile) {
-			return ErrSudoProfile
+			return sudoAdmissionError(err)
 		}
 		return nil
 	}
@@ -316,4 +308,11 @@ func (s *SudoCommandSession) settleInvocation(ctx context.Context, id uuid.UUID,
 		return r, fmt.Errorf("%w: %w", ErrNotRecorded, err)
 	}
 	return r, runErr
+}
+
+func sudoAdmissionError(err error) error {
+	if errors.Is(err, credprotect.ErrSudoProfileUnavailable) || errors.Is(err, credprotect.ErrSudoProfileStale) || errors.Is(err, credprotect.ErrSudoEvidenceUnavailable) {
+		return fmt.Errorf("%w: %w: %w", ErrProtected, ErrSudoProfile, err)
+	}
+	return fmt.Errorf("%w: %w", ErrProtected, err)
 }

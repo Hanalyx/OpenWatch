@@ -119,14 +119,12 @@ func TestBackoffPolicy_ComputeSuppressUntil_CapsAt24h(t *testing.T) {
 // package writes to.
 func freshPool(t *testing.T) *pgxpool.Pool {
 	t.Helper()
-	pool := dbtest.Pool(t)
+	pool := dbtest.FreshPool(t)
 	ctx := context.Background()
 
 	for _, stmt := range []string{
 		"TRUNCATE TABLE host_backoff_state CASCADE",
 		"TRUNCATE TABLE host_compliance_schedule CASCADE",
-		"TRUNCATE TABLE hosts CASCADE",
-		"TRUNCATE TABLE users CASCADE",
 	} {
 		if _, err := pool.Exec(ctx, stmt); err != nil {
 			t.Logf("truncate (ok if table absent): %v", err)

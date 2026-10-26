@@ -20,6 +20,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Hanalyx/openwatch/internal/db/dbtest"
+
 	"github.com/Hanalyx/openwatch/internal/auth"
 	"github.com/google/uuid"
 )
@@ -72,15 +74,14 @@ func TestHosts_GetByID_OSFields_PopulatedPostDiscovery(t *testing.T) {
 		idStr := responseID(t, "created", created, "id")
 
 		discoveredAt := time.Now().UTC().Truncate(time.Second).Add(-1 * time.Minute)
-		_, err := pool.Exec(context.Background(), `
+		_, err := dbtest.PolicyExec(context.Background(), pool, idStr, `
 			UPDATE hosts
 			   SET os_family = $2,
 			       os_version = $3,
 			       architecture = $4,
 			       platform_identifier = $5,
 			       os_discovered_at = $6
-			 WHERE id = $1`,
-			idStr, "rhel", "9.4", "x86_64", "platform:el9", discoveredAt)
+			 WHERE id = $1`, idStr, "rhel", "9.4", "x86_64", "platform:el9", discoveredAt)
 		if err != nil {
 			t.Fatalf("update hosts os fields: %v", err)
 		}
@@ -134,9 +135,7 @@ func TestHosts_List_OSFields_AndSingleSelect(t *testing.T) {
 		_ = createHostAPI(t, url, "list-fresh", "production")
 		populated := createHostAPI(t, url, "list-rhel", "production")
 		populatedID := responseID(t, "populated", populated, "id")
-		_, err := pool.Exec(context.Background(),
-			`UPDATE hosts SET os_family = 'rhel', os_version = '9.4' WHERE id = $1`,
-			populatedID)
+		_, err := dbtest.PolicyExec(context.Background(), pool, populatedID, `UPDATE hosts SET os_family = 'rhel', os_version = '9.4' WHERE id = $1`, populatedID)
 		if err != nil {
 			t.Fatalf("seed populated os fields: %v", err)
 		}

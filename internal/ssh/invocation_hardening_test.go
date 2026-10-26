@@ -257,11 +257,9 @@ type invocationFenceGate struct {
 }
 
 func (g invocationFenceGate) Fence(ctx context.Context, id uuid.UUID, stage credprotect.FenceStage, p credprotect.PreparedAuthentication) error {
-	if err := g.Protection.Fence(ctx, id, stage, p); err != nil {
-		return err
-	}
+	// Model a wait inside Fence, before its final authoritative expiry check.
 	g.after(stage)
-	return nil
+	return g.Protection.Fence(ctx, id, stage, p)
 }
 
 // @spec system-ssh-connectivity
@@ -273,7 +271,7 @@ func TestInvocationProfileExpiryAfterFence(t *testing.T) {
 		activateInvocation(t, f, p)
 		i := resolveFixture(t, s, e, CommandPassword)
 		s.deps.Profiles = invocationProfiles{alter: func(b *SudoProfileBinding) { b.ExpiresAt = time.Now().Add(200 * time.Millisecond) }}
-		s.deps.Protection = invocationFenceGate{Protection: f.store, after: func(stage credprotect.FenceStage) {
+		s.deps.Protection = invocationFenceGate{Protection: s.deps.Protection, after: func(stage credprotect.FenceStage) {
 			if stage == credprotect.FenceSudoLaunch {
 				time.Sleep(300 * time.Millisecond)
 			}

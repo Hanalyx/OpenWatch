@@ -23,9 +23,7 @@ import (
 // cascade off it.
 func freshService(t *testing.T, corpus identity.BreachCorpus) (*Service, *pgxpool.Pool) {
 	t.Helper()
-	pool := dbtest.Pool(t)
-	ctx := context.Background()
-	_, _ = pool.Exec(ctx, "TRUNCATE TABLE users CASCADE")
+	pool := dbtest.FreshPool(t)
 	return NewService(pool, corpus), pool
 }
 

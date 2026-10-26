@@ -126,7 +126,17 @@ func (s *fixtureStore) Reserve(ctx context.Context, r fixtureRequest) (Submissio
 	if err != nil {
 		return Submission{}, err
 	}
-	sub, err := s.Store.Reserve(ctx, Request{Authentication: p, Kind: r.Kind, Stage: r.Stage, Owner: r.Owner, TTL: r.TTL})
+	request := Request{Authentication: p, Kind: r.Kind, Stage: r.Stage, Owner: r.Owner, TTL: r.TTL}
+	if r.Stage == "sudo" {
+		sf := sudoFixtureFor(s.f.t, s.f, r.HostID, p)
+		sf.descriptor.Purpose = SudoCommand
+		if r.Kind == KindVerification {
+			sf.descriptor.Purpose = SudoVerify
+		}
+		ref := sf.issue(s.f.t)
+		request.Sudo = &SudoAdmission{ref, sf.descriptor}
+	}
+	sub, err := s.Store.Reserve(ctx, request)
 	if err == nil {
 		s.f.prepareMu.Lock()
 		s.f.subAuth[sub.ID] = p

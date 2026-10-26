@@ -1,7 +1,7 @@
 spec:
   id: system-connection-profile
   title: Per-host SSH connection learning (auth method + sudo mode)
-  version: "1.4.0"
+  version: "1.5.0"
   status: approved
   tier: 2
 
@@ -124,6 +124,11 @@ spec:
       type: security
       enforcement: error
 
+    - id: C-09
+      description: "All hint UPSERTs enter policy guard before conflict UPDATE. Changed sudo_mode invalidates atomically; identical mode, timestamps and SSH-only changes do not. Hints never grant or renew evidence."
+      type: technical
+      enforcement: error
+
   acceptance_criteria:
     - id: AC-01
       description: connprofile.Store.Get on a host with no recorded profile returns a zero Profile (both dimensions unknown) and a nil error.
@@ -193,3 +198,11 @@ spec:
         its job records both (password, nopasswd).
       priority: critical
       references_constraints: [C-06, C-07]
+    - id: AC-15
+      description: "All hint UPSERTs enter policy guard before conflict UPDATE. Changed sudo_mode invalidates atomically; identical mode, timestamps and SSH-only changes do not. Hints never grant or renew evidence. Test real INSERT/conflict, changed/no-op, rollback and actual stored epoch/projection."
+      priority: critical
+      references_constraints: [C-09]
+    - id: AC-16
+      description: "Exercise real writer against admission, guard contention and cancellation. Refuse unguarded policy edits. No late guard upgrade or source-pin change. Discovery lost lease rolls back all effects; collector uses actual OLD despite stale Diff."
+      priority: critical
+      references_constraints: [C-09]

@@ -20,15 +20,13 @@ import (
 // seeded creator user (FK on hosts.created_by requires it).
 func freshService(t *testing.T) (*Service, *pgxpool.Pool, uuid.UUID) {
 	t.Helper()
-	pool := dbtest.Pool(t)
+	pool := dbtest.FreshPool(t)
 	ctx := context.Background()
 	// TRUNCATE…CASCADE delegates child cleanup to the schema — the
 	// hosts row has 11 FK-referencing children (credentials, alerts,
 	// host_*_state, host_intelligence_*, host_rule_state, transactions,
 	// …) and a hand-rolled list rots every time a new FK is added.
 	// CASCADE bypasses per-row ON DELETE RESTRICT.
-	_, _ = pool.Exec(ctx, "TRUNCATE TABLE hosts CASCADE")
-	_, _ = pool.Exec(ctx, "TRUNCATE TABLE users CASCADE")
 
 	createdBy, _ := uuid.NewV7()
 	hash, _ := identity.HashPassword("seed-pw-12345-aa")

@@ -40,11 +40,10 @@ import (
 // freshDB spins up a clean migrated DB and seeds one user.
 func freshDB(t *testing.T) (*pgxpool.Pool, uuid.UUID) {
 	t.Helper()
-	pool := dbtest.Pool(t)
+	pool := dbtest.FreshPool(t)
 	ctx := context.Background()
 	_, _ = pool.Exec(ctx, "TRUNCATE TABLE alerts")
 	_, _ = pool.Exec(ctx, "TRUNCATE TABLE audit_events")
-	_, _ = pool.Exec(ctx, "TRUNCATE TABLE users CASCADE")
 	actor, _ := uuid.NewV7()
 	hash, _ := identity.HashPassword("seed-pw-12345-aa")
 	_, _ = pool.Exec(ctx,

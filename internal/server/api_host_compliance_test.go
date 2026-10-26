@@ -39,6 +39,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Hanalyx/openwatch/internal/db/dbtest"
+
 	"github.com/Hanalyx/openwatch/internal/db/corpustest"
 
 	"github.com/google/uuid"
@@ -1084,7 +1086,7 @@ func TestHostComplianceFrameworks_OSAwareFiltering(t *testing.T) {
 		          "nist_800_53": ["AC-6"], "pci_dss_4": ["2.2"], "srg": ["SRG-1"]}`
 
 		rhel8 := seedHostForIntel(t, pool)
-		if _, err := pool.Exec(context.Background(), `
+		if _, err := dbtest.PolicyExec(context.Background(), pool, rhel8, `
 			UPDATE hosts SET os_family = 'rhel', os_version = '8.10' WHERE id = $1`, rhel8); err != nil {
 			t.Fatalf("set os: %v", err)
 		}

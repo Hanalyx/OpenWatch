@@ -19,18 +19,11 @@ import (
 
 type invocationProfiles struct{ alter func(*SudoProfileBinding) }
 
-func (p invocationProfiles) binding(i SudoInvocation) SudoProfileBinding {
-	b := SudoProfileBinding{FormatVersion: invocationFormat, Digest: i.Digest(), HostID: i.session.account.HostID(), Username: i.session.account.Username(), Target: "root", EvidenceID: "synthetic-profile", ExpiresAt: time.Now().Add(time.Hour), PasswordTries: 1, MaxPAMFailures: 1, InvokingUser: true}
-	if p.alter != nil {
-		p.alter(&b)
-	}
-	return b
-}
 func (p invocationProfiles) Command(_ context.Context, i SudoInvocation) (CommandProfileEvidence, error) {
-	return CommandProfileEvidence{Binding: p.binding(i)}, nil
+	return CommandProfileEvidence{}, nil
 }
 func (p invocationProfiles) Verification(_ context.Context, v SudoVerification) (VerificationProfileEvidence, error) {
-	return VerificationProfileEvidence{Binding: p.binding(v.invocation)}, nil
+	return VerificationProfileEvidence{}, nil
 }
 func invocationSessionFixture(t *testing.T, handler func(gossh.Session)) (*SudoCommandSession, *protectedFixture, credprotect.PreparedAuthentication, catalogEntry) {
 	t.Helper()
@@ -52,6 +45,7 @@ func invocationSessionFixture(t *testing.T, handler func(gossh.Session)) (*SudoC
 	if err != nil {
 		t.Fatalf("valid session refused: %v", err)
 	}
+	installInvocationProtocolProtection(s)
 	e := fixtureCatalogEntry(t)
 	s.catalog = catalogFixture(t, e)
 	return s, f, p, e

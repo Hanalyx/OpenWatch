@@ -229,7 +229,7 @@ func boundSudoPromptEdit(t *testing.T) {
 		t.Fatal(err)
 	}
 	profile := &ValidatedSudoProfile{HostID: account.HostID(), Username: account.Username(), EvidenceID: "single-attempt fixture", ExpiresAt: time.Now().Add(time.Hour), PasswordTries: 1, MaxPAMFailures: 1, InvokingUser: true}
-	result, err := ProtectedSudo(ctx, client, account, "", ProtectedSudoOptions{Mode: SudoVerifyPassword, Auth: ProtectedOptions{Protection: f.store, Owner: f.owner, Kind: credprotect.KindVerification}, PasswordAuthentication: p, Profile: profile, Timeout: 5 * time.Second})
+	result, err := ProtectedSudo(ctx, client, account, "", ProtectedSudoOptions{Mode: SudoVerifyPassword, Auth: ProtectedOptions{Protection: legacySudoProtocolProtection{f.store}, Owner: f.owner, Kind: credprotect.KindVerification}, PasswordAuthentication: p, Profile: profile, Timeout: 5 * time.Second})
 	if !errors.Is(err, credprotect.ErrAccountSnapshotChanged) || !errors.Is(err, credprotect.ErrFenceRefused) || result.Submitted || result.Attempt.Outcome != credprotect.OutcomeUnknown {
 		t.Fatalf("prompt edit lost launched uncertainty: %+v %v", result, err)
 	}

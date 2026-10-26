@@ -84,7 +84,7 @@ func TestAccountRevisionFieldMatrix(t *testing.T) {
 				if item.table == "credentials" {
 					id = f.cred("ops")
 				}
-				if _, err := f.pool.Exec(context.Background(), "UPDATE "+item.table+" SET "+item.set+" WHERE id=$1", id); err != nil {
+				if _, err := fixtureMaintenanceExec(context.Background(), f.pool, "UPDATE "+item.table+" SET "+item.set+" WHERE id=$1", id); err != nil {
 					t.Fatal(err)
 				}
 				var got int64

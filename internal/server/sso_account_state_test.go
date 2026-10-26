@@ -116,12 +116,11 @@ func ssoFixtureWithServer(t *testing.T) (string, *pgxpool.Pool, *ssoTestIDP, sso
 	t.Helper()
 	_ = apiTestDSN(t)
 	ctx := context.Background()
-	pool := dbtest.Pool(t)
+	pool := dbtest.FreshPool(t)
 
 	for _, stmt := range []string{
 		"TRUNCATE TABLE audit_events",
 		"TRUNCATE TABLE sso_providers CASCADE",
-		"TRUNCATE TABLE users CASCADE",
 	} {
 		_, _ = pool.Exec(ctx, stmt)
 	}

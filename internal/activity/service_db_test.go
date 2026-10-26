@@ -29,15 +29,13 @@ import (
 
 func freshDB(t *testing.T) (*pgxpool.Pool, uuid.UUID) {
 	t.Helper()
-	pool := dbtest.Pool(t)
+	pool := dbtest.FreshPool(t)
 	ctx := context.Background()
 	// TRUNCATE…CASCADE delegates child cleanup to the schema. The
 	// hosts row has 11 FK-referencing children (alerts, credentials,
 	// host_intelligence_events, transactions, …); a hand-rolled list
 	// rotted every time a new FK was added.
-	_, _ = pool.Exec(ctx, "TRUNCATE TABLE hosts CASCADE")
 	_, _ = pool.Exec(ctx, "TRUNCATE TABLE audit_events")
-	_, _ = pool.Exec(ctx, "TRUNCATE TABLE users CASCADE")
 	creator, _ := uuid.NewV7()
 	hash, _ := identity.HashPassword("seed-pw-12345-aa")
 	_, _ = pool.Exec(ctx,

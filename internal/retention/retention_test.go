@@ -198,32 +198,10 @@ func migratedTables(t *testing.T) map[string]string {
 // Database helpers
 // ---------------------------------------------------------------------
 
-// sweptAndSeedableTables are every table these tests write to. Truncated
-// before each database test so one test cannot see another's rows.
-var sweptAndSeedableTables = []string{
-	"idempotency_keys",
-	"sso_auth_states",
-	"auth_mfa_otp_uses",
-	"api_tokens",
-	"compliance_exceptions",
-	"sessions",
-	"refresh_tokens",
-	"auth_mfa_secrets",
-	"sso_providers",
-	"hosts",
-	"users",
-}
-
-// freshPool returns this package's isolated database with the tables
-// these tests own emptied.
+// freshPool creates an owned clone so retained rows need no cleanup bypass.
 func freshPool(t *testing.T) *pgxpool.Pool {
 	t.Helper()
-	pool := dbtest.Pool(t)
-	_, err := pool.Exec(context.Background(),
-		"TRUNCATE "+strings.Join(sweptAndSeedableTables, ", ")+" RESTART IDENTITY CASCADE")
-	if err != nil {
-		t.Fatalf("truncate: %v", err)
-	}
+	pool := dbtest.FreshPool(t)
 	return pool
 }
 

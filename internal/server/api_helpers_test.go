@@ -386,7 +386,7 @@ func freshAPIServerWithHandles(t *testing.T) (string, *pgxpool.Pool, *Server) {
 	// (so -p N parallel packages never share tables), but the gate still
 	// guards against pointing OPENWATCH_TEST_DSN at a dev/prod server.
 	_ = apiTestDSN(t)
-	return apiServerOnPool(t, dbtest.Pool(t))
+	return apiServerOnPool(t, dbtest.FreshPool(t))
 }
 
 // freshAPIServerWithMaxConns is freshAPIServerWithHandles on a pool with
@@ -400,12 +400,15 @@ func freshAPIServerWithMaxConns(t *testing.T, maxConns int32) (string, *pgxpool.
 
 // poolWithMaxConns opens a pool on this package's test database with an
 // explicit connection limit, closed on cleanup.
-func poolWithMaxConns(t *testing.T, maxConns int32) *pgxpool.Pool {
+func poolWithMaxConns(t *testing.T, maxConns int32, existing ...*pgxpool.Pool) *pgxpool.Pool {
 	t.Helper()
-	cfg, err := pgxpool.ParseConfig(dbtest.DSN(t))
-	if err != nil {
-		t.Fatalf("parse test DSN: %v", err)
+	var base *pgxpool.Pool
+	if len(existing) > 0 {
+		base = existing[0]
+	} else {
+		base = dbtest.FreshPool(t)
 	}
+	cfg := base.Config()
 	cfg.MaxConns = maxConns
 	pool, err := pgxpool.NewWithConfig(context.Background(), cfg)
 	if err != nil {
@@ -450,8 +453,6 @@ func apiServerOnPool(t *testing.T, pool *pgxpool.Pool) (string, *pgxpool.Pool, *
 	// list rots every time a new FK is added. CASCADE bypasses
 	// per-row ON DELETE RESTRICT. users CASCADE clears sessions /
 	// refresh / mfa.
-	_, _ = pool.Exec(ctx, "TRUNCATE TABLE hosts CASCADE")
-	_, _ = pool.Exec(ctx, "TRUNCATE TABLE users CASCADE")
 	// Clear custom roles only — built-in rows are seeded by migration 0006
 	// and must survive between tests.
 	_, _ = pool.Exec(ctx, "DELETE FROM roles WHERE is_built_in = false")

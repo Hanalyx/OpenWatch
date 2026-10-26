@@ -18,6 +18,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Hanalyx/openwatch/internal/db/dbtest"
+
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -234,8 +236,7 @@ func TestFleetComplianceTrend_AggregatesAndDeletedHosts(t *testing.T) {
 
 		ghost := seedHostForIntel(t, pool)
 		seedTrendSnapshot(t, pool, ghost, 0, 0, 0, 99, true)
-		if _, err := pool.Exec(context.Background(),
-			`UPDATE hosts SET deleted_at = now() WHERE id = $1`, ghost); err != nil {
+		if _, err := dbtest.PolicyExec(context.Background(), pool, ghost, `UPDATE hosts SET deleted_at = now() WHERE id = $1`, ghost); err != nil {
 			t.Fatalf("soft delete: %v", err)
 		}
 

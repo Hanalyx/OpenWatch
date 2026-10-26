@@ -10,6 +10,8 @@ import (
 	"net/http"
 	"testing"
 
+	"github.com/Hanalyx/openwatch/internal/db/dbtest"
+
 	"github.com/Hanalyx/openwatch/internal/auth"
 	"github.com/Hanalyx/openwatch/internal/specfixture"
 	"github.com/google/uuid"
@@ -37,9 +39,7 @@ func TestHostList_EnvelopeNamesTheHostsOwnLens(t *testing.T) {
 		// well as a different label.
 		over := in.Map("overridden_host")
 		overridden := seedHostForIntel(t, pool)
-		if _, err := pool.Exec(ctx,
-			`UPDATE hosts SET os_family='rhel', os_version='9.6', target_framework=$2 WHERE id=$1`,
-			overridden, over.Str("target_framework")); err != nil {
+		if _, err := dbtest.PolicyExec(ctx, pool, overridden, `UPDATE hosts SET os_family='rhel', os_version='9.6', target_framework=$2 WHERE id=$1`, overridden, over.Str("target_framework")); err != nil {
 			t.Fatalf("set host target: %v", err)
 		}
 		for i := 0; i < over.Int("stig_pass"); i++ {
@@ -59,8 +59,7 @@ func TestHostList_EnvelopeNamesTheHostsOwnLens(t *testing.T) {
 		// The host with no override. It falls through to all rules.
 		plainFix := in.Map("plain_host")
 		plain := seedHostForIntel(t, pool)
-		if _, err := pool.Exec(ctx,
-			`UPDATE hosts SET os_family='rhel', os_version='9.6' WHERE id=$1`, plain); err != nil {
+		if _, err := dbtest.PolicyExec(ctx, pool, plain, `UPDATE hosts SET os_family='rhel', os_version='9.6' WHERE id=$1`, plain); err != nil {
 			t.Fatalf("set plain host os: %v", err)
 		}
 		for i := 0; i < plainFix.Int("cis_pass"); i++ {

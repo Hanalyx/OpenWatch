@@ -398,7 +398,7 @@ func TestBoundOutcomesAfterDeletion(t *testing.T) {
 		if _, err := f.pool.Exec(ctx, `DELETE FROM credentials WHERE id=$1`, p.Account().credential); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := f.pool.Exec(ctx, `DELETE FROM hosts WHERE id=$1`, h); err != nil {
+		if _, err := fixtureMaintenanceExec(ctx, f.pool, `DELETE FROM hosts WHERE id=$1`, h); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := f.pool.Exec(ctx, `UPDATE credprotect_keyring SET initialized_at=NULL`); err != nil {
@@ -439,7 +439,7 @@ func TestBoundRecoveryIDsAndProofAfterDeletion(t *testing.T) {
 			table string
 			id    uuid.UUID
 		}{{"credentials", p.Account().credential}, {"hosts", h}} {
-			if _, err := f.pool.Exec(ctx, "DELETE FROM "+item.table+" WHERE id=$1", item.id); err != nil {
+			if _, err := fixtureMaintenanceExec(ctx, f.pool, "DELETE FROM "+item.table+" WHERE id=$1", item.id); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -496,7 +496,7 @@ func TestBoundOverrideConflictAfterHostDeletion(t *testing.T) {
 			t.Fatal(err)
 		}
 		second := boundReserve(t, f, rootAuth, KindOrdinary)
-		if _, err := f.pool.Exec(ctx, `DELETE FROM hosts WHERE id=$1`, h); err != nil {
+		if _, err := fixtureMaintenanceExec(ctx, f.pool, `DELETE FROM hosts WHERE id=$1`, h); err != nil {
 			t.Fatal(err)
 		}
 		if err := f.store.Override(ctx, second.ID, f.user, "must not open another slot", true); !errors.Is(err, ErrOverrideBound) {
@@ -689,7 +689,7 @@ func TestBoundJointRecoveryAfterDeletion(t *testing.T) {
 		if _, err := f.pool.Exec(ctx, `DELETE FROM credentials WHERE id=$1`, c); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := f.pool.Exec(ctx, `DELETE FROM hosts WHERE id=$1`, h); err != nil {
+		if _, err := fixtureMaintenanceExec(ctx, f.pool, `DELETE FROM hosts WHERE id=$1`, h); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := f.pool.Exec(ctx, `DELETE FROM credprotect_fingerprint_keys`); err != nil {

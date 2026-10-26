@@ -10,6 +10,8 @@ import (
 	"fmt"
 	"testing"
 
+	"github.com/Hanalyx/openwatch/internal/db/dbtest"
+
 	"github.com/Hanalyx/openwatch/internal/compliance"
 	"github.com/Hanalyx/openwatch/internal/db/corpustest"
 	"github.com/Hanalyx/openwatch/internal/fleetrollup"
@@ -164,8 +166,7 @@ func TestGroupRollup_UsesGroupLensNotMemberOverride(t *testing.T) {
 		exp := specfixture.ExpectedOf(t, ac)
 
 		h := seedHost(t, pool, user, "rhel", false)
-		if _, err := pool.Exec(ctx,
-			`UPDATE hosts SET os_family='rhel', os_version='9.6' WHERE id=$1`, h); err != nil {
+		if _, err := dbtest.PolicyExec(ctx, pool, h, `UPDATE hosts SET os_family='rhel', os_version='9.6' WHERE id=$1`, h); err != nil {
 			t.Fatalf("set host OS: %v", err)
 		}
 		rules := in.Map("host_rules")
@@ -309,8 +310,7 @@ func TestGroupSummary_IsTheFleetScore(t *testing.T) {
 		// Soft-deleted, and deliberately extreme, so counting it is visible in
 		// the score rather than only in a count.
 		ghost := seedMemberWithCounts(t, pool, user, in.Map("soft_deleted_host"))
-		if _, err := pool.Exec(ctx,
-			`UPDATE hosts SET deleted_at = now() WHERE id = $1`, ghost); err != nil {
+		if _, err := dbtest.PolicyExec(ctx, pool, ghost, `UPDATE hosts SET deleted_at = now() WHERE id = $1`, ghost); err != nil {
 			t.Fatalf("soft delete: %v", err)
 		}
 
@@ -394,8 +394,7 @@ func TestGroupRollup_SoftDeletedManualMemberVotesInNothing(t *testing.T) {
 		}
 		// Deleted AFTER joining, which is the real sequence: membership rows
 		// outlive the host.
-		if _, err := pool.Exec(ctx,
-			`UPDATE hosts SET deleted_at = now() WHERE id = $1`, ghost); err != nil {
+		if _, err := dbtest.PolicyExec(ctx, pool, ghost, `UPDATE hosts SET deleted_at = now() WHERE id = $1`, ghost); err != nil {
 			t.Fatalf("soft delete: %v", err)
 		}
 

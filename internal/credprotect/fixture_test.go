@@ -83,17 +83,8 @@ type fixture struct {
 
 func newFixture(t *testing.T) *fixture {
 	t.Helper()
-	pool := dbtest.Pool(t)
+	pool := dbtest.FreshPool(t)
 	ctx := context.Background()
-	for _, table := range []string{
-		"credprotect_classification_events", "credprotect_classification_heads", "credprotect_verified_secrets", "credprotect_verification_requests", "credprotect_recoveries",
-		"credprotect_submissions", "credprotect_owner_registrations", "credprotect_restrictions", "credprotect_credential_classes",
-		"credprotect_directory_bindings", "credprotect_directory_resolutions", "credprotect_identities",
-	} {
-		if _, err := pool.Exec(ctx, "TRUNCATE "+table+" CASCADE"); err != nil {
-			t.Fatalf("truncate %s: %v", table, err)
-		}
-	}
 	fixtureKeyring = newTestKeyring(t, pool)
 	f := &fixture{
 		t:     t,
@@ -427,4 +418,15 @@ func (f *fixture) block(cred, host uuid.UUID, s Secret) uuid.UUID {
 // fresh is a fence read that finds c.
 func fresh(c Current) func(context.Context, Reader) (Current, error) {
 	return func(context.Context, Reader) (Current, error) { return c, nil }
+}
+
+func (f *fixture) reserveSudo(c, h uuid.UUID, secret Secret, k Kind) Submission {
+	f.t.Helper()
+	r := f.req(c, h, secret, k)
+	r.Stage = "sudo"
+	sub, err := f.store.Reserve(context.Background(), r)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	return sub
 }

@@ -28,7 +28,7 @@ spec:
   # slice 2), entered as never with the same shared reason: the fingerprint
   # keys identify every password in the protection history, so deleting one
   # would make its records unmatchable. The undecided list is unchanged.
-  version: "1.5.0"
+  version: "1.6.0"
   status: approved
   tier: 1
 
@@ -329,6 +329,11 @@ spec:
       type: security
       enforcement: error
 
+    - id: C-15
+      description: "Register sudo host_policy, account_gates, challenges, evidence, profiles, submission_bindings, revocations and policy_events as StateNever, each with a reason and no TTL/Grace. No sweep/reset may remove authority or retained history."
+      type: technical
+      enforcement: error
+
   acceptance_criteria:
     - id: AC-01
       description: >
@@ -529,3 +534,7 @@ spec:
         including after permitted credential deletion.
       priority: critical
       references_constraints: [C-14]
+    - id: AC-18
+      description: "All eight sudo tables retain referenced and unreferenced rows through a real sweep. Their database guards refuse deletion, truncation, immutable edits and epoch resets. Keep all proof and challenge links after live deletion."
+      priority: critical
+      references_constraints: [C-15]

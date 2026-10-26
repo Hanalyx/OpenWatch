@@ -34,17 +34,7 @@ func keyFile(t *testing.T) string {
 func TestCredentialKeyCommand(t *testing.T) {
 	t.Run("system-credential-protection/AC-23", func(t *testing.T) {
 		ctx := context.Background()
-		pool := dbtest.Pool(t)
-		for _, q := range []string{
-			`TRUNCATE credprotect_restrictions, credprotect_submissions, credprotect_verification_requests,
-			 credprotect_verified_secrets, credprotect_fingerprint_keys CASCADE`,
-			`DELETE FROM credprotect_keyring`,
-			`INSERT INTO credprotect_keyring (singleton) VALUES (true)`,
-		} {
-			if _, err := pool.Exec(ctx, q); err != nil {
-				t.Fatalf("%s: %v", q, err)
-			}
-		}
+		pool := dbtest.FreshPool(t)
 		oldFile, newFile := keyFile(t), keyFile(t)
 		run := func(active string, args ...string) (int, string, string) {
 			var out, errb bytes.Buffer

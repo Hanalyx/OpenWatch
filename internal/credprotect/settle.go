@@ -41,6 +41,9 @@ func (s *Store) Settle(ctx context.Context, id uuid.UUID, outcome Outcome) (Resu
 		if err != nil {
 			return err
 		}
+		if err := lockSudoSubmissionGate(ctx, tx, id); err != nil {
+			return err
+		}
 		// After the username lock, as every operation takes them (spec C-16).
 		if err := lockKeyringShared(ctx, tx); err != nil {
 			return err
@@ -88,6 +91,11 @@ func (s *Store) Settle(ctx context.Context, id uuid.UUID, outcome Outcome) (Resu
 				return fmt.Errorf("credprotect: release slot: %w", err)
 			}
 			res.Released = true
+		}
+		if outcome == OutcomeUnsupportedProfile {
+			if err := revokeSudoSubmission(ctx, tx, id, now); err != nil {
+				return err
+			}
 		}
 		return s.applyEffects(ctx, tx, r, outcome, res.Late, now, &res)
 	})

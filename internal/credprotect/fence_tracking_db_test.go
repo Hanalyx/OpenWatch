@@ -136,7 +136,7 @@ func TestFenceTracking_Passage(t *testing.T) {
 			f := newFixture(t)
 			c, h := f.cred("ops"), f.host()
 			f.activate(c, h, pw(1))
-			sub := f.reserve(c, h, pw(1), KindOrdinary)
+			sub := f.reserveSudo(c, h, pw(1), KindOrdinary)
 			first := f.clock.Now()
 			if err := f.store.Fence(ctx, sub.ID, FenceSudoLaunch, fresh(cur())); err != nil {
 				t.Fatal(err)
@@ -152,7 +152,7 @@ func TestFenceTracking_Passage(t *testing.T) {
 			f := newFixture(t)
 			c, h := f.cred("ops"), f.host()
 			f.activate(c, h, pw(1))
-			sub := f.reserve(c, h, pw(1), KindOrdinary)
+			sub := f.reserveSudo(c, h, pw(1), KindOrdinary)
 			first := f.clock.Now()
 			if err := f.store.Fence(ctx, sub.ID, FenceSudoLaunch, fresh(cur())); err != nil {
 				t.Fatal(err)
@@ -186,7 +186,7 @@ func TestFenceTracking_Passage(t *testing.T) {
 			g.activate(lc, gh, pw(1))
 			uc := g.cred("ops")
 			g.activate(uc, g.host(), pw(1))
-			held := g.reserve(lc, gh, pw(1), KindOrdinary)
+			held := g.reserveSudo(lc, gh, pw(1), KindOrdinary)
 			first := g.clock.Now()
 			if err := g.store.Fence(ctx, held.ID, FenceSudoLaunch, fresh(cur())); err != nil {
 				t.Fatal(err)

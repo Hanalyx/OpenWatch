@@ -1,7 +1,7 @@
 spec:
   id: system-ssh-connectivity
   title: SSH connectivity check against resolved credentials
-  version: "1.8.0"
+  version: "1.9.0"
   status: approved
   tier: 2
 
@@ -331,6 +331,11 @@ spec:
         and leave raw status unknown when its origin cannot be established.
         No new host grants or claim of full runtime/OS coverage follows from
         this enabler.
+      type: technical
+      enforcement: error
+
+    - id: C-20
+      description: "Password sudo uses only opaque durable profile references through the store. Describe validates the private canonical invocation. Keep command and verification purposes distinct. Both fences enforce database expiry/revocation. Cached execution has no password profile. No in-memory claims, transport retry, consumer wiring or production source activation."
       type: technical
       enforcement: error
 
@@ -714,3 +719,15 @@ spec:
         new path.
       priority: critical
       references_constraints: [C-18, C-19]
+    - id: AC-55
+      description: "Require exact durable reference and descriptor; reject purpose, account, format, digest, mode, target, source and epoch substitutions. Dedicated Verify cannot use command evidence."
+      priority: critical
+      references_constraints: [C-20]
+    - id: AC-56
+      description: "Revoke or expire before launch: no PAM/session start. Revoke or expire at prompt: no password write, retain launched uncertainty and settle on recorded targets. Recording failure closes the owned connection; no transport replay."
+      priority: critical
+      references_constraints: [C-20]
+    - id: AC-57
+      description: "Reject zero, foreign-store and legacy in-memory references without launch. Stored lookup uses database time and no extra transaction within Fence. Preserve all canonical vectors, source pins and result/connection cleanup regressions."
+      priority: critical
+      references_constraints: [C-20]

@@ -4,6 +4,8 @@ import (
 	"context"
 	"testing"
 
+	"github.com/Hanalyx/openwatch/internal/db/dbtest"
+
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -79,7 +81,7 @@ func TestHostAuthRevisionMetadata(t *testing.T) {
 		if _, err := svc.SetTarget(ctx, h.ID, "stig"); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := pool.Exec(ctx, `UPDATE hosts SET maintenance_mode=true,os_family='rhel',os_version='9',updated_at=clock_timestamp() WHERE id=$1`, h.ID); err != nil {
+		if _, err := dbtest.PolicyExec(ctx, pool, h.ID, `UPDATE hosts SET maintenance_mode=true,os_family='rhel',os_version='9',updated_at=clock_timestamp() WHERE id=$1`, h.ID); err != nil {
 			t.Fatal(err)
 		}
 		if hostRevision(t, pool, h.ID) != 1 {

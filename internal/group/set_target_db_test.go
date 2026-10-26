@@ -10,6 +10,8 @@ import (
 	"context"
 	"testing"
 
+	"github.com/Hanalyx/openwatch/internal/db/dbtest"
+
 	"github.com/Hanalyx/openwatch/internal/compliance"
 
 	"github.com/Hanalyx/openwatch/internal/db/corpustest"
@@ -31,7 +33,7 @@ func TestGroupCompliance_LensScopedOSResolved(t *testing.T) {
 		// One RHEL 9 member: stig_rhel9 (1 pass, 1 fail) + stig_rhel10 (1 pass).
 		// All-rules = 2/3 (67%); STIG (stig_rhel9) = 1/2 (50%).
 		h := seedHost(t, pool, owner, "rhel", false)
-		if _, err := pool.Exec(ctx, `UPDATE hosts SET os_version='9.6' WHERE id=$1`, h); err != nil {
+		if _, err := dbtest.PolicyExec(ctx, pool, h, `UPDATE hosts SET os_version='9.6' WHERE id=$1`, h); err != nil {
 			t.Fatalf("set os_version: %v", err)
 		}
 		seedFW := func(rule, status, refs string) {
