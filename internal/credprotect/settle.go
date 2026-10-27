@@ -12,6 +12,8 @@ import (
 
 // Result is what settling did.
 type Result struct {
+	// Overridden is authoritative only on a nil-error Settle return.
+	Overridden bool
 	// Duplicate: this outcome was already recorded; nothing changed.
 	Duplicate bool
 	// Late: recorded after the deadline, or after expiry recorded unknown.
@@ -41,6 +43,7 @@ func (s *Store) Settle(ctx context.Context, id uuid.UUID, outcome Outcome) (Resu
 		if err != nil {
 			return err
 		}
+		res.Overridden = r.overridden
 		if err := lockSudoSubmissionGate(ctx, tx, id); err != nil {
 			return err
 		}

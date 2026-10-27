@@ -9,11 +9,10 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/google/uuid"
-	"golang.org/x/crypto/ssh"
-
 	"github.com/Hanalyx/openwatch/internal/credential"
 	"github.com/Hanalyx/openwatch/internal/credprotect"
+	"github.com/google/uuid"
+	"golang.org/x/crypto/ssh"
 )
 
 // The protected dial submits one secret under credential protection
@@ -70,7 +69,7 @@ const DefaultReservationMargin = 15 * time.Second
 // settleTimeout bounds recording the outcome. It runs on a context that
 // the dial's cancellation does not reach, so an outcome is recorded even
 // when the dial was canceled.
-const settleTimeout = 10 * time.Second
+const settleTimeout = credprotect.RecordingReserve
 
 // ProtectedOptions configures one protected dial.
 type ProtectedOptions struct {
@@ -101,6 +100,7 @@ type ProtectedResult struct {
 	// nothing was recorded.
 	Reserved   bool
 	Submission uuid.UUID
+	Kind       credprotect.Kind // Actual committed reservation kind.
 	// Method is the method that carried the secret, or "" if none did.
 	Method string
 	// Outcome is the outcome settled, or would have been had ErrNotRecorded
@@ -118,6 +118,20 @@ type ProtectedResult struct {
 //
 // Spec C-15.
 func ProtectedDial(ctx context.Context, auth credprotect.PreparedAuthentication, opts ProtectedOptions) (*ssh.Client, ProtectedResult, error) {
+	return protectedDialProtocol(ctx, auth, opts, nil)
+}
+
+// protectedDialOwned adds only the private owned-start window.
+func protectedDialOwned(ctx context.Context, auth credprotect.PreparedAuthentication, opts ProtectedOptions, window credprotect.AdmissionWindow) (*ssh.Client, ProtectedResult, error) {
+	work, cancel, err := window.WorkContext(ctx)
+	if err != nil {
+		return nil, ProtectedResult{}, err
+	}
+	defer cancel()
+	return protectedDialProtocol(work, auth, opts, &window)
+}
+
+func protectedDialProtocol(ctx context.Context, auth credprotect.PreparedAuthentication, opts ProtectedOptions, window *credprotect.AdmissionWindow) (*ssh.Client, ProtectedResult, error) {
 	var res ProtectedResult
 	cred, err := auth.TransportCredential()
 	if err != nil {
@@ -129,7 +143,7 @@ func ProtectedDial(ctx context.Context, auth credprotect.PreparedAuthentication,
 	if err != nil {
 		return nil, res, err
 	}
-	g := &gate{opts: opts, auth: auth, kind: string(auth.Kind()), rec: newAuthRecorder()}
+	g := &gate{opts: opts, auth: auth, kind: string(auth.Kind()), rec: newAuthRecorder(), window: window}
 	g.obs = &authObserver{rec: g.rec}
 	g.cred = cred
 	if auth.Kind() == credprotect.SecretKey {
@@ -152,10 +166,17 @@ func ProtectedDial(ctx context.Context, auth credprotect.PreparedAuthentication,
 	if err != nil {
 		return nil, res, fmt.Errorf("%w: %w", ErrProtected, err)
 	}
-	res.Reserved, res.Submission = true, sub.ID
+	res.Reserved, res.Submission, res.Kind = true, sub.ID, sub.Kind
 	g.sub = sub.ID
 
 	client, herr := g.dial(ctx, host, int(port))
+
+	// Capture the owned work cause when transport stops. The dial's own timer
+	// is separate; later settlement cancellation must not change this cause.
+	var transportCause error
+	if window != nil && herr != nil {
+		transportCause = ctx.Err()
+	}
 
 	res.Report = g.rec.report([]string{g.kind})
 	res.Outcome = g.outcome(res.Report)
@@ -169,10 +190,18 @@ func ProtectedDial(ctx context.Context, auth credprotect.PreparedAuthentication,
 		if client != nil {
 			_ = client.Close()
 		}
-		return nil, res, fmt.Errorf("%w: %w", ErrNotRecorded, err)
+		recordErr := fmt.Errorf("%w: %w", ErrNotRecorded, err)
+		if window != nil && herr != nil {
+			recordErr = errors.Join(recordErr, herr, transportCause)
+		}
+		return nil, res, recordErr
 	}
 	if herr != nil {
-		return nil, res, g.dialErr(herr, res.Outcome)
+		dialErr := g.dialErr(herr, res.Outcome)
+		if transportCause != nil {
+			dialErr = errors.Join(dialErr, transportCause)
+		}
+		return nil, res, dialErr
 	}
 	return client, res, nil
 }
@@ -211,6 +240,7 @@ func (o ProtectedOptions) complete() (ProtectedOptions, error) {
 // methods from the goroutine running the handshake, one at a time, and
 // the dial reads it only after the handshake has returned.
 type gate struct {
+	window *credprotect.AdmissionWindow
 	opts   ProtectedOptions
 	ctx    context.Context
 	sub    uuid.UUID
@@ -234,6 +264,11 @@ func (g *gate) dial(ctx context.Context, host string, port int) (*ssh.Client, er
 	defer cancel()
 	g.ctx = dctx
 	addr := net.JoinHostPort(host, strconv.Itoa(port))
+	if g.window != nil {
+		if err := g.window.CheckStart(dctx); err != nil {
+			return nil, err
+		}
+	}
 	conn, err := netDial(dctx, "tcp", addr)
 	if err != nil {
 		if errors.Is(err, context.DeadlineExceeded) || isNetTimeout(err) {

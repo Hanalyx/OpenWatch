@@ -1,7 +1,7 @@
 spec:
   id: system-ssh-connectivity
   title: SSH connectivity check against resolved credentials
-  version: "1.9.0"
+  version: "1.10.0"
   status: approved
   tier: 2
 
@@ -336,6 +336,23 @@ spec:
 
     - id: C-20
       description: "Password sudo uses only opaque durable profile references through the store. Describe validates the private canonical invocation. Keep command and verification purposes distinct. Both fences enforce database expiry/revocation. Cached execution has no password profile. No in-memory claims, transport retry, consumer wiring or production source activation."
+      type: technical
+      enforcement: error
+
+    - id: C-21
+      description: "A private owned constructor retains raw connections and uses prepared account/method data. Require recorded, released, non-late, non-duplicate verified login, authoritative Overridden=false and fresh ACTIVE before client handoff. The private owned dial captures the committed ID and actual kind, then checks admission immediately before TCP. Expiry sends nothing and settles not_submitted once. Recording failure retains ownership and returns ErrNotRecorded through Settle-only retry. Direct ProtectedDial callers retain timing behavior."
+      type: technical
+      enforcement: error
+    - id: C-22
+      description: "Key-to-password fallback requires typed MethodNotOffered, zero key writes and recorded non-late non-duplicate released completion with Overridden=false, or a typed local key passphrase failure before reservation/network. Prepare the password against the same account and require independent ACTIVE admission in the same window. All other failures stop, including a VERIFYING fallback password. No reconnect or third leg follows."
+      type: technical
+      enforcement: error
+    - id: C-23
+      description: "Choose cached/password mode before commands. Cached work supplies no password/profile/reservation and never verifies. Password commands require exact command evidence before dedicated verification, then its own ordinary admission. Dedicated verification has its own descriptor/profile and may not run a command. Require recorded released non-late non-duplicate verified password with Overridden=false and fresh ACTIVE before proceeding. Liveness forbids password sudo. Separate admission/work contexts preserve callers and launch timeout. Check starts after reservation, before launch fence and channel creation; preserve normal settlement and launched uncertainty."
+      type: technical
+      enforcement: error
+    - id: C-24
+      description: "One cancelable per-client lease covers plain, cached, password and verification work. Verify-plus-command acquires once. Plain work uses private exact compiled entries, no raw session/stdin escape. Close or poison wakes queued work without reconnect/replay. Preserve terminal evidence, nullable numeric status and raw output. Failed recording closes first and enqueues only ID/outcome once, while returning ErrNotRecorded. Queue retries only Settle. No production command entry, issuer or consumer is enabled."
       type: technical
       enforcement: error
 
@@ -731,3 +748,35 @@ spec:
       description: "Reject zero, foreign-store and legacy in-memory references without launch. Stored lookup uses database time and no extra transaction within Fence. Preserve all canonical vectors, source pins and result/connection cleanup regressions."
       priority: critical
       references_constraints: [C-20]
+    - id: AC-58
+      description: "Constructor rejects missing dependencies and invalid owners without network. A timely ordinary overridden login returns no client even with Released=true, Late=false and ACTIVE. An older overridden verification reporting after a newer one succeeds cannot hand out its connection. Normal non-overridden controls pass. Test the owned post-Reserve/pre-TCP gate, retained ID and actual kind."
+      priority: critical
+      references_constraints: [C-21]
+    - id: AC-59
+      description: "Real SSH MethodNotOffered with zero key writes or typed local passphrase failure may use one separately admitted ACTIVE password. Keep the same account and admission window; record separate reservation IDs. No first verification in the fallback leg."
+      priority: critical
+      references_constraints: [C-22]
+    - id: AC-60
+      description: "Protection/storage refusal, host-key failure, cancel, malformed/weak key, unsupported/partial exchange, unsuccessful/unknown/ambiguous auth, failed/late/duplicate settlement or an overridden not_submitted key allow zero fallback writes. VERIFYING/BLOCKED password refuses. Include non-overridden positive control."
+      priority: critical
+      references_constraints: [C-21, C-22]
+    - id: AC-61
+      description: "Real Store and SSH fixtures enforce separate verification and command profiles. Missing command evidence launches no verification. Cache/NOPASSWD never verifies; liveness launches no password sudo. An older overridden verification cannot launch a command after another establishes ACTIVE. Both phase results survive later refusal; obsolete pre-launch verification may only proceed after a fresh ACTIVE check and ordinary admission."
+      priority: critical
+      references_constraints: [C-23]
+    - id: AC-62
+      description: "Admission wait does not consume a shorter execution timeout. A shorter caller context still wins. Barrier after successful Reserve expires only admission while work context and database reservation stay live: zero TCP/secret writes, one retained ID/kind and one normal settlement. Cover record failure and exact deadline equality. A started-before-boundary exchange keeps its work budget. Owned sudo keeps the same rule, both expiry fences and digest."
+      priority: critical
+      references_constraints: [C-21, C-23]
+    - id: AC-63
+      description: "Concurrent plain/cached/password work never overlaps on one owned connection. Queued cancel, close and poison launch nothing. Verification-plus-command owns one lease without nested acquisition. Unknown plain selections cannot escape the compiled catalog."
+      priority: critical
+      references_constraints: [C-24]
+    - id: AC-64
+      description: "Lost status while a handler remains active prevents the next command. Signal-only response retains unknown numeric status. Launched cancellation poisons the connection. Real nonzero plain results preserve raw evidence; protection failures never become remote exit codes."
+      priority: critical
+      references_constraints: [C-24]
+    - id: AC-65
+      description: "After SSH or sudo recording failure, close before enqueue. Success/full/stopped/conflicting enqueue all retain ErrNotRecorded and original ID/outcome; return phase evidence even with error. Retry only Settle, never auth or commands. Cover post-Reserve pre-start failure and uncertain commit without any network replay."
+      priority: critical
+      references_constraints: [C-21, C-24]

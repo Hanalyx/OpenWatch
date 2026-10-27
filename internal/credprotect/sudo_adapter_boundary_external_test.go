@@ -99,6 +99,8 @@ func (p *adapterBoundaryProfiles) Verification(ctx context.Context, v owssh.Sudo
 type adapterBoundaryPeer struct {
 	sessions, execs, lines atomic.Int32
 	mode                   string
+	hostKey                cryptossh.PublicKey
+	afterPassword          atomic.Pointer[func()]
 	expected               []byte
 	errors                 chan error
 	mu                     sync.Mutex
@@ -151,6 +153,7 @@ func newAdapterBoundary(t *testing.T, mode string) *adapterBoundary {
 	if err != nil {
 		t.Fatal(err)
 	}
+	peer.hostKey = signer.PublicKey()
 	server := &gossh.Server{HostSigners: []gossh.Signer{signer}, PasswordHandler: func(gossh.Context, string) bool { return true }, ChannelHandlers: map[string]gossh.ChannelHandler{
 		"session": func(srv *gossh.Server, conn *cryptossh.ServerConn, ch cryptossh.NewChannel, ctx gossh.Context) {
 			peer.sessions.Add(1)
@@ -163,8 +166,16 @@ func newAdapterBoundary(t *testing.T, mode string) *adapterBoundary {
 		peer.mu.Lock()
 		peer.commands = append(peer.commands, remote.RawCommand())
 		peer.mu.Unlock()
+		if peer.mode == "nopass" {
+			_ = remote.Exit(0)
+			return
+		}
 		prompt := regexp.MustCompile(`OWPROMPT-[0-9a-f]{32}:`).FindString(remote.RawCommand())
 		if prompt == "" {
+			if peer.mode == "mixed" {
+				_ = remote.Exit(0)
+				return
+			}
 			peer.errors <- errors.New("adapter peer missing prompt")
 			_ = remote.Exit(1)
 			return
@@ -180,6 +191,9 @@ func newAdapterBoundary(t *testing.T, mode string) *adapterBoundary {
 			if !bytes.Equal(data, peer.expected) {
 				peer.errors <- errors.New("adapter peer password payload mismatch")
 			}
+		}
+		if hook := peer.afterPassword.Load(); hook != nil {
+			(*hook)()
 		}
 		switch peer.mode {
 		case "lost-status":

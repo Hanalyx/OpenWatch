@@ -443,7 +443,8 @@ def run_go_tests(probe, rundir):
            "OPENWATCH_SSH_CONTAINER_TESTS": "1"}
     a = probe.run(["go", "test", "-race", "-json", "-timeout", "1800s", "./internal/server/"],
                   env=env, stdout=rundir / "go-test-server.json")
-    b = probe.run(["go", "test", "-race", "-json", "-timeout", "900s", "-p", "1"] + others,
+    # The fixture tag belongs only to tests, never production build flags.
+    b = probe.run(["go", "test", "-tags=openwatch_adapter_fixture", "-race", "-json", "-timeout", "900s", "-p", "1"] + others,
                   env=env, stdout=rundir / "go-test.json")
     return 0 if a == 0 and b == 0 else 1
 

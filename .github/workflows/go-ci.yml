@@ -402,8 +402,9 @@ jobs:
             echo "::error::package split does not close: internal/server must be exactly one package of $(printf '%s\n' "$ALL" | wc -l)"
             exit 1
           fi
+          # Keep adapter acceptance in this stream; production builds stay untagged.
           # shellcheck disable=SC2086
-          go test -race -json -timeout 900s -p 4 $OTHERS > /tmp/go-test.json
+          go test -tags=openwatch_adapter_fixture -race -json -timeout 900s -p 4 $OTHERS > /tmp/go-test.json
           EXIT1=$?
           [ "$EXIT1" -ne 0 ] && bash scripts/go-test-report.sh "every package except internal/server" /tmp/go-test.json
           echo "go test exit $EXIT1"

@@ -2,6 +2,7 @@ package credprotect
 
 import (
 	"context"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"io"
@@ -12,6 +13,7 @@ import (
 	"github.com/Hanalyx/openwatch/internal/sshkey"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	cryptossh "golang.org/x/crypto/ssh"
 )
 
 // Account and classification refusals preserve errors.Is identity.
@@ -230,6 +232,10 @@ func identifyMaterial(ctx context.Context, q Reader, a AccountSnapshot, kind Sec
 		}
 		signer, err := sshkey.ParseSigner([]byte(c.PrivateKey), c.PrivateKeyPassphrase)
 		if err != nil {
+			var missing *cryptossh.PassphraseMissingError
+			if errors.Is(err, x509.IncorrectPasswordError) || errors.As(err, &missing) {
+				return credential.Credential{}, Secret{}, fmt.Errorf("%w: %w", ErrLocalKeyDecryptFailed, err)
+			}
 			return credential.Credential{}, Secret{}, err
 		}
 		if err := sshkey.CheckStrength(signer.PublicKey()); err != nil {
@@ -292,4 +298,40 @@ func readBoundCurrent(ctx context.Context, q Reader, p PreparedAuthentication) (
 		return boundCurrent{}, ErrAccountSnapshotChanged
 	}
 	return boundCurrent{account: p.Account(), secret: secret}, nil
+}
+
+// ErrLocalKeyDecryptFailed identifies only a missing or incorrect key passphrase.
+var ErrLocalKeyDecryptFailed = errors.New("credprotect: private key passphrase unavailable or incorrect")
+
+// AuthenticationMethods contains declared method metadata, not admission.
+type AuthenticationMethods struct{ Key, Password bool }
+
+// AuthenticationMethods reads the pinned declared method without decryption.
+func (s *Store) AuthenticationMethods(ctx context.Context, a AccountSnapshot) (AuthenticationMethods, error) {
+	var methods AuthenticationMethods
+	err := s.inTx(ctx, func(tx pgx.Tx) error {
+		if e := lockAccount(ctx, tx, a, "FOR SHARE"); e != nil {
+			return e
+		}
+		var method string
+		if e := tx.QueryRow(ctx, `SELECT auth_method FROM credentials WHERE id=$1`, a.credential).Scan(&method); e != nil {
+			return e
+		}
+		switch credential.AuthMethod(method) {
+		case credential.AuthPassword:
+			methods.Password = true
+		case credential.AuthSSHKey:
+			methods.Key = true
+		case credential.AuthBoth:
+			methods.Key = true
+			methods.Password = true
+		default:
+			return ErrInvalid
+		}
+		return nil
+	})
+	if err != nil {
+		return AuthenticationMethods{}, err
+	}
+	return methods, nil
 }

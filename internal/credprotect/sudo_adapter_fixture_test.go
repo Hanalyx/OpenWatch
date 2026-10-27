@@ -6,12 +6,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Hanalyx/openwatch/internal/credprotect/fingerprint"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 // SudoAdapterFixture adds scoped controls to the authenticated test issuer.
 // It is compiled only in this package's test binary, never a service binary.
 type SudoAdapterFixture struct {
+	Keyring fingerprint.Keyring
 	SudoTransportFixture
 	WithdrawSource        func()
 	UseDatabase           func(TxBeginner)
@@ -46,7 +48,7 @@ func NewSudoAdapterFixture(t *testing.T, ip string, port int) SudoAdapterFixture
 			return New(commitFault{pool: sf.f.pool, afterCommit: committed}, WithClock(sf.f.clock))
 		},
 	}
-	return SudoAdapterFixture{SudoTransportFixture: base,
+	return SudoAdapterFixture{SudoTransportFixture: base, Keyring: *sf.auth.value.ring,
 		WithdrawSource: func() { sf.f.StoreBase().sudoSources = nil },
 		UseDatabase:    func(db TxBeginner) { sf.f.StoreBase().db = db },
 		OtherAccountReference: func(d SudoDescriptor) SudoProfileReference {

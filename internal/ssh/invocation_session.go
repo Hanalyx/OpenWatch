@@ -186,6 +186,33 @@ func (s *SudoCommandSession) Verify(ctx context.Context, v SudoVerification, pas
 	return SudoVerificationResult{Stdout: r.Stdout, Stderr: r.Stderr, ExitStatus: r.ExitStatus, Complete: r.Complete, PromptSeen: r.PromptSeen, PasswordSent: r.PasswordSent, Attempt: r.Attempt}, err
 }
 func (s *SudoCommandSession) execute(ctx context.Context, i SudoInvocation, password credprotect.PreparedAuthentication, verify bool) (SudoExecutionResult, error) {
+	if err := s.checkInvocation(i, verify); err != nil {
+		return SudoExecutionResult{Execution: ExecutionNotStarted}, err
+	}
+	timeout, err := executionTimeout(i.data.limits.TimeoutMillis)
+	if err != nil {
+		return SudoExecutionResult{Execution: ExecutionNotStarted}, err
+	}
+	bounded, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	return s.executeContexts(bounded, bounded, i, password, verify, nil)
+}
+
+func (s *SudoCommandSession) executeOwned(ctx context.Context, i SudoInvocation, password credprotect.PreparedAuthentication, verify bool, w credprotect.AdmissionWindow) (SudoExecutionResult, error) {
+	admit, stop, e := w.AdmissionContext(ctx)
+	if e != nil {
+		return SudoExecutionResult{Execution: ExecutionNotStarted}, e
+	}
+	defer stop()
+	work, done, e := w.WorkContext(ctx)
+	if e != nil {
+		return SudoExecutionResult{Execution: ExecutionNotStarted}, e
+	}
+	defer done()
+	return s.executeContexts(admit, work, i, password, verify, &w)
+}
+
+func (s *SudoCommandSession) executeContexts(admissionCtx, workCtx context.Context, i SudoInvocation, password credprotect.PreparedAuthentication, verify bool, window *credprotect.AdmissionWindow) (SudoExecutionResult, error) {
 	result := SudoExecutionResult{Execution: ExecutionNotStarted}
 	if err := s.checkInvocation(i, verify); err != nil {
 		return result, err
@@ -194,7 +221,7 @@ func (s *SudoCommandSession) execute(ctx context.Context, i SudoInvocation, pass
 		return result, ErrInvalidInvocation
 	}
 	defer s.busy.Store(false)
-	if err := s.checkAccount(ctx); err != nil {
+	if err := s.checkAccount(admissionCtx); err != nil {
 		return result, err
 	}
 	passwordMode := i.data.text[12] != "cached"
@@ -222,12 +249,10 @@ func (s *SudoCommandSession) execute(ctx context.Context, i SudoInvocation, pass
 	if timeoutErr != nil {
 		return result, timeoutErr
 	}
-	ctx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
 	var profile credprotect.SudoAdmission
 	var err error
 	if passwordMode {
-		profile, err = s.profile(ctx, i, verify)
+		profile, err = s.profile(admissionCtx, i, verify)
 		if err != nil {
 			return result, err
 		}
@@ -238,12 +263,14 @@ func (s *SudoCommandSession) execute(ctx context.Context, i SudoInvocation, pass
 		if verify {
 			kind = credprotect.KindVerification
 		}
-		sub, err = s.deps.Protection.Reserve(ctx, credprotect.Request{Authentication: password, Kind: kind, Stage: "sudo", Owner: s.deps.Owner, TTL: timeout + DefaultReservationMargin, Sudo: &profile})
+		sub, err = s.deps.Protection.Reserve(admissionCtx, credprotect.Request{Authentication: password, Kind: kind, Stage: "sudo", Owner: s.deps.Owner, TTL: timeout + DefaultReservationMargin, Sudo: &profile})
 		if err != nil {
 			return result, sudoAdmissionError(err)
 		}
-		result.Attempt = ProtectedResult{Reserved: true, Submission: sub.ID}
+		result.Attempt = ProtectedResult{Reserved: true, Submission: sub.ID, Kind: sub.Kind}
 	}
+	ctx, cancel := context.WithTimeout(workCtx, timeout)
+	defer cancel()
 	fence := func(stage credprotect.FenceStage) error {
 		if err := s.deps.Protection.Fence(ctx, sub.ID, stage, password); err != nil {
 			return sudoAdmissionError(err)
@@ -251,11 +278,14 @@ func (s *SudoCommandSession) execute(ctx context.Context, i SudoInvocation, pass
 		return nil
 	}
 	x := &sudoExchange{exit: -1, verifiedOnly: verify}
-	if passwordMode {
+	if window != nil {
+		err = window.CheckStart(ctx)
+	}
+	if passwordMode && err == nil {
 		err = fence(credprotect.FenceSudoLaunch)
 	}
 	if err == nil {
-		x, err = invocationExec(ctx, s.client, *i.data, passwordMode, verify, func() (string, error) {
+		x, err = invocationExecWithStart(ctx, s.client, *i.data, passwordMode, verify, window, func() (string, error) {
 			if err := fence(credprotect.FenceSudoPrompt); err != nil {
 				return "", err
 			}
@@ -288,7 +318,11 @@ func (s *SudoCommandSession) execute(ctx context.Context, i SudoInvocation, pass
 		}
 		settleCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), settleTimeout)
 		defer stop()
+		runErr := err
 		result.Attempt.Settled, err = s.settleInvocation(settleCtx, sub.ID, outcome, err)
+		if window != nil && errors.Is(err, ErrNotRecorded) && runErr != nil {
+			err = errors.Join(err, runErr)
+		}
 	}
 	if errors.Is(err, ErrNotRecorded) {
 		return result, err

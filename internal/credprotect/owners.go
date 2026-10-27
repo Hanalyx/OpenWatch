@@ -120,3 +120,12 @@ func (s *Store) observeNativeAbsence(ctx context.Context, tx pgx.Tx, r submissio
 	}
 	return owner, nil
 }
+
+// CheckOwner verifies a retained registration without creating or refreshing it.
+// Reserve repeats this check in its own admission transaction.
+func (s *Store) CheckOwner(ctx context.Context, owner Owner) error {
+	if !owner.complete() {
+		return ErrInvalid
+	}
+	return s.inTx(ctx, func(tx pgx.Tx) error { return registeredOwner(ctx, tx, owner) })
+}

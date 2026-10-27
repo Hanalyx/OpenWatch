@@ -7,10 +7,15 @@ import (
 	"io"
 	"slices"
 
+	"github.com/Hanalyx/openwatch/internal/credprotect"
 	cryptossh "golang.org/x/crypto/ssh"
 )
 
 func invocationExec(ctx context.Context, client *cryptossh.Client, d invocationData, password, verify bool, secret func() (string, error)) (*sudoExchange, error) {
+	return invocationExecWithStart(ctx, client, d, password, verify, nil, secret)
+}
+
+func invocationExecWithStart(ctx context.Context, client *cryptossh.Client, d invocationData, password, verify bool, window *credprotect.AdmissionWindow, secret func() (string, error)) (*sudoExchange, error) {
 	x := &sudoExchange{out: sudoCapture{limit: int(d.limits.StdoutBytes)}, exit: -1, verifiedOnly: verify}
 	x.prompt.capture.limit = int(d.limits.StderrBytes)
 	nonce := ""
@@ -41,6 +46,11 @@ func invocationExec(ctx context.Context, client *cryptossh.Client, d invocationD
 		}
 	default:
 		return x, ErrInvalidInvocation
+	}
+	if window != nil {
+		if err := window.CheckStart(ctx); err != nil {
+			return x, err
+		}
 	}
 	// A failed launch can still leave remote work unresolved. Close the owned
 	// transport before returning whenever terminal capture is not complete.
