@@ -4,20 +4,20 @@
       "kind": "openwatch",
       "version": "",
       "module_h1": "",
-      "commit": "2e4ab4366f19a0e01c8d45af959db3936c703494",
-      "pin": "openwatch:2e4ab4366f19a0e01c8d45af959db3936c703494:commands-sha256:afcd1f7b0017a6d495744808f47fcc4d0de3fa84caf4db36aa57c051bf28b47b",
+      "commit": "99b925428b7e63f84897d67478f09cf040ef22d6",
+      "pin": "openwatch:99b925428b7e63f84897d67478f09cf040ef22d6:commands-sha256:3b4911e2d2d7022cdac271b5f8236043af4dd60261f4dbd7a5a12c0663688480",
       "files": [
         {
           "path": "internal/intelligence/collector/collector.go",
-          "sha256": "8edc25768682129316dc2dc75b39a233ac67557cf081a7cb06a0c72dcc83bc73"
+          "sha256": "a2440ad143843c25dfc5526dee88edf7dd28a8d1bdf2803ed07d80550371735f"
         },
         {
           "path": "internal/intelligence/discovery/discovery.go",
-          "sha256": "9686391e64ef6b241880fa5eb3181a323e0f13ae1305324ee66ab0b4c884218f"
+          "sha256": "fd7cb8382eef6dbc90155c0067b387afd69187eee37f7662aa8b1cefc6c93462"
         },
         {
           "path": "internal/intelligence/discovery/helpers.go",
-          "sha256": "e1a0597550459a9e6add5f99817c71b10bb61c718066b6b28b5759f937e48115"
+          "sha256": "dad1ab881c145ff0039438af44bdcd4b10f8b86588e25c4fc6fcf96ba9d52932"
         },
         {
           "path": "internal/kensa/transport.go",
@@ -25,11 +25,11 @@
         },
         {
           "path": "internal/ssh/protected_sudo.go",
-          "sha256": "800ce79700dfd84b7e3105f74a0a35c62fea256154ddc2c7ea5f5cc508a60b9a"
+          "sha256": "7f0a0f89a8723cece62cdf509bd7f300796ba7abda0ba6fac6c9010cb8347ef6"
         },
         {
           "path": "internal/sshprivilege/privilege.go",
-          "sha256": "dfd25b70b902dc27780e75ac884164006ed7011e8733ccb18f63d1a41cd480be"
+          "sha256": "50460a1dec99ad449b6a3f34e6f6b59d901d48f1deb2eba09ebb74b92597fe89"
         }
       ]
     },
