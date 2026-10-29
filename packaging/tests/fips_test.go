@@ -21,6 +21,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/Hanalyx/openwatch/internal/db/dbtest"
 )
 
 // fipsBinary builds dist/openwatch-fips on demand and returns its path.
@@ -139,6 +141,10 @@ func TestFIPS_TLSHandshakeAndHealth(t *testing.T) {
 		if dsn == "" {
 			t.Skip("set OPENWATCH_TEST_DSN to run FIPS runtime test")
 		}
+		// Health requires the protection schema and a keyring for this run's
+		// fresh credential key. Never reuse state from the shared test DSN.
+		pool := dbtest.FreshPool(t)
+		dsn = pool.Config().ConnConfig.ConnString()
 		bin := fipsBinary(t)
 		dir := appDir(t)
 
@@ -188,10 +194,13 @@ func TestFIPS_TLSHandshakeAndHealth(t *testing.T) {
 		}
 		t.Logf("FIPS binary served /health after %s", time.Since(started).Round(time.Millisecond))
 		defer resp.Body.Close()
-		if resp.StatusCode != http.StatusOK {
-			t.Errorf("status = %d, want 200", resp.StatusCode)
+		body, err := io.ReadAll(resp.Body)
+		if err != nil {
+			t.Fatal(err)
 		}
-		body, _ := io.ReadAll(resp.Body)
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("status = %d, want 200; body=%s", resp.StatusCode, body)
+		}
 		var got struct {
 			Status      string `json:"status"`
 			DbConnected bool   `json:"db_connected"`
