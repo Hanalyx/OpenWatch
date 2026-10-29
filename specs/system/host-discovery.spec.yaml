@@ -1,7 +1,7 @@
 spec:
   id: system-host-discovery
   title: Host OS fingerprint discovery via SSH
-  version: "1.9.0"
+  version: "1.10.0"
   status: approved
   tier: 1
 
@@ -91,7 +91,7 @@ spec:
       type: technical
       enforcement: error
     - id: C-02
-      description: 'Discover(ctx, hostID) MUST resolve the host credential via internal/credential.Service.Resolve, dial SSH with the resolved auth, run the closed-set probe batch in ONE session, parse outputs, then UPSERT host_system_info AND denormalized hosts.os_* columns in a SINGLE transaction. Two writes that could leave hosts.os_* stale relative to host_system_info are forbidden'
+      description: "Discover captures one sealed effective-account and endpoint origin before network work and uses the protected read service for its closed command batch. Its single owned connection may use the two admitted login legs under one action cap. Facts, host OS mirrors and lease completion commit in one origin-checked transaction."
       type: technical
       enforcement: error
     - id: C-03
@@ -123,11 +123,11 @@ spec:
       type: technical
       enforcement: error
     - id: C-10
-      description: 'The probe batch MUST run in a single SSH session per host. Opening one session per command would multiply dial cost N-fold and trigger sshd connection rate limits on locked-down hosts. The discovery package MUST NOT call ssh.Dial more than once per Discover(ctx, hostID)'
+      description: "Discovery owns one protected operation for the whole batch. No per-command dial, raw session or raw credential resolution is allowed. Only the shared connector may take its explicitly permitted login fallback leg under the original window."
       type: performance
       enforcement: error
     - id: C-11
-      description: 'Credential isolation: the discovery package MAY import internal/credential and golang.org/x/crypto/ssh (it owns the dial + sudo path). Unlike internal/liveness, Discovery is intentionally credential-aware. This MUST be documented in the package doc comment so future readers do not mistake the discovery package for a credential-free sensor'
+      description: "Discovery handles safe account identifiers and sealed observation origins, not decrypted credentials or raw SSH clients. Trusted protection composition owns authentication, host-key checks, commands and settlement."
       type: security
       enforcement: error
     - id: C-12
@@ -139,45 +139,27 @@ spec:
       type: technical
       enforcement: error
     - id: C-14
-      description: 'v1.7.0 — a "stale" freshness entry MUST also carry a reason ∈ {denied, failed, timeout} recording WHY the category was not re-observed this run, so an operator can tell a fixable sudo denial from a transient connectivity failure. Classification is positive-evidence only for "denied": a category is labeled denied ONLY when the probe''s combined stdout+stderr carries a recognizable sudo-refusal signature (e.g. "a password is required", "is not in the sudoers file", "not allowed to execute"); a context-deadline error is "timeout"; any other Go-level error or a non-zero exit without a sudo signature is "failed". World-readable probes (os_release, uname, memory, disk, hostname, fqdn, selinux, apparmor) require no sudo, so their non-observations classify as failed/timeout and never denied. An "ok" entry carries no reason. When a stale category''s cause was not recorded, reason defaults to "failed" (never a false "denied").'
+      description: Protected discovery records a stable typed reason for every unread field. Cached sudo nonzero results are execution_not_established and cannot establish command denial or normal negative facts from stderr. Evaluated facts have no refusal reason. Historical value and observation age survive refusals. Legacy probe-output classification is diagnostic only and grants no execution or observation authority.
       type: technical
       enforcement: error
 
     - id: C-15
-      description: >-
-        v1.8.0 (bugs/OW-120). Every Discover run holds the lease of the host's
-        discovery job: the worker passes the lease of the job it claimed, and
-        POST /hosts/{id}/discovery:run first checks the host exists, then
-        claims a job with discovery.ClaimRun and answers 409
-        discovery.in_progress, without dialing, if the host already has a
-        pending or processing job. Discover without a lease returns
-        ErrNoLease and dials nothing. persist first completes the job under
-        the lease, which checks the lease and row-locks the job, then in the
-        same transaction writes the results, the connection observations the
-        run collected (SSH auth method, sudo mode; system-connection-profile
-        C-06, C-07), and clears the host's backoff;
-        a lease that is no longer current writes nothing and returns
-        queue.ErrLeaseLost. A failed run fails the job under its lease and
-        backs the host off in one transaction; a lost lease records nothing.
+      description: "Every Discover holds the current discovery job lease; unknown or deleted hosts refuse before work. Capture origin before network work. Save acquires username, policy, host, credential, policy row and observation head locks before the queue row and projections. Lease completion, accepted fields, hints and events commit atomically. Lost lease rolls back all writes. Protection deferrals complete at normal cadence without host backoff or automatic operation replay."
       type: technical
       enforcement: error
     - id: C-16
-      description: >-
-        v1.8.0 (bugs/OW-120). A Discover run is bounded by its run timeout
-        (RunTimeout, 10 minutes, never raised above it, so below
-        system-discovery-scheduler's StaleDeadline) through the dial, the SSH
-        handshake (system-ssh-connectivity C-01) and every command. A
-        command ends when its context does: opening the session, running and
-        reading output all stop; the session is signaled and closed without
-        blocking the run, and if the command has not returned within a short
-        grace the connection is closed. A run that hits its bound fails its
-        job under its lease and backs the host off like any failure.
+      description: "Discover owns one ten-minute total budget narrowed by its caller. All stages share the same admission and work boundaries and cumulative ten-second recording ledger. Cancel and join the owned transport before final recording. Recording cannot extend the total end. Transport failures retain lease-safe failure handling; protection or recording refusals are typed and never repeat commands."
       type: technical
       enforcement: error
 
     - id: C-17
-      description: "Discovery lease, facts, host mirrors, hint changes and policy events commit together. Enter the guard at the first facts UPSERT before conflict row locks. No new probe or command source."
+      description: "Discovery lease, origin-accepted facts, host mirrors, hints and policy events commit together. Acquire the exclusive policy guard and parent locks before lease and projection locks; retain the existing atomic invalidation triggers."
       type: technical
+      enforcement: error
+
+    - id: C-18
+      description: "Discovery uses protected owned transport and trusted command entries. Capture origin before work; preserve unobserved facts, age and reason. Complete the queue lease and apply accepted fields atomically after origin and generation checks."
+      type: security
       enforcement: error
 
   acceptance_criteria:
@@ -198,11 +180,11 @@ spec:
       priority: high
       references_constraints: [C-01]
     - id: AC-05
-      description: 'discovery.Discover with a credential whose user lacks sudo on a host where firewall introspection requires root returns the SystemFacts populated from the world-readable probes (os, kernel, meminfo, df, hostname) with empty FirewallStatus / FirewallService fields and a NIL error. v1.2.0 — when systemconfig.SecurityConfig.AllowCredentialSudoPassword is true AND the credential carries a non-empty Password, discovery.probeFirewall MUST first retry the failing sudo -n firewall command via the sudo -S -k -p '''' fallback per system-ssh-connectivity v1.2.0 C-09 / AC-20 before falling through to the next firewall service or returning partial success.'
+      description: "A discovery whose privileged firewall read is refused preserves world-readable facts and prior firewall value and age, with a typed not-evaluated reason. No failed cached read retries with password or root/plain execution."
       priority: critical
       references_constraints: [C-03]
     - id: AC-06
-      description: 'discovery.Discover MUST open EXACTLY ONE ssh.Dial per call. A test-mode SSH transport that counts dials registers exactly 1 per Discover invocation regardless of how many sub-commands the probe runs.'
+      description: "Discovery opens one protected operation for its batch; only the connector may perform its two policy-authorized login legs. Commands do not open new connections or renew admission."
       priority: critical
       references_constraints: [C-10]
     - id: AC-07
@@ -266,7 +248,7 @@ spec:
       priority: high
       references_constraints: [C-14]
     - id: AC-28
-      description: 'v1.7.0 probeFirewall reason: when every firewall attempt is refused with a sudo-denial signature (systemctl absent, sudo -n / sudo -S all show "a password is required" / "not in the sudoers file"), probeFirewall returns ok=false with reason="denied"; when the attempts fail WITHOUT any sudo signature (no firewall tool present, plain non-zero exits), it returns ok=false with reason="failed". A successful probe returns ok=true with an empty reason.'
+      description: Actual protected discovery with a cached nonzero firewall response leaves firewall unobserved with execution_not_established and performs no password replay. A successful complete firewall command records an empty refusal reason. Both cases preserve the typed origin and observation age rules.
       priority: high
       references_constraints: [C-14]
     - id: AC-29
@@ -301,10 +283,18 @@ spec:
       priority: critical
       references_constraints: [C-16]
     - id: AC-32
-      description: "Discovery lease, facts, host mirrors, hint changes and policy events commit together. Enter the guard at the first facts UPSERT before conflict row locks. No new probe or command source. Test real INSERT/conflict, changed/no-op, rollback and actual stored epoch/projection."
+      description: "Discovery lease, facts, host mirrors, hint changes and policy events commit together. Enter the guard at the first facts UPSERT before conflict row locks. Fixed commands follow the reviewed catalog; old observations cannot relabel their source. Test real INSERT/conflict, changed/no-op, rollback and actual stored epoch/projection."
       priority: critical
       references_constraints: [C-17]
     - id: AC-33
       description: "Exercise real writer against admission, guard contention and cancellation. Refuse unguarded policy edits. No late guard upgrade or source-pin change. Discovery lost lease rolls back all effects; collector uses actual OLD despite stale Diff."
       priority: critical
       references_constraints: [C-17]
+    - id: AC-34
+      description: "Actual discovery entry points refuse secrets on protection/profile failure and never use raw SSH/password stdin. Root/plain and supported sudo forms retain exact execution evidence; no nested sudo hides denial."
+      priority: critical
+      references_constraints: [C-18]
+    - id: AC-35
+      description: "After-result edits invalidate saves. Reversed completion and partial-field races obey per-field generations. Locked current-state merge preserves old facts; lease loss and write failure roll back facts and events. Saved facts are masked after later target edits. A local failure before origin capture finalizes its existing queue lease within the original recording budget, preserves cancellation identity and writes no remote facts or network backoff. Failure to record the lease is explicit."
+      priority: critical
+      references_constraints: [C-18]

@@ -130,12 +130,12 @@ func TestCmdServe_RouterStartBeforeLivenessRun(t *testing.T) {
 	t.Run("system-daemon-orchestration/AC-04", func(t *testing.T) {
 		src := mainGoSource(t)
 		idxRouterStart := strings.Index(src, "router.Start(ctx)")
-		idxGoLive := strings.Index(src, "go liveSvc.Run(ctx)")
+		idxGoLive := strings.Index(src, "protection.Go(liveSvc.Run)")
 		if idxRouterStart < 0 || idxGoLive < 0 {
-			t.Fatalf("router.Start / go liveSvc.Run missing")
+			t.Fatalf("router.Start / joined liveSvc.Run missing")
 		}
 		if idxRouterStart > idxGoLive {
-			t.Errorf("router.Start(ctx) appears AFTER go liveSvc.Run — bus could see a publish before any subscriber exists (C-09 violation)")
+			t.Errorf("router.Start(ctx) appears after liveSvc.Run starts; a publish could precede subscription (C-09)")
 		}
 	})
 }
@@ -272,7 +272,7 @@ func TestCmdServe_IntelligenceSchedulerWired(t *testing.T) {
 				t.Errorf("main.go missing required pattern for AC-09: %q", p)
 			}
 		}
-		runRe := regexp.MustCompile(`go\s+func\(\)\s*\{\s*_\s*=\s*intelSched\.Run\(ctx\)\s*\}\(\)`)
+		runRe := regexp.MustCompile(`protection\.Go\(func\(ctx context\.Context\)\s*\{\s*defer\s+intelSched\.Stop\(\)\s*_\s*=\s*intelSched\.Run\(ctx\)\s*\}\)`)
 		if !runRe.MatchString(src) {
 			t.Error("main.go does not start intelSched.Run in a goroutine")
 		}

@@ -12,6 +12,7 @@
 package liveness
 
 import (
+	"context"
 	"go/parser"
 	"go/token"
 	"os"
@@ -103,20 +104,35 @@ func TestListProbeTargetsOrdersByPriorityThenNextProbeAt(t *testing.T) {
 }
 
 // @ac AC-35
-// AC-35: persistMultiLayer appends a host_monitoring_history row when
-// historyEnabled is true. Off by default — the appendHistory call is
-// gated behind `if s.historyEnabled`.
+// AC-35: enabled history is durable with state; disabled history writes none.
 func TestPersistMultiLayerAppendsHistoryWhenEnabled(t *testing.T) {
 	t.Run("system-liveness-loop/AC-35", func(t *testing.T) {
-		src := readSourceFile(t, "service_multilayer.go")
-		if !strings.Contains(src, "if s.historyEnabled {") {
-			t.Errorf("persistMultiLayer missing historyEnabled gate")
-		}
-		if !strings.Contains(src, "s.appendHistory(") {
-			t.Errorf("persistMultiLayer must call appendHistory under the gate")
-		}
-		if !strings.Contains(src, "INSERT INTO host_monitoring_history") {
-			t.Errorf("appendHistory must INSERT into host_monitoring_history")
+		pool := freshPool(t)
+		user := seedUser(t, pool)
+		ctx := context.Background()
+		for _, enabled := range []bool{false, true} {
+			host := seedHost(t, pool, user)
+			svc := NewService(pool, noopEmit, nil).WithMonitoringHistory(enabled)
+			if _, _, _, err := svc.persistMultiLayer(ctx, host, MultiLayerResult{SSHAttempted: true, SSHOK: true}); err != nil {
+				t.Fatal(err)
+			}
+			var n int
+			if err := pool.QueryRow(ctx, `SELECT count(*) FROM host_monitoring_history WHERE host_id=$1`, host).Scan(&n); err != nil {
+				t.Fatal(err)
+			}
+			want := 0
+			if enabled {
+				want = 1
+			}
+			if n != want {
+				t.Fatalf("history enabled=%v: got %d want %d", enabled, n, want)
+			}
+			if enabled {
+				var privilege *bool
+				if err := pool.QueryRow(ctx, `SELECT privilege_ok FROM host_monitoring_history WHERE host_id=$1`, host).Scan(&privilege); err != nil || privilege != nil {
+					t.Fatal("skip became false", privilege, err)
+				}
+			}
 		}
 	})
 }

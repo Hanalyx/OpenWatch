@@ -15,6 +15,7 @@ import (
 // ProtectedClient owns all use of one connection. It exposes no raw sessions,
 // stdin or callbacks and starts no background lifecycle component.
 type ProtectedClient struct {
+	budget    *credprotect.ReadBudget
 	raw       *cryptossh.Client
 	account   credprotect.AccountSnapshot
 	deps      ProtectedDependencies
@@ -45,7 +46,7 @@ func newProtectedClient(ctx context.Context, raw *cryptossh.Client, a credprotec
 		_ = raw.Close()
 		return nil, e
 	}
-	c := &ProtectedClient{raw: raw, account: a, deps: d, use: use, sudo: s, plain: plain, lease: make(chan struct{}, 1), done: make(chan struct{})}
+	c := &ProtectedClient{budget: recordingBudget(ctx), raw: raw, account: a, deps: d, use: use, sudo: s, plain: plain, lease: make(chan struct{}, 1), done: make(chan struct{})}
 	c.lease <- struct{}{}
 	return c, nil
 }
@@ -129,10 +130,8 @@ func validPasswordVerification(r SudoVerificationResult) bool {
 	return r.Complete && r.ExitStatus != nil && *r.ExitStatus == 0 && r.PasswordSent && r.Attempt.Outcome == credprotect.OutcomeVerified && r.Attempt.Kind == credprotect.KindVerification && recordedCompletion(r.Attempt)
 }
 func (c *ProtectedClient) active(ctx context.Context, p credprotect.PreparedAuthentication) error {
-	checked, cancel := context.WithTimeout(ctx, settleTimeout)
-	defer cancel()
-	ctx = checked
-	st, e := c.deps.Store.Status(ctx, p)
+	var st credprotect.Status
+	e := completeOwned(ctx, func(check context.Context) error { var err error; st, err = c.deps.Store.Status(check, p); return err })
 	if e != nil {
 		return e
 	}
@@ -145,6 +144,14 @@ func (c *ProtectedClient) active(ctx context.Context, p credprotect.PreparedAuth
 // RunSudo selects mode before execution. Verification and command keep distinct
 // evidence and profiles while sharing this one lease and admission window.
 func (c *ProtectedClient) RunSudo(ctx context.Context, selection ManifestSelection, mode CommandMode, limits ExecutionLimits, w credprotect.AdmissionWindow) (ProtectedSudoResult, error) {
+	if c != nil && c.budget != nil {
+		ctx = withRecordingBudget(ctx, c.budget)
+		original, err := c.budget.Window()
+		if err != nil {
+			return ProtectedSudoResult{}, ownedError(err)
+		}
+		w = original
+	}
 	result := ProtectedSudoResult{Command: SudoExecutionResult{Execution: ExecutionNotStarted}}
 	release, e := c.acquire(ctx, w)
 	if e != nil {
@@ -224,6 +231,14 @@ func (c *ProtectedClient) RunSudo(ctx context.Context, selection ManifestSelecti
 
 // VerifySudoPassword uses only the built-in verification, never a command.
 func (c *ProtectedClient) VerifySudoPassword(ctx context.Context, limits ExecutionLimits, w credprotect.AdmissionWindow) (SudoVerificationResult, error) {
+	if c != nil && c.budget != nil {
+		ctx = withRecordingBudget(ctx, c.budget)
+		original, err := c.budget.Window()
+		if err != nil {
+			return SudoVerificationResult{}, ownedError(err)
+		}
+		w = original
+	}
 	var result SudoVerificationResult
 	release, e := c.acquire(ctx, w)
 	if e != nil {

@@ -1,7 +1,7 @@
 spec:
   id: system-intelligence-scheduler
   title: OS Intelligence recurring scheduler loop
-  version: "1.2.0"
+  version: "1.3.0"
   status: approved
   tier: 2
 
@@ -114,6 +114,11 @@ spec:
       type: technical
       enforcement: error
 
+    - id: C-10
+      description: "Protection deferral retains normal cadence without host-failure backoff or operation replay. Scheduling leases never serve as credential admission; separate collector writes use parent-first locks."
+      type: security
+      enforcement: error
+
   acceptance_criteria:
     - id: AC-01
       description: 'Migration 0019 adds next_intelligence_at TIMESTAMPTZ NULL column to host_intelligence_state AND a B-tree index on (next_intelligence_at NULLS FIRST). The scheduler''s due-hosts query walks the leftmost slice of this index. A partial WHERE was rejected: Postgres requires predicate functions to be IMMUTABLE and now() is STABLE (SQLSTATE 42P17)'
@@ -183,3 +188,7 @@ spec:
       description: "Barrier the scheduler advisory prefix and policy guard. Test concurrent source/admission, bounded waits, cancellation and small pools. Try-lock refusal runs no cycle; guard failure after one cycle never repeats it. No partial cadence/backoff commit."
       priority: critical
       references_constraints: [C-03, C-09]
+    - id: AC-18
+      description: "Real scheduler deferrals preserve counters and due-time behavior. Test small pools, cancellation, lock ordering and cadence-only writes that cannot reset facts or observation generations."
+      priority: critical
+      references_constraints: [C-10]

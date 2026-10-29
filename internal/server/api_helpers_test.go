@@ -29,6 +29,7 @@ import (
 	"github.com/Hanalyx/openwatch/internal/auth"
 	"github.com/Hanalyx/openwatch/internal/config"
 	"github.com/Hanalyx/openwatch/internal/credential"
+	"github.com/Hanalyx/openwatch/internal/credprotect"
 	"github.com/Hanalyx/openwatch/internal/db/dbtest"
 	"github.com/Hanalyx/openwatch/internal/exception"
 	"github.com/Hanalyx/openwatch/internal/group"
@@ -541,9 +542,7 @@ func apiServerOnPool(t *testing.T, pool *pgxpool.Pool) (string, *pgxpool.Pool, *
 	// full Discover path inject one via the service interface; the
 	// not-found path (AC-10) and RBAC denial path (AC-09) reach the
 	// authz / lookup gate before SSH would matter.
-	discoSvc := discovery.NewService(pool, audit.Emit, nil).
-		WithHostLookup(discovery.PoolHostLookup{Pool: pool}).
-		WithCredentialService(credential.NewService(pool))
+	discoSvc := discovery.NewService(pool, audit.Emit, nil)
 	s.WithDiscovery(discoSvc)
 
 	// Spec system-alerts + api-alerts: wire the lifecycle service.
@@ -558,6 +557,14 @@ func apiServerOnPool(t *testing.T, pool *pgxpool.Pool) (string, *pgxpool.Pool, *
 	if err != nil {
 		t.Fatalf("secretkey.Active: %v", err)
 	}
+	protection, err := credprotect.StartProcess(context.Background(), pool, dekKey)
+	if protection != nil {
+		t.Cleanup(protection.Close)
+	}
+	if err != nil {
+		t.Fatalf("protection startup: %v", err)
+	}
+	s.WithProtectionProcess(protection)
 	scanKey, err := scheduler.DeriveQueueKey(dekKey.Material())
 	if err != nil {
 		t.Fatalf("DeriveQueueKey: %v", err)

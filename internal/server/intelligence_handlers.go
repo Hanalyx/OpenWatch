@@ -12,6 +12,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Hanalyx/openwatch/internal/credprotect"
+
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	openapitypes "github.com/oapi-codegen/runtime/types"
@@ -170,15 +172,22 @@ func (h *handlers) GetIntelligenceState(
 		return
 	}
 
+	tx, err := h.pool.BeginTx(r.Context(), pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "server.error", "server", "observation lookup failed", true)
+		return
+	}
+	defer func() { _ = tx.Rollback(r.Context()) }()
 	var (
-		snapshotBytes []byte
-		collectedAt   time.Time
-		freshRaw      []byte
+		snapshotBytes  []byte
+		collectedAt    time.Time
+		freshRaw       []byte
+		observationRaw []byte
 	)
-	err := h.pool.QueryRow(r.Context(),
-		`SELECT snapshot, collected_at, category_freshness FROM host_intelligence_state WHERE host_id = $1`,
+	err = tx.QueryRow(r.Context(),
+		`SELECT snapshot, collected_at, category_freshness, observation_state FROM host_intelligence_state WHERE host_id = $1 AND EXISTS(SELECT 1 FROM hosts WHERE id=$1 AND deleted_at IS NULL)`,
 		hid,
-	).Scan(&snapshotBytes, &collectedAt, &freshRaw)
+	).Scan(&snapshotBytes, &collectedAt, &freshRaw, &observationRaw)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			// Spec C-04: same envelope as "host unknown".
@@ -208,5 +217,11 @@ func (h *handlers) GetIntelligenceState(
 			resp.CategoryFreshness = &cf
 		}
 	}
+	view, err := readObservationView(r.Context(), tx, hid, credprotect.ObservationCollector, observationRaw)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "server.error", "server", "observation lookup failed", true)
+		return
+	}
+	maskIntelligence(&resp, view)
 	writeJSON(w, http.StatusOK, resp)
 }

@@ -272,6 +272,8 @@ func TestAPI_Intelligence_State_WithSnapshot_Returns200(t *testing.T) {
 			"packages":       map[string]any{"openssh": "9.0"},
 		}, collected)
 
+		seedAPIObservations(t, pool, hostID, "collector", true, "kernel_release", "packages")
+
 		req := asRole(t, "GET", srv+"/api/v1/intelligence/state/"+hostID.String(),
 			auth.RoleAdmin, nil)
 		resp, err := http.DefaultClient.Do(req)

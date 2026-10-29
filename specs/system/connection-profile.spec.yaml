@@ -1,7 +1,7 @@
 spec:
   id: system-connection-profile
   title: Per-host SSH connection learning (auth method + sudo mode)
-  version: "1.5.0"
+  version: "1.6.0"
   status: approved
   tier: 2
 
@@ -76,34 +76,11 @@ spec:
       type: security
       enforcement: error
     - id: C-06
-      description: >-
-        The OS discovery, OS intelligence (collector), and liveness
-        privilege-probe paths MUST lead the SSH dial with the host's
-        recorded auth method and record the method that authenticated,
-        using the shared connprofile store. This learning MUST be
-        best-effort — a missing host id, an absent profile row, or a
-        store error MUST dial in the default order and MUST NOT fail the
-        connection. v1.4.0 (bugs/OW-120): OS discovery records the
-        method only in the transaction that writes its results under its
-        job lease (system-host-discovery C-15), so a run that has lost
-        its job records nothing; the collector and the liveness probe
-        record as before.
+      description: "Protected consumers derive login methods from the captured effective account. Connection hints are non-authoritative. Record established login observations only in the origin-checked final transaction, under per-field generation ordering; discovery additionally requires its current lease. A stale result cannot change a hint."
       type: technical
       enforcement: error
     - id: C-07
-      description: >-
-        The OS discovery, OS intelligence (collector), and liveness
-        privilege-probe paths MUST lead sudo with the host's recorded
-        sudo mode (leading with `sudo -S` only when the mode is password
-        AND the credential password may be fed per C-05's gate) and MUST
-        record the mode confirmed to work. To avoid misrecording, a mode
-        MUST be recorded ONLY on a confirmed exit-0 of a given sudo form
-        — never inferred from a command that exited non-zero for its own
-        reasons. Learning MUST be best-effort and MUST NOT change the
-        sudo password gate (C-05) or fail the connection on a store
-        miss/error. v1.4.0 (bugs/OW-120): OS discovery records the
-        confirmed mode only in the transaction that writes its results
-        under its job lease, like the auth method (C-06).
+      description: "Sudo-mode hints never select or authorize password work or replace exact command evidence. Record only established exit-zero execution and retain observation provenance. Scheduled liveness is cached-only. Missing or stale hints cannot grant admission; no failed command retries through another mode."
       type: technical
       enforcement: error
     - id: C-08
@@ -127,6 +104,11 @@ spec:
     - id: C-09
       description: "All hint UPSERTs enter policy guard before conflict UPDATE. Changed sudo_mode invalidates atomically; identical mode, timestamps and SSH-only changes do not. Hints never grant or renew evidence."
       type: technical
+      enforcement: error
+
+    - id: C-10
+      description: "Consumer hints carry the same observation origin and generation. Stale or superseded hints cannot update current state. Hints never grant authentication or sudo admission."
+      type: security
       enforcement: error
 
   acceptance_criteria:
@@ -159,23 +141,23 @@ spec:
       priority: critical
       references_constraints: [C-05]
     - id: AC-08
-      description: The discovery/collector SSH transport, when a profile store is wired and the ctx carries a host id (connprofile.WithHostID), sets DialOptions.PreferAuth from the host's recorded SSH auth method and records the observed method via RecordSSHAuth after a successful dial. With no host id on the ctx OR no store wired, it dials in the default order and records nothing.
+      description: "Discovery and collector retain the captured account throughout login and save. A later account edit, lost discovery lease or superseding observation prevents an old login hint from replacing current state."
       priority: high
       references_constraints: [C-06]
     - id: AC-09
-      description: The liveness privilege probe, when WithProfiles is set, leads the dial with the host's recorded SSH auth method and records the method that authenticated; with no profile store wired it passes no preference and records nothing. A profile lookup error is non-fatal (dials in the default order).
+      description: "Scheduled privilege login uses captured account methods. A profile hint cannot override that account or grant admission. Login observation saves retain origin and generation."
       priority: high
       references_constraints: [C-06]
     - id: AC-10
-      description: ssh.RunSudo reports the sudo mode OBSERVED to work — SudoNopasswd when `sudo -n` exits 0, SudoPassword when `sudo -S` exits 0, and empty otherwise (never a misobservation from a command that failed for its own reasons). When told prefer=SudoPassword and the password gate is satisfied it leads with `sudo -S`, issuing zero `sudo -n` calls; a stale password preference self-heals by falling back to `sudo -n`. This is the shared primitive the collector threads (lead with the recorded mode, record the confirmed mode once per cycle).
+      description: "Standalone RunSudo retains its compatibility observations. Protected collection never uses this helper or its fallback behavior; its hints require established results from the owned adapter."
       priority: critical
       references_constraints: [C-07]
     - id: AC-11
-      description: The discovery firewall probe leads its sudo firewall commands with the host's recorded sudo mode and opportunistically records the mode a sudo command confirms (SudoUnknown when none answered via sudo — e.g. a sudoless firewalld host); recording is skipped when the confirmed mode equals the stored one.
+      description: "Discovery records an observed sudo mode only after established complete exit-zero execution and only under its valid origin, generation and job lease. A hint does not select password mode."
       priority: high
       references_constraints: [C-07]
     - id: AC-12
-      description: The liveness privilege probe records the sudo mode it confirms via the `true` sentinel (the authoritative learner, run every cycle), and on a host recorded as needing a password it leads with `sudo -S` (zero `sudo -n` calls); a confirmed mode equal to the stored one is not re-recorded.
+      description: "Scheduled liveness never follows a password-sudo hint. Cached-only true success may record a non-authoritative cached hint; failure or uncertainty never validates the stored password."
       priority: high
       references_constraints: [C-07]
     - id: AC-13
@@ -206,3 +188,7 @@ spec:
       description: "Exercise real writer against admission, guard contention and cancellation. Refuse unguarded policy edits. No late guard upgrade or source-pin change. Discovery lost lease rolls back all effects; collector uses actual OLD despite stale Diff."
       priority: critical
       references_constraints: [C-09]
+    - id: AC-17
+      description: "Cached success never validates a password. Learned password-first hints cannot authorize verification or override exact live evidence; stale origin/generation hint writes refuse."
+      priority: critical
+      references_constraints: [C-10]

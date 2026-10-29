@@ -241,17 +241,28 @@ func TestRealWriterAdmissionCancellation(t *testing.T) {
 						if err := writerReceive(t, ctx, wd); err == nil {
 							t.Fatal("cancelled writer committed")
 						}
+						// Capture never reached the network. The local refusal may
+						// finalize its queue lease, but all remote/protection state stays.
 						if kind == "discovery" {
-							writerWantDiscoveryFailure(t, w, before)
-						} else {
-							writerWantSnapshot(t, w.f, before)
+							delete(before, "job_queue")
+							var failed bool
+							if err := w.pool.QueryRow(ctx, `SELECT status='failed' FROM job_queue WHERE id=$1`, w.lease.JobID).Scan(&failed); err != nil || !failed {
+								t.Fatal("local capture refusal retained lease", err)
+							}
 						}
+						writerWantSnapshot(t, w.f, before)
 						barrier.release()
 						if err := writerReceive(t, ctx, rd); err != nil || sub.ID == uuid.Nil {
 							t.Fatal("reader control after cancelled writer", err)
 						}
 					}
-					writerRequireNoReplay(t, w)
+					if first == "admission" && (kind == "collector" || kind == "discovery") {
+						if w.probe.dials.Load() != 0 || w.probe.passwords.Load() != 0 {
+							t.Fatal("canceled origin capture reached network")
+						}
+					} else {
+						writerRequireNoReplay(t, w)
+					}
 					writerProjection(t, w.f)
 				})
 			}

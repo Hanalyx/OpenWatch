@@ -16,6 +16,7 @@ import (
 	"github.com/Hanalyx/openwatch/internal/authpolicy"
 	"github.com/Hanalyx/openwatch/internal/correlation"
 	"github.com/Hanalyx/openwatch/internal/credential"
+	"github.com/Hanalyx/openwatch/internal/credprotect"
 	"github.com/Hanalyx/openwatch/internal/eventbus"
 	"github.com/Hanalyx/openwatch/internal/exception"
 	"github.com/Hanalyx/openwatch/internal/fleetrollup"
@@ -52,6 +53,7 @@ import (
 // packages (audit). The handler's job is request/response shaping and
 // orchestration, nothing more.
 type handlers struct {
+	protection *credprotect.Process
 	// serializer is the transaction source for the interactive credential
 	// paths. nil means "use pool", which is what production does. Tests
 	// substitute it to reach C-37's unknown-commit branch, which no SQL
@@ -202,6 +204,11 @@ func (h *handlers) GetHealth(w http.ResponseWriter, r *http.Request) {
 	if !db {
 		writeError(w, http.StatusServiceUnavailable, "server.unavailable", "server",
 			"database is not reachable", true)
+		return
+	}
+	if h.protection == nil || !h.protection.Status().Available {
+		writeError(w, http.StatusServiceUnavailable, "server.unavailable", "server",
+			"credential protection is unavailable", true)
 		return
 	}
 

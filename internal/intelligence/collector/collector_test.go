@@ -16,52 +16,43 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/google/uuid"
 )
 
 // @ac AC-09
-// AC-09: runCycleWithTransport opens EXACTLY ONE ssh.Dial per call.
 func TestRunCycle_OneSSHDialPerCall(t *testing.T) {
 	t.Run("system-os-intelligence/AC-09", func(t *testing.T) {
-		stub := newStubSSHTransport()
-		stub.SeedAll()
-
-		svc := NewService(nil, nil, nil).WithSSHTransport(stub)
-		_, _, err := svc.runCycleWithTransport(testCtx(t), testHostFacts())
-		if err != nil {
-			t.Fatalf("runCycleWithTransport: %v", err)
+		f, svc, _ := collectorFixture(t, nil, nil)
+		if _, err := svc.RunCycle(testCtx(t), f.Host); err != nil {
+			t.Fatal(err)
 		}
-		if stub.DialCount() != 1 {
-			t.Errorf("ssh.Dial called %d times, want 1 (one session per cycle)", stub.DialCount())
+		if f.Authentications.Load() != 1 || f.Execs.Load() < 10 {
+			t.Fatal("batch did not share one protected SSH connection")
 		}
 	})
 }
 
 // @ac AC-10
-// AC-10: sudo failure on probe sub-commands (sha256sum /etc/shadow,
-// sudo -n cat /etc/shadow) keeps the cycle returning nil + partial
-// snapshot. Non-sudo categories still populate.
 func TestRunCycle_SudoFailureIsPartialSuccess(t *testing.T) {
 	t.Run("system-os-intelligence/AC-10", func(t *testing.T) {
-		stub := newStubSSHTransport()
-		stub.SeedAll()
-		stub.FailCommand("sudo -n cat /etc/shadow", "Permission denied", 1)
-		stub.FailCommand("sudo -n sha256sum /etc/shadow", "Permission denied", 1)
-
-		svc := NewService(nil, nil, nil).WithSSHTransport(stub)
-		snap, _, err := svc.runCycleWithTransport(testCtx(t), testHostFacts())
+		f, svc, commands := collectorFixture(t, nil, nil)
+		commands.denyShadow = true
+		if _, err := svc.RunCycle(testCtx(t), f.Host); err != nil {
+			t.Fatal(err)
+		}
+		snap, err := svc.loadPriorSnapshot(testCtx(t), f.Host)
 		if err != nil {
-			t.Fatalf("partial-success cycle returned error: %v", err)
+			t.Fatal(err)
 		}
-		// Non-sudo data populated.
-		if snap.KernelRelease == "" {
-			t.Errorf("KernelRelease empty — uname needs no sudo")
+		if snap.KernelRelease == "" || len(snap.Packages) == 0 {
+			t.Fatal("world-readable observations lost")
 		}
-		if len(snap.Packages) == 0 {
-			t.Errorf("Packages empty — rpm/dpkg needs no sudo")
+		if _, ok := snap.ConfigHashes["/etc/shadow"]; ok {
+			t.Fatal("denied shadow hash recorded")
 		}
-		// /etc/shadow hash MUST NOT be present (sudo denied).
-		if _, has := snap.ConfigHashes["/etc/shadow"]; has {
-			t.Errorf("/etc/shadow hash recorded despite sudo failure")
+		if f.StdinBytes.Load() != 0 {
+			t.Fatal("password fallback performed")
 		}
 	})
 }
@@ -73,13 +64,13 @@ func TestRunCycle_SudoFailureIsPartialSuccess(t *testing.T) {
 func TestPersist_OnConflictDoesNotDuplicate(t *testing.T) {
 	t.Run("system-os-intelligence/AC-14", func(t *testing.T) {
 		_, file, _, _ := runtime.Caller(0)
-		src, err := os.ReadFile(filepath.Join(filepath.Dir(file), "collector.go"))
+		src, err := os.ReadFile(filepath.Join(filepath.Dir(file), "observation_store.go"))
 		if err != nil {
 			t.Fatalf("read collector.go: %v", err)
 		}
 		s := string(src)
-		if !strings.Contains(s, "ON CONFLICT (host_id, event_code, occurred_at) DO NOTHING") {
-			t.Errorf("persist() events INSERT must carry ON CONFLICT (host_id, event_code, occurred_at) DO NOTHING — idempotency under retry guaranteed by the constraint")
+		if !strings.Contains(s, "ON CONFLICT(host_id,event_code,occurred_at) DO NOTHING") {
+			t.Errorf("persist() events INSERT must carry ON CONFLICT(host_id,event_code,occurred_at) DO NOTHING — idempotency under retry guaranteed by the constraint")
 		}
 	})
 }
@@ -128,11 +119,11 @@ func TestMigration_HasClosedEnumCheckOnEventCode(t *testing.T) {
 // run (no OPENWATCH_TEST_DSN).
 func TestPublishAndAudit_NilBusOrEmit_NoPanic(t *testing.T) {
 	svc := NewService(nil, nil, nil)
-	svc.publishEvent(context.Background(), testHostFacts().HostID, Event{
+	svc.publishEvent(context.Background(), uuid.New(), Event{
 		Code: CodeSystemPackageUpdated, Severity: "info",
 		Detail: map[string]any{"name": "openssh"},
 	})
-	svc.emitAuditFor(context.Background(), testHostFacts().HostID,
+	svc.emitAuditFor(context.Background(), uuid.New(),
 		Event{Code: CodeSystemPackageUpdated, Severity: "info",
 			Detail: map[string]any{"name": "openssh"}}, "test-corr-id")
 }

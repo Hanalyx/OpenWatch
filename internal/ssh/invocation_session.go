@@ -316,10 +316,17 @@ func (s *SudoCommandSession) executeContexts(admissionCtx, workCtx context.Conte
 		if result.PasswordSent {
 			result.Attempt.Method = "sudo"
 		}
-		settleCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), settleTimeout)
-		defer stop()
 		runErr := err
-		result.Attempt.Settled, err = s.settleInvocation(settleCtx, sub.ID, outcome, err)
+		recorded := false
+		err = recordOwned(ctx, func(settleCtx context.Context) error {
+			recorded = true
+			var settleErr error
+			result.Attempt.Settled, settleErr = s.settleInvocation(settleCtx, sub.ID, outcome, runErr)
+			return settleErr
+		})
+		if err != nil && !errors.Is(err, ErrNotRecorded) && !recorded {
+			err = errors.Join(ErrNotRecorded, err, runErr)
+		}
 		if window != nil && errors.Is(err, ErrNotRecorded) && runErr != nil {
 			err = errors.Join(err, runErr)
 		}

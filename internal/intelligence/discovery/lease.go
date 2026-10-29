@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/Hanalyx/openwatch/internal/credprotect"
 	"github.com/Hanalyx/openwatch/internal/queue"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -85,7 +86,9 @@ func Enqueue(ctx context.Context, db TxBeginner, hostID uuid.UUID, now time.Time
 	var backingOff bool
 	if err := tx.QueryRow(ctx, `
 		SELECT EXISTS (SELECT 1 FROM host_discovery_backoff
-		                WHERE host_id = $1 AND next_attempt_at > $2)`, hostID, now).Scan(&backingOff); err != nil {
+		                WHERE host_id = $1 AND next_attempt_at > $2)
+   OR EXISTS (SELECT 1 FROM host_system_info WHERE host_id=$1
+    AND (observation_state->'fields'->'schedule'->'value'->>'next_at')::timestamptz > $2)`, hostID, now).Scan(&backingOff); err != nil {
 		return false, fmt.Errorf("discovery: read backoff: %w", err)
 	}
 	if backingOff {
@@ -133,7 +136,7 @@ func BackoffFor(n int) time.Duration {
 // recordFailure increments hostID's consecutive failures and sets the next
 // time the scheduler may pick it. A host that no longer exists records
 // nothing.
-func recordFailure(ctx context.Context, tx pgx.Tx, hostID uuid.UUID, now time.Time, errMsg string) error {
+func recordFailure(ctx context.Context, tx credprotect.ObservationDBTX, hostID uuid.UUID, now time.Time, errMsg string) error {
 	var n int
 	err := tx.QueryRow(ctx, `
 		SELECT consecutive_failures FROM host_discovery_backoff WHERE host_id = $1 FOR UPDATE`,
@@ -160,7 +163,7 @@ func recordFailure(ctx context.Context, tx pgx.Tx, hostID uuid.UUID, now time.Ti
 }
 
 // clearFailures removes hostID's backoff after a successful run.
-func clearFailures(ctx context.Context, tx pgx.Tx, hostID uuid.UUID) error {
+func clearFailures(ctx context.Context, tx credprotect.ObservationDBTX, hostID uuid.UUID) error {
 	if _, err := tx.Exec(ctx, `DELETE FROM host_discovery_backoff WHERE host_id = $1`, hostID); err != nil {
 		return fmt.Errorf("discovery: clear backoff: %w", err)
 	}

@@ -45,7 +45,6 @@ import (
 	"github.com/Hanalyx/openwatch/internal/group"
 	"github.com/Hanalyx/openwatch/internal/identity"
 	"github.com/Hanalyx/openwatch/internal/intelligence/collector"
-	"github.com/Hanalyx/openwatch/internal/intelligence/discovery"
 	discoveryscheduler "github.com/Hanalyx/openwatch/internal/intelligence/discovery/scheduler"
 	"github.com/Hanalyx/openwatch/internal/intelligence/scheduler"
 	"github.com/Hanalyx/openwatch/internal/kensa"
@@ -64,7 +63,6 @@ import (
 	"github.com/Hanalyx/openwatch/internal/secretkey"
 	"github.com/Hanalyx/openwatch/internal/server"
 	owssh "github.com/Hanalyx/openwatch/internal/ssh"
-	"github.com/Hanalyx/openwatch/internal/sshprivilege"
 	"github.com/Hanalyx/openwatch/internal/systemconfig"
 	"github.com/Hanalyx/openwatch/internal/transactionlog"
 	"github.com/Hanalyx/openwatch/internal/users"
@@ -304,6 +302,18 @@ func cmdServe(cfg *config.Config, _ []string, stdout, stderr *os.File) int {
 	// Wire shutdown on SIGINT/SIGTERM; SIGHUP triggers license reload.
 	ctx, stop := signal.NotifyContext(bootCtx, syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
+	bus := eventbus.NewBus()
+	defer bus.Shutdown()
+	protection, protectionErr := startCredentialProtection(ctx, pool)
+	if protection == nil {
+		slog.ErrorContext(ctx, "credential protection composition unavailable")
+		return 1
+	}
+	ctx = protection.ctx
+	defer protection.Close()
+	if protectionErr != nil {
+		slog.ErrorContext(ctx, "credential protection startup unavailable; protected work refused")
+	}
 
 	// Keep the watermark near real time, not merely at last-boot time.
 	//
@@ -374,9 +384,6 @@ func cmdServe(cfg *config.Config, _ []string, stdout, stderr *os.File) int {
 	// further down (after credSvc + cfgStore are constructed).
 	// ---------------------------------------------------------------
 
-	bus := eventbus.NewBus()
-	defer bus.Shutdown()
-
 	router, err := alertrouter.NewRouter(bus, alertrouter.Config{})
 	if err != nil {
 		slog.ErrorContext(bootCtx, "alertrouter init failed", slog.String("error", err.Error()))
@@ -441,72 +448,12 @@ func cmdServe(cfg *config.Config, _ []string, stdout, stderr *os.File) int {
 	// authenticated. Spec system-connection-profile.
 	connStore := connprofile.NewStore(pool)
 
-	// Spec system-ssh-connectivity v1.2.0 C-09 / AC-18: thread the
-	// SecurityConfig reader so the privilege probe can retry sudo -n
-	// failures via sudo -S -k with the credential password — same
-	// gating as the collector + discovery firewall probe. WithProfiles
-	// adds the per-host auth-method learning (system-connection-profile).
-	privProbe := sshprivilege.Probe(credSvc,
-		sshprivilege.WithPolicyLoader(cfgStore),
-		sshprivilege.WithProfiles(connStore),
-		// Dial through internal/ssh (same path as scans/discovery) and pin
-		// host keys via the shared TOFU registry instead of ignoring them.
-		sshprivilege.WithKnownHosts(knownhosts.NewStore(pool)))
-
-	liveSvc := liveness.NewService(pool, audit.Emit, bus).
-		WithConfigLoader(cfgStore.LoadConnectivity).
-		WithPinger(pinger).
-		WithPrivilegeProbe(privProbe).
-		WithMonitoringHistory(true)
-	go liveSvc.Run(ctx)
-
-	// OS Discovery service — fingerprints a host via one SSH session,
-	// upserts host_system_info + denormalized hosts.os_* columns, and
-	// publishes eventbus.HostDiscovered + audit.HostDiscoveryCompleted.
-	// Used by POST /hosts/{id}/discovery:run and by the in-process
-	// worker that drains host.discovery jobs. Spec system-host-discovery.
-	discoSvc := discovery.NewService(pool, audit.Emit, bus).
-		WithHostLookup(discovery.PoolHostLookup{Pool: pool}).
-		WithCredentialService(credSvc).
-		// Profile-aware transport: lead the dial with the host's learned
-		// SSH auth method + record what authenticated (system-connection-profile).
-		WithSSHTransport(discovery.NewSSHTransport(owssh.ModeTOFU, knownhosts.NewStore(pool)).
-			WithProfiles(connStore)).
-		// Spec system-ssh-connectivity v1.2.0 C-09 / AC-20: thread the
-		// SecurityConfig reader so the firewall probe can retry a
-		// sudo -n failure via sudo -S -k with the credential password
-		// — same gating as the collector + the privilege probe.
-		WithPolicyLoader(cfgStore).
-		// Sudo-mode learning for the firewall probe (system-connection-profile).
-		WithProfiles(connStore)
-
-	// OS Intelligence collector — runs one RunCycle per host: SSH
-	// session, snapshot.Collect (packages/services/users/network/etc.),
-	// diff against the prior snapshot, persist + emit events. Spec
-	// system-os-intelligence.
-	//
-	// Collector ships only an SSHTransport INTERFACE, no production
-	// implementation (the discovery package has the only one in-tree).
-	// Reuse the discovery prod transport via a thin adapter — both
-	// interfaces have identical method sets, the wrapper just bridges
-	// the package-boundary type mismatch on SSHSession.
-	collSvc := collector.NewService(pool, audit.Emit, bus).
-		WithCredentialService(credSvc).
-		WithHostLookup(collector.PoolHostLookup{Pool: pool}).
-		WithSSHTransport(collectorSSHAdapter{
-			inner: discovery.NewSSHTransport(owssh.ModeTOFU, knownhosts.NewStore(pool)).
-				WithProfiles(connStore),
-		}).
-		// Spec system-ssh-connectivity v1.1.0 C-09: load the
-		// allow_credential_sudo_password knob at cycle start. When the
-		// row is missing, LoadSecurity returns DefaultSecurity()
-		// (fallback OFF) so existing deployments keep v1.0.0 behavior.
-		WithSudoPolicyLoader(func(ctx context.Context) (owssh.SudoPolicy, error) {
-			cfg, err := cfgStore.LoadSecurity(ctx)
-			return owssh.SudoPolicy{AllowCredentialPassword: cfg.AllowCredentialSudoPassword}, err
-		}).
-		// Sudo-mode learning across the cycle's sudo commands (system-connection-profile).
-		WithProfiles(connStore)
+	inventory, inventoryErr := buildProtectedInventory(pool, protection.process, cfgStore, bus, pinger)
+	if inventoryErr != nil {
+		slog.ErrorContext(bootCtx, "protected inventory unavailable; authenticated reads refused")
+	}
+	liveSvc, discoSvc, collSvc := inventory.liveness, inventory.discovery, inventory.collector
+	protection.Go(liveSvc.Run)
 
 	// Intelligence scheduler — cron-like loop that picks "due" hosts
 	// from host_intelligence_state.next_intelligence_at and dispatches
@@ -515,7 +462,10 @@ func cmdServe(cfg *config.Config, _ []string, stdout, stderr *os.File) int {
 	// Spec system-intelligence-scheduler.
 	intelSched := scheduler.NewService(pool, intelRunner{collector: collSvc}).
 		WithConfigLoader(cfgStore.LoadIntelligence)
-	go func() { _ = intelSched.Run(ctx) }()
+	protection.Go(func(ctx context.Context) {
+		defer intelSched.Stop()
+		_ = intelSched.Run(ctx)
+	})
 
 	// Surface MaintenanceGlobal=true at startup. Without this, the
 	// scheduler silently skips every tick and the symptom is
@@ -535,7 +485,10 @@ func cmdServe(cfg *config.Config, _ []string, stdout, stderr *os.File) int {
 	// PUT /system/discovery/config. Spec system-discovery-scheduler.
 	discoSched := discoveryscheduler.NewService(pool).
 		WithConfigLoader(cfgStore.LoadDiscovery)
-	go func() { _ = discoSched.Run(ctx) }()
+	protection.Go(func(ctx context.Context) {
+		defer discoSched.Stop()
+		_ = discoSched.Run(ctx)
+	})
 
 	if cfg, err := cfgStore.LoadDiscovery(bootCtx); err == nil && cfg.MaintenanceGlobal {
 		slog.WarnContext(bootCtx, "discovery scheduler paused at startup",
@@ -776,6 +729,7 @@ func cmdServe(cfg *config.Config, _ []string, stdout, stderr *os.File) int {
 	defer reportScheduleCron.Stop()
 
 	srv := server.New(cfg, pool).
+		WithProtectionProcess(protection.process).
 		WithConnectivityConfig(cfgStore, liveSvc).
 		WithDiscovery(discoSvc).
 		WithEventBus(bus).
@@ -804,6 +758,7 @@ func cmdServe(cfg *config.Config, _ []string, stdout, stderr *os.File) int {
 		WithNotifications(notifSvc).
 		WithNotifyFeed(notifFeedStore)
 	runErr := srv.Run(ctx)
+	protection.Close()
 
 	// Shutdown order REVERSE of boot (C-02). liveness.Run + alertrouter
 	// observe ctx cancellation via the same ctx srv.Run watched.
@@ -837,23 +792,6 @@ type intelRunner struct {
 func (r intelRunner) RunCycle(ctx context.Context, hostID uuid.UUID) ([]any, error) {
 	_, err := r.collector.RunCycle(ctx, hostID)
 	return nil, err
-}
-
-// collectorSSHAdapter bridges discovery.SSHTransport -> collector.SSHTransport.
-// The two packages declare structurally-identical SSHTransport + SSHSession
-// interfaces but in their own namespaces, so the same concrete session
-// satisfies both. The adapter does the type-narrowing at the
-// package boundary.
-type collectorSSHAdapter struct {
-	inner discovery.SSHTransport
-}
-
-func (a collectorSSHAdapter) Dial(ctx context.Context, host string, port int, cred *credential.Credential) (collector.SSHSession, error) {
-	sess, err := a.inner.Dial(ctx, host, port, cred)
-	if err != nil {
-		return nil, err
-	}
-	return sess, nil
 }
 
 // kensaStorePath resolves the durable SQLite path Kensa uses for remediation

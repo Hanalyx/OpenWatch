@@ -289,7 +289,7 @@ func (s *Service) queryUnion(ctx context.Context, f Filter, includeAlerts, inclu
 			       `+monSummary+` AS summary,
 			       check_time AS occurred_at`+emptyCarriers+`
 			  FROM host_monitoring_history
-			 WHERE (previous_state IS NULL OR monitoring_state <> previous_state)`+
+			 WHERE observation_disposition='applied' AND (previous_state IS NULL OR monitoring_state <> previous_state)`+
 			commonWhere(monSev, "check_time", "host_id", true))
 	}
 
@@ -437,7 +437,7 @@ func (s *Service) countHidden(ctx context.Context, f Filter, supAlerts, supTxn, 
 	}
 	if supMonitoring {
 		monSev := `CASE monitoring_state WHEN 'down' THEN 'critical' WHEN 'critical' THEN 'high' WHEN 'degraded' THEN 'medium' WHEN 'online' THEN 'info' WHEN 'maintenance' THEN 'info' ELSE 'info' END`
-		parts = append(parts, `SELECT count(*) FROM host_monitoring_history WHERE (previous_state IS NULL OR monitoring_state <> previous_state)`+
+		parts = append(parts, `SELECT count(*) FROM host_monitoring_history WHERE observation_disposition='applied' AND (previous_state IS NULL OR monitoring_state <> previous_state)`+
 			commonWhere(monSev, "check_time", "host_id", true))
 	}
 	if len(parts) == 0 {

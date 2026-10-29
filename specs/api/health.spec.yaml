@@ -1,7 +1,7 @@
 spec:
   id: api-health
   title: HTTP health endpoint
-  version: "1.0.0"
+  version: "1.1.0"
   status: approved
   tier: 3
 
@@ -31,7 +31,7 @@ spec:
         - Canonical error envelope on degraded
       excludes:
         - Authentication (anonymous by design)
-        - Deep dependency checks (DB only for Stage 0)
+        - Per-account admission or proof checks
 
   constraints:
     - id: C-01
@@ -52,6 +52,17 @@ spec:
       enforcement: error
     - id: C-05
       description: DB ping timeout MUST be 2 seconds; longer = treat as unavailable
+      type: technical
+      enforcement: error
+
+    - id: C-06
+      description: >-
+        Serve must attach its credential-protection process. Missing or failed
+        startup, or a stopping process, returns the existing 503 error envelope
+        even with a reachable database. Read only sanitized in-memory lifecycle
+        readiness; do not expose owner details, key material or driver errors.
+        Health remains reachable and performs no protection writes. A 200 does
+        not authorize a particular account or replace Reserve or Fence.
       type: technical
       enforcement: error
 
@@ -95,3 +106,12 @@ spec:
         The endpoint MUST NOT emit an audit event per request (high-volume
         probe traffic would drown the signal); reads are not audit-emitting.
       priority: high
+
+    - id: AC-07
+      description: >-
+        With a reachable database, absent or unavailable protection returns
+        anonymous 503 server.unavailable without sensitive details. A ready
+        process returns the existing 200 shape. Cancellation makes it degraded.
+        Health reads do not initialize keys, register owners or mutate history.
+      priority: critical
+      references_constraints: [C-02, C-06]

@@ -1,7 +1,7 @@
 spec:
   id: system-ssh-connectivity
   title: SSH connectivity check against resolved credentials
-  version: "1.10.0"
+  version: "1.11.0"
   status: approved
   tier: 2
 
@@ -71,19 +71,19 @@ spec:
       type: technical
       enforcement: error
     - id: C-09
-      description: 'v1.2.0 — The credential-password sudo fallback applies to EVERY SSH-using subsystem that issues a sudo command, namely: (1) the compliance collector via ssh.RunSudo, (2) the liveness privilege probe in internal/sshprivilege, (3) OS discovery firewall queries in internal/intelligence/discovery. When the initial `sudo -n <cmd>` returns non-zero, the call site MAY retry as `sudo -S -k -p '' <cmd>` ONLY when ALL of these hold — (a) systemconfig.SecurityConfig.AllowCredentialSudoPassword is true, (b) cred.AuthMethod ∈ {password, both}, (c) cred.Password is non-empty. Any one condition false → no retry; the original sudo -n failure propagates with usedFallback=false. The conditions and the retry shape are IDENTICAL across the three call sites — drift between them is forbidden. NOTE: the compliance scan path ALSO supports credential-password sudo, but via the per-connection sudo-mode probe defined in system-connection-profile (a once-per-connection `true` sentinel, then `sudo -S -p ''` without `-k` given the high command volume) — it is deliberately NOT part of this inline `sudo -n`→`sudo -S -k` retry shape and is exempt from the identical-shape rule. Separately, AllowCredentialSudoPassword now DEFAULTS to true (a kill-switch, not opt-in); the per-call gating above is unchanged.'
+      description: "Protected discovery and collection select a catalog mode before launch. Password mode requires policy permission and exact live durable command evidence; verification remains separate. A failed command never switches mode or replays. Scheduled liveness uses cached sudo only. Existing standalone RunSudo compatibility and the later Kensa boundary do not authorize these protected consumers to use raw adapters."
       type: security
       enforcement: error
     - id: C-10
-      description: The credential password MUST be delivered to the remote sudo process via the SSH session's STDIN pipe (RunWithStdin). The password MUST NOT appear in the cmd argv on the remote host. Source-inspection enforces (AC-15).
+      description: "Only the protected adapter supplies password bytes through its private SSH stdin pipe after admission and the transmission fence. Command argv never contains a password. Consumers receive no raw stdin, session or credential."
       type: security
       enforcement: error
     - id: C-11
-      description: Every sudo -S retry MUST include the -k flag so the remote sudo credential cache is invalidated before each attempt. A wrong password therefore fails immediately on the FIRST sudo -S call rather than incrementing pam_tally2 / pam_faillock counters that could lock the host user out.
+      description: "The protected password invocation uses the reviewed sudo flag policy and exact descriptor. It is a separately reserved attempt, never an automatic retry of cached work. Standalone compatibility helpers retain their existing -k behavior until their separate consumer boundary is migrated."
       type: security
       enforcement: error
     - id: C-12
-      description: When sudo -n succeeds, the password fallback path MUST NOT execute and the credential password MUST NOT be transmitted. Source-inspection enforces (AC-15) — there is exactly one call site that passes a password to sudo and it is unreachable after a sudo -n success on the same command.
+      description: "Cached command success never transmits a password, performs password verification or validates a stored password. Neither cached failure nor uncertain execution permits mode fallback."
       type: security
       enforcement: error
     - id: C-13
@@ -352,8 +352,13 @@ spec:
       type: technical
       enforcement: error
     - id: C-24
-      description: "One cancelable per-client lease covers plain, cached, password and verification work. Verify-plus-command acquires once. Plain work uses private exact compiled entries, no raw session/stdin escape. Close or poison wakes queued work without reconnect/replay. Preserve terminal evidence, nullable numeric status and raw output. Failed recording closes first and enqueues only ID/outcome once, while returning ErrNotRecorded. Queue retries only Settle. No production command entry, issuer or consumer is enabled."
+      description: "One cancelable per-client lease covers plain, cached, password and verification work. Verify-plus-command acquires once. Plain work uses private exact compiled entries, no raw session/stdin escape. Close or poison wakes queued work without reconnect/replay. Preserve terminal evidence, nullable numeric status and raw output. Failed recording closes first and enqueues only ID/outcome once, while returning ErrNotRecorded. Queue retries only Settle. Only the separately bounded inventory consumers and fixed catalog entries are wired under C-25; no evidence issuer or Kensa consumer is enabled by this contract."
       type: technical
+      enforcement: error
+
+    - id: C-25
+      description: "Protected consumers connect using the account from their sealed observation origin. Both eligible login legs share one action cap and operation window. Begin and commands never accept raw caller commands, credentials or renewed recording budgets."
+      type: security
       enforcement: error
 
   acceptance_criteria:
@@ -395,11 +400,11 @@ spec:
       description: Dial against an unparseable private-key credential returns ErrInvalidKey BEFORE any network I/O — invariant verified by mocking the dial network func.
       priority: high
     - id: AC-11
-      description: Test stub returns exit 1 for `sudo -n cat /etc/shadow` then exit 0 for `sudo -S -k -p '' cat /etc/shadow` with the expected password on stdin. With AllowCredentialPassword=true and cred.AuthMethod=both + populated Password, ssh.RunSudo returns the fallback's (out, code=0, usedFallback=true) and the collector's runCycleWithTransport reports fallback count > 0.
+      description: Test stub returns exit 1 for `sudo -n cat /etc/shadow` then exit 0 for `sudo -S -k -p '' cat /etc/shadow` with the expected password on stdin. With AllowCredentialPassword=true and cred.AuthMethod=both + populated Password, ssh.RunSudo returns the fallback's (out, code=0, usedFallback=true). This legacy RunSudo compatibility behavior is outside protected inventory consumers, which select mode before launch.
       priority: critical
       references_constraints: [C-09]
     - id: AC-12
-      description: Same stub setup as AC-11 but AllowCredentialPassword=false. The sudo -n exit 1 propagates verbatim; ssh.RunSudo issues NO sudo -S -k call; usedFallback=false; the collector's per-cycle fallback count remains 0.
+      description: Same stub setup as AC-11 but AllowCredentialPassword=false. The sudo -n exit 1 propagates verbatim; ssh.RunSudo issues NO sudo -S -k call; usedFallback=false. Protected collector reads never use this retry helper.
       priority: critical
       references_constraints: [C-09]
     - id: AC-13
@@ -415,7 +420,7 @@ spec:
       priority: critical
       references_constraints: [C-10]
     - id: AC-16
-      description: After one collector.RunCycle against a host where the password fallback engaged for at least one sudo command, exactly one audit event of code `system.intelligence.sudo_password_used` is emitted with detail.credential_id = the credential UUID, detail.host_id = the host UUID, and detail.command_count = the number of distinct sudo commands that used the fallback. Cycles with zero fallback use emit zero such events.
+      description: After one protected collector.RunCycle against a host where an exact live profile permitted password mode for at least one sudo command, exactly one audit event of code `system.intelligence.sudo_password_used` is emitted with detail.credential_id = the credential UUID, detail.host_id = the host UUID, and detail.command_count = the number of distinct sudo commands that transmitted a password. Commands are never replayed after a cached result. Cycles with zero password use emit zero such events.
       priority: critical
       references_constraints: [C-09]
     - id: AC-17
@@ -423,19 +428,19 @@ spec:
       priority: critical
       references_constraints: [C-11]
     - id: AC-18
-      description: 'v1.2.0 — Liveness privilege probe parity. A stubbed SSH session returns exit 1 for `sudo -n true` then exit 0 for `sudo -S -k -p '''' true` with the credential password fed via stdin. With AllowCredentialSudoPassword=true and a credential carrying a non-empty Password, internal/sshprivilege.Probe returns ok=true. With the policy off (false) the probe returns ok=false and issues no sudo -S call.'
+      description: "The actual scheduled privilege path runs the closed cached-only true entry. Even when password policy is enabled, it never invokes password verification or password sudo. Established exit zero is evaluated true; non-established execution is not evaluated."
       priority: critical
       references_constraints: [C-09, C-10, C-11]
     - id: AC-19
-      description: 'v1.2.0 — Liveness privilege probe — credential cannot supply a password. cred.AuthMethod=ssh_key with empty cred.Password and AllowCredentialSudoPassword=true. The probe MUST NOT issue any sudo -S call (no Password to feed); the sudo -n exit 1 propagates as ok=false.'
+      description: "Missing account, unavailable protection, profile refusal and cached direct nonzero leave privilege not evaluated with a reason. Preserve cancellation and admission failure identities and prior privilege counters."
       priority: critical
       references_constraints: [C-09]
     - id: AC-20
-      description: 'v1.2.0 — OS discovery firewall parity. A stubbed SSH session returns exit 1 for `sudo -n ufw status` then exit 0 for `sudo -S -k -p '''' ufw status` (with active output) when fed the password via stdin. With policy on + password, discovery.probeFirewall returns service="ufw", status="active". With policy off or no password, the helper returns ok=false from this attempt (existing fall-through to the next firewall remains).'
+      description: "Discovery chooses a supported mode before a firewall read. Missing exact password evidence may choose cached before launch or refuse; a cached failure never repeats the read through password or root/plain mode."
       priority: critical
       references_constraints: [C-09, C-10, C-11]
     - id: AC-21
-      description: 'v1.2.0 — Negative invariant across all three sites: a sudo -n exit 0 MUST NOT trigger the fallback. Source-walk asserts that the three call sites (ssh.RunSudo, sshprivilege.Probe, discovery.probeFirewall) all gate the sudo -S retry behind a non-zero exit code from sudo -n and a runtime policy/credential check.'
+      description: "Production discovery, collection and scheduled privilege entry points have no raw credential, stdin or SSH escape. Closed selections reject modified bytes and unknown commands. Successful cached reads cause no password submission."
       priority: high
       references_constraints: [C-09, C-12]
     - id: AC-22
@@ -780,3 +785,11 @@ spec:
       description: "After SSH or sudo recording failure, close before enqueue. Success/full/stopped/conflicting enqueue all retain ErrNotRecorded and original ID/outcome; return phase evidence even with error. Retry only Settle, never auth or commands. Cover post-Reserve pre-start failure and uncertain commit without any network replay."
       priority: critical
       references_constraints: [C-21, C-24]
+    - id: AC-66
+      description: "ConnectInventory uses one captured account. Revision edits refuse; default changes do not relabel output. Preserve key-first ACTIVE-only fallback, typed cancellation/slot_busy and post-reservation checks. Both legs share the same action deadline and ledger."
+      priority: critical
+      references_constraints: [C-25]
+    - id: AC-67
+      description: "Owned plain and sudo reads use compiled catalogs, immutable limits and the original operation window. Slow prior layers and policy waits consume admission time. Later reads cannot renew it; unsupported forms and liveness password verification refuse."
+      priority: critical
+      references_constraints: [C-25]

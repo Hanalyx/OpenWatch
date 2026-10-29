@@ -51,7 +51,14 @@ func productionPlainCatalog() (*plainCatalog, error) {
 	if e != nil {
 		return nil, e
 	}
-	return validatePlainCatalog(lock, nil)
+	pin := ""
+	for _, source := range lock.Sources {
+		if source.Kind == "openwatch" {
+			pin = source.Pin
+		}
+	}
+	entries, _ := inventoryCatalogEntries(pin)
+	return validatePlainCatalog(lock, entries)
 }
 func (c *plainCatalog) lookup(s ManifestSelection, l ExecutionLimits) (plainEntry, error) {
 	if c == nil {

@@ -11,15 +11,14 @@ import (
 // @ac AC-75
 func TestDiscoveryAndHintsPreserveAuthRevision(t *testing.T) {
 	t.Run("system-credential-protection/AC-75", func(t *testing.T) {
-		pool, host, creds := freshDBHost(t)
+		fixture, service, _ := discoveryFixture(t, nil, nil)
+		pool, host := fixture.Pool, fixture.Host
 		ctx := context.Background()
 		var before, after int64
 		if err := pool.QueryRow(ctx, `SELECT auth_revision FROM hosts WHERE id=$1`, host).Scan(&before); err != nil {
 			t.Fatal(err)
 		}
-		transport := newStubSSHTransport()
-		transport.SeedAll()
-		service := NewService(pool, nil, nil).WithHostLookup(PoolHostLookup{Pool: pool}).WithCredentialService(creds).WithSSHTransport(transport)
+
 		if _, err := service.Discover(ctx, host, claimLease(t, pool, host)); err != nil {
 			t.Fatal(err)
 		}

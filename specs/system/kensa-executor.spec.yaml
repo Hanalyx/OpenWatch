@@ -171,17 +171,7 @@ spec:
 
 
     - id: C-17
-      description: >-
-        The P6-03a command catalog inventories the pinned engine, full
-        packaged corpus and OpenWatch command sources. Source locks bind
-        exact engine/module/corpus inputs and reviewed entry semantics. A
-        generator is not an approval mechanism. Unknown strings, stale
-        source pins, generated values and forged labels cannot gain password
-        eligibility. Direct password checks/probes are excluded. Source
-        counts distinguish nodes, call sites and runtime coverage. No
-        consumer wiring or production password catalog is approved by this
-        inventory; legacy C-15 transport behavior stays unchanged until
-        consumer integration.
+      description: "The P6-03a command catalog inventories the pinned engine, full packaged corpus and OpenWatch command sources. Source locks bind exact engine/module/corpus inputs and reviewed entry semantics. A generator is not an approval mechanism. Unknown strings, stale source pins, generated values and forged labels cannot gain password eligibility. Direct password checks/probes are excluded. Source counts distinguish nodes, call sites and runtime coverage. No consumer wiring or production password catalog is approved by this inventory; legacy C-15 transport behavior stays unchanged until consumer integration. OpenWatch provenance names a full source commit. Every listed input must match both that commit and actual candidate bytes. Generated lock/catalog pins are excluded from their own inputs. Changed digests invalidate descriptors/profiles without automatic trust migration."
       type: technical
       enforcement: error
 
@@ -278,11 +268,6 @@ spec:
       references_constraints: [C-16]
 
     - id: AC-24
-      description: >-
-        Real compiled source locks match engine/module checksum, full corpus
-        and OpenWatch source inputs. Real catalog validation/lookup refuses
-        changed pins, unknown/generated strings, unreviewed mappings and
-        forged labels before password admission. Report explicit unsupported
-        coverage; do not infer expanded runtime coverage from static counts.
+      description: "Real compiled source locks match engine/module checksum, full corpus and OpenWatch source inputs. Real catalog validation/lookup refuses changed pins, unknown/generated strings, unreviewed mappings and forged labels before password admission. Report explicit unsupported coverage; do not infer expanded runtime coverage from static counts. OpenWatch provenance names a full source commit. Every listed input must match both that commit and actual candidate bytes. Generated lock/catalog pins are excluded from their own inputs. Changed digests invalidate descriptors/profiles without automatic trust migration."
       priority: critical
       references_constraints: [C-17]

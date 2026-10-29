@@ -88,6 +88,43 @@ Archive the evidence before an approved rollback. A restore cannot recover
 records absent from its backup. Keep the full-stop, process-memory discard and
 UUID-reuse limits above. This migration supplies no release approval.
 
+### Observation ordering migration
+
+Migration 0075 retains a generation head for each observed host and stores
+account and endpoint provenance with current facts, attempts and monitoring
+history. Stop every OpenWatch process before upgrading, including standalone
+workers. Mixed versions against the database remain unsupported.
+
+Existing facts start with unknown provenance. They do not become fresh or
+trusted through migration. Later reads must establish their own account and
+endpoint attribution. The per-host generation head has no TTL and must not be
+deleted, truncated or reset. Removing monitoring history must preserve the
+head and all current observation watermarks. This migration does not change
+the existing monitoring-history retention policy.
+
+A populated downgrade refuses when it would discard a retained head or live
+observation provenance. An empty-schema rollback test does not authorize a
+production downgrade. Follow the backup and restore procedure below and the
+prior account, owner and sudo-profile downgrade limits. Older binaries cannot
+preserve the new observation-ordering safety claim.
+
+Protected inventory reads use fixed command catalogs. A source pin, descriptor
+or profile digest change requires new trusted evidence for the exact command,
+account and mode. An upgrade does not migrate trust or re-sign old evidence.
+Until reviewed issuance is available, password sudo reads without a live exact
+profile refuse that mode. Cached attempts can still fail or stay unknown; they
+do not validate a password. Keep those availability limits visible during rollout.
+
+Login tries the key first when both methods are configured. A learned
+password-first hint does not change that order. Password fallback requires the
+accepted no-submission or local-decryption case and ACTIVE account status.
+Scheduled privilege checks use cached sudo only. They do not bootstrap profiles.
+
+Catalog release preparation uses a reviewed source commit followed by a lock
+and catalog commit naming those exact source bytes. Both the committed blobs
+and final working-tree inputs must match. A source-only commit is not complete
+validation evidence. These steps do not authorize a release or a rollout.
+
 ### Native owner recovery limits
 
 Native owner recovery reads the kernel's `/proc` on the same machine, boot and

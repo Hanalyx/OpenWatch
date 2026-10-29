@@ -23,6 +23,13 @@ import { useAuthStore } from '@/store/useAuthStore';
 import { osDisplayLabel } from '@/utils/osLabel';
 import { formatUptime } from '@/utils/formatUptime';
 import { stripKernelDistroSuffix } from '@/utils/kernelVersion';
+import {
+  ObservationNotes,
+  observationReason,
+  formatTimeAgo,
+  type ObservationAttempts,
+} from './ObservationNotes';
+export { formatTimeAgo } from './ObservationNotes';
 
 // Minimal host shape needed by CardSystem. Mirrors the relevant subset
 // of HostResponse — declared inline so the card stays testable without
@@ -46,7 +53,7 @@ export interface CategoryFreshness {
   status: 'ok' | 'stale';
   observed_at: string;
   attempt_at: string;
-  reason?: 'denied' | 'failed' | 'timeout';
+  reason?: string;
 }
 
 // Human labels for the stale reason. "denied" is the actionable one (grant
@@ -61,6 +68,7 @@ const REASON_LABEL: Record<string, string> = {
 // names; null fields tolerate partial-collection rows (sudo unavailable,
 // older snapshots).
 export interface CardSystemInfo {
+  observation_attempts?: ObservationAttempts;
   architecture?: string | null;
   fqdn?: string | null;
   os_pretty_name?: string | null;
@@ -145,6 +153,10 @@ export function CardSystem({ host, intelligenceSnapshot, systemInfo }: CardSyste
 
   return (
     <Card title="System">
+      <ObservationNotes
+        label="Discovery observations"
+        attempts={systemInfo?.observation_attempts}
+      />
       <SpecGroup title="Operating system">
         {isDiscovered ? (
           <DefList
@@ -393,7 +405,9 @@ export function StaleNote({
 }) {
   const entry = freshness?.[category];
   if (!entry || entry.status !== 'stale') return null;
-  const reasonLabel = entry.reason ? REASON_LABEL[entry.reason] : undefined;
+  const reasonLabel = entry.reason
+    ? (REASON_LABEL[entry.reason] ?? observationReason(entry.reason))
+    : undefined;
   return (
     <div
       style={{ ...subValueStyle, color: 'var(--ow-warn)' }}
@@ -403,19 +417,6 @@ export function StaleNote({
       {reasonLabel ? ` (${reasonLabel})` : ''}
     </div>
   );
-}
-
-// formatTimeAgo — compact "Xm/Xh/Xd ago" from an ISO timestamp, for the
-// stale-value caveat. Self-contained so CardSystem stays testable.
-export function formatTimeAgo(iso: string): string {
-  const then = new Date(iso).getTime();
-  if (!Number.isFinite(then)) return 'earlier';
-  const mins = Math.max(0, Math.round((Date.now() - then) / 60000));
-  if (mins < 1) return 'just now';
-  if (mins < 60) return `${mins}m ago`;
-  const hours = Math.floor(mins / 60);
-  if (hours < 24) return `${hours}h ago`;
-  return `${Math.round(hours / 24)}d ago`;
 }
 
 function NotDiscoveredState({

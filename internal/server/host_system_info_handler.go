@@ -18,6 +18,8 @@ import (
 	"errors"
 	"net/http"
 
+	"github.com/Hanalyx/openwatch/internal/credprotect"
+
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	openapitypes "github.com/oapi-codegen/runtime/types"
@@ -53,6 +55,12 @@ func (h *handlers) GetHostSystemInfo(
 		return
 	}
 
+	tx, err := h.pool.BeginTx(r.Context(), pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "server.error", "server", "observation lookup failed", true)
+		return
+	}
+	defer func() { _ = tx.Rollback(r.Context()) }()
 	// Single parameterized read. Spec C-02.
 	const q = `
 		SELECT os_name, os_version, os_version_full, os_id, os_id_like,
@@ -63,13 +71,13 @@ func (h *handlers) GetHostSystemInfo(
 		       hostname, fqdn,
 		       selinux_status, apparmor_enabled,
 		       firewall_service, firewall_status,
-		       collected_at, category_freshness
+		       collected_at, category_freshness, observation_state
 		  FROM host_system_info
-		 WHERE host_id = $1`
+		 WHERE host_id = $1 AND EXISTS(SELECT 1 FROM hosts WHERE id=$1 AND deleted_at IS NULL)`
 
 	resp := api.HostSystemInfo{HostId: openapitypes.UUID(hid)}
-	var freshRaw []byte
-	err := h.pool.QueryRow(r.Context(), q, hid).Scan(
+	var freshRaw, observationRaw []byte
+	err = tx.QueryRow(r.Context(), q, hid).Scan(
 		&resp.OsName, &resp.OsVersion, &resp.OsVersionFull, &resp.OsId, &resp.OsIdLike,
 		&resp.OsPrettyName, &resp.PlatformIdentifier, &resp.OsFamily,
 		&resp.KernelName, &resp.KernelRelease, &resp.KernelVersion, &resp.Architecture,
@@ -78,7 +86,7 @@ func (h *handlers) GetHostSystemInfo(
 		&resp.Hostname, &resp.Fqdn,
 		&resp.SelinuxStatus, &resp.ApparmorEnabled,
 		&resp.FirewallService, &resp.FirewallStatus,
-		&resp.CollectedAt, &freshRaw,
+		&resp.CollectedAt, &freshRaw, &observationRaw,
 	)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -102,5 +110,11 @@ func (h *handlers) GetHostSystemInfo(
 		}
 	}
 
+	view, err := readObservationView(r.Context(), tx, hid, credprotect.ObservationDiscovery, observationRaw)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "server.error", "server", "observation lookup failed", true)
+		return
+	}
+	maskSystemInfo(&resp, view)
 	writeJSON(w, http.StatusOK, resp)
 }

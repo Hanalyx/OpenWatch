@@ -116,3 +116,21 @@ func RefusalReason(e error) FailureReason {
 		return FailureProtectionUnavailable
 	}
 }
+
+// ProtectionDeferred identifies scheduling deferrals, never permission to retry.
+// Transport and authentication outcomes keep their existing failure handling.
+func ProtectionDeferred(err error) bool {
+	var failure *AttemptFailure
+	if !errors.As(err, &failure) {
+		return false
+	}
+	switch failure.Reason {
+	case FailureBlocked, FailurePaused, FailureVerifying, FailureNotVerifying,
+		FailureSlotBusy, FailureCooldown, FailureAllowanceUsed, FailureRecoveryRequired,
+		FailureNoProfile, FailureAccountChanged, FailureProtectionUnavailable,
+		FailureAdmissionExpired, FailurePolicyRefused, FailureUnsupportedProfile:
+		return true
+	default:
+		return false
+	}
+}

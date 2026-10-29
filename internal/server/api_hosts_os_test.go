@@ -20,6 +20,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/Hanalyx/openwatch/internal/db/dbtest"
 
 	"github.com/Hanalyx/openwatch/internal/auth"
@@ -86,6 +88,8 @@ func TestHosts_GetByID_OSFields_PopulatedPostDiscovery(t *testing.T) {
 			t.Fatalf("update hosts os fields: %v", err)
 		}
 
+		seedAPIObservations(t, pool, uuid.MustParse(idStr), "discovery", true, "os_release", "uname")
+
 		req := asRole(t, "GET", url+"/api/v1/hosts/"+idStr, auth.RoleAdmin, nil)
 		resp, err := http.DefaultClient.Do(req)
 		if err != nil {
@@ -139,6 +143,8 @@ func TestHosts_List_OSFields_AndSingleSelect(t *testing.T) {
 		if err != nil {
 			t.Fatalf("seed populated os fields: %v", err)
 		}
+
+		seedAPIObservations(t, pool, uuid.MustParse(populatedID), "discovery", true, "os_release", "uname")
 
 		req := asRole(t, "GET", url+"/api/v1/hosts", auth.RoleAdmin, nil)
 		resp, err := http.DefaultClient.Do(req)

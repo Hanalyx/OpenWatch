@@ -2,9 +2,11 @@ package server
 
 import (
 	"context"
-	"errors"
+	"encoding/json"
 	"fmt"
 	"time"
+
+	"github.com/Hanalyx/openwatch/internal/credprotect"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -19,60 +21,8 @@ import (
 // returns (nil, nil) when no row exists. Spec api-hosts C-05 / AC-13 /
 // AC-14. v1.4.0 adds monitoring_state + per-layer counters.
 func loadHostLiveness(ctx context.Context, pool *pgxpool.Pool, hostID uuid.UUID) (*api.HostLiveness, error) {
-	const q = `
-		SELECT reachability_status, monitoring_state,
-		       last_probe_at, last_response_ms,
-		       consecutive_failures,
-		       ping_consecutive_failures, ping_consecutive_successes,
-		       ssh_consecutive_failures, ssh_consecutive_successes,
-		       privilege_consecutive_failures, privilege_consecutive_successes,
-		       last_state_change_at, last_error_type
-		  FROM host_liveness
-		 WHERE host_id = $1`
-	var (
-		status            string
-		monState          string
-		lastProbeAt       *time.Time
-		lastResponseMS    *int
-		consecutiveFails  int
-		pingFail, pingOK  int
-		sshFail, sshOK    int
-		privFail, privOK  int
-		lastStateChangeAt *time.Time
-		lastErrorType     *string
-	)
-	err := pool.QueryRow(ctx, q, hostID).Scan(
-		&status, &monState,
-		&lastProbeAt, &lastResponseMS,
-		&consecutiveFails,
-		&pingFail, &pingOK,
-		&sshFail, &sshOK,
-		&privFail, &privOK,
-		&lastStateChangeAt, &lastErrorType,
-	)
-	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return nil, nil // AC-14: no liveness row → null in response
-		}
-		return nil, fmt.Errorf("loadHostLiveness: %w", err)
-	}
-	ms := api.HostLivenessMonitoringState(monState)
-	out := &api.HostLiveness{
-		ReachabilityStatus:            api.HostLivenessReachabilityStatus(status),
-		MonitoringState:               &ms,
-		ConsecutiveFailures:           &consecutiveFails,
-		PingConsecutiveFailures:       &pingFail,
-		PingConsecutiveSuccesses:      &pingOK,
-		SshConsecutiveFailures:        &sshFail,
-		SshConsecutiveSuccesses:       &sshOK,
-		PrivilegeConsecutiveFailures:  &privFail,
-		PrivilegeConsecutiveSuccesses: &privOK,
-		LastProbeAt:                   lastProbeAt,
-		LastResponseMs:                lastResponseMS,
-		LastStateChangeAt:             lastStateChangeAt,
-		LastErrorType:                 lastErrorType,
-	}
-	return out, nil
+	values, err := loadHostLivenessByIDs(ctx, pool, []uuid.UUID{hostID})
+	return values[hostID], err
 }
 
 // loadHostLivenessByIDs returns liveness sub-objects keyed by host ID.
@@ -84,21 +34,28 @@ func loadHostLivenessByIDs(ctx context.Context, pool *pgxpool.Pool, ids []uuid.U
 	if len(ids) == 0 {
 		return out, nil
 	}
+	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	requests := []credprotect.ObservationViewRequest{}
 	const q = `
 		SELECT host_id, reachability_status, monitoring_state,
 		       last_probe_at, last_response_ms, consecutive_failures,
 		       ping_consecutive_failures, ping_consecutive_successes,
 		       ssh_consecutive_failures, ssh_consecutive_successes,
 		       privilege_consecutive_failures, privilege_consecutive_successes,
-		       last_state_change_at, last_error_type
+		       last_state_change_at, last_error_type, observation_state
 		  FROM host_liveness
-		 WHERE host_id = ANY($1)`
-	rows, err := pool.Query(ctx, q, ids)
+		 WHERE host_id = ANY($1) AND EXISTS(SELECT 1 FROM hosts WHERE id=host_id AND deleted_at IS NULL)`
+	rows, err := tx.Query(ctx, q, ids)
 	if err != nil {
 		return nil, fmt.Errorf("loadHostLivenessByIDs: %w", err)
 	}
 	defer rows.Close()
 	for rows.Next() {
+		var raw []byte
 		var (
 			hostID            uuid.UUID
 			status            string
@@ -118,10 +75,15 @@ func loadHostLivenessByIDs(ctx context.Context, pool *pgxpool.Pool, ids []uuid.U
 			&pingFail, &pingOK,
 			&sshFail, &sshOK,
 			&privFail, &privOK,
-			&lastStateChangeAt, &lastErrorType,
+			&lastStateChangeAt, &lastErrorType, &raw,
 		); err != nil {
 			return nil, fmt.Errorf("loadHostLivenessByIDs scan: %w", err)
 		}
+		state := credprotect.NewObservationState()
+		if err = json.Unmarshal(raw, &state); err != nil {
+			return nil, err
+		}
+		requests = append(requests, credprotect.ObservationViewRequest{HostID: hostID, Consumer: credprotect.ObservationScheduled, State: state})
 		ms := api.HostLivenessMonitoringState(monState)
 		out[hostID] = &api.HostLiveness{
 			ReachabilityStatus:            api.HostLivenessReachabilityStatus(status),
@@ -139,7 +101,18 @@ func loadHostLivenessByIDs(ctx context.Context, pool *pgxpool.Pool, ids []uuid.U
 			LastErrorType:                 lastErrorType,
 		}
 	}
-	return out, rows.Err()
+	rows.Close()
+	if err = rows.Err(); err != nil {
+		return nil, err
+	}
+	views, err := credprotect.ReadObservationViews(ctx, tx, requests)
+	if err != nil {
+		return nil, err
+	}
+	for i, view := range views {
+		maskLiveness(out[requests[i].HostID], view)
+	}
+	return out, nil
 }
 
 // loadHostLastScanByIDs returns MAX(host_rule_state.last_checked_at)

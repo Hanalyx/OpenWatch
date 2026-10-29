@@ -197,9 +197,7 @@ func enqueueRecording(ctx context.Context, q SettlementEnqueuer, r ProtectedResu
 	if !errors.Is(e, ErrNotRecorded) || !r.Reserved {
 		return e
 	}
-	record, cancel := context.WithTimeout(context.WithoutCancel(ctx), settleTimeout)
-	defer cancel()
-	if qe := q.Enqueue(record, r.Submission, r.Outcome); qe != nil {
+	if qe := recordOwned(ctx, func(record context.Context) error { return q.Enqueue(record, r.Submission, r.Outcome) }); qe != nil {
 		return errors.Join(e, qe)
 	}
 	return e
@@ -227,6 +225,11 @@ func (c *ProtectedConnector) Connect(ctx context.Context, r ConnectRequest, w cr
 	if e != nil {
 		return nil, report, ownedError(e)
 	}
+	return c.connectAccount(ctx, admit, a, r, w)
+}
+
+func (c *ProtectedConnector) connectAccount(ctx, admit context.Context, a credprotect.AccountSnapshot, r ConnectRequest, w credprotect.AdmissionWindow) (*ProtectedClient, ConnectReport, error) {
+	var report ConnectReport
 	methods, e := c.deps.Store.AuthenticationMethods(admit, a)
 	if e != nil {
 		return nil, report, ownedError(e)
@@ -301,16 +304,24 @@ func (c *ProtectedConnector) dialPrepared(ctx context.Context, p credprotect.Pre
 		return nil, result, ownedError(e)
 	}
 	defer cancel()
-	check, stop := context.WithTimeout(work, settleTimeout)
-	defer stop()
-	status, e := c.deps.Store.Status(check, p)
-	if e != nil || status.Mode != credprotect.ModeActive {
+	var client *ProtectedClient
+	e = completeOwned(work, func(check context.Context) error {
+		status, err := c.deps.Store.Status(check, p)
+		if err != nil {
+			return err
+		}
+		if status.Mode != credprotect.ModeActive {
+			return statusRefusal(status, credprotect.KindOrdinary)
+		}
+		client, err = newProtectedClient(check, raw, p.Account(), c.deps, use)
+		return err
+	})
+	if e != nil || work.Err() != nil {
 		_ = raw.Close()
 		if e == nil {
-			e = statusRefusal(status, credprotect.KindOrdinary)
+			e = work.Err()
 		}
 		return nil, result, ownedError(e)
 	}
-	client, e := newProtectedClient(check, raw, p.Account(), c.deps, use)
-	return client, result, ownedError(e)
+	return client, result, nil
 }

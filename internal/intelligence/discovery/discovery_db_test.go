@@ -94,17 +94,10 @@ func freshDBHost(t *testing.T) (*pgxpool.Pool, uuid.UUID, *credential.Service) {
 // production.
 func TestDiscover_HappyPath_PersistsAndPublishes(t *testing.T) {
 	t.Run("system-host-discovery/AC-08", func(t *testing.T) {
-		pool, hostID, credSvc := freshDBHost(t)
-
-		stub := newStubSSHTransport()
-		stub.SeedAll()
-
-		emits := newAuditRecorder()
 		bus := newStubBus()
-		svc := NewService(pool, emits.Emit, bus).
-			WithHostLookup(PoolHostLookup{Pool: pool}).
-			WithCredentialService(credSvc).
-			WithSSHTransport(stub)
+		emits := newAuditRecorder()
+		fixture, svc, _ := discoveryFixture(t, emits.Emit, bus)
+		pool, hostID := fixture.Pool, fixture.Host
 
 		facts, err := svc.Discover(context.Background(), hostID, claimLease(t, pool, hostID))
 		if err != nil {

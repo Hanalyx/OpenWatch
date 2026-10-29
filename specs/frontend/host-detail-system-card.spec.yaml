@@ -1,7 +1,7 @@
 spec:
   id: frontend-host-detail-system-card
   title: Host detail System card — Distribution / Kernel / Uptime from real data
-  version: "1.2.0"
+  version: "1.3.0"
   status: approved
   tier: 2
 
@@ -103,6 +103,11 @@ spec:
       type: technical
       enforcement: error
 
+    - id: C-08
+      description: 'Read-only observation displays MUST distinguish not_evaluated and unknown from observed results. Show the typed refusal reason and last observation age without claiming a retained value is current. Host detail MUST retain intelligence observation metadata, show privilege evaluation independently of reachability, and treat absent or unrecognized status as unknown. No recovery controls or network retries are added.'
+      type: technical
+      enforcement: error
+
   acceptance_criteria:
     - id: AC-01
       description: 'formatUptime: formatUptime(undefined)==="—", formatUptime(null)==="—", formatUptime(0)==="<1m", formatUptime(30)==="<1m", formatUptime(60)==="1m", formatUptime(3599)==="59m", formatUptime(3600)==="1h 0m", formatUptime(86399)==="23h 59m", formatUptime(86400)==="1d 0h", formatUptime(1000000)==="11d 13h"'
@@ -136,3 +141,8 @@ spec:
       description: 'CardSystem rendered with a discovered host whose systemInfo.category_freshness marks "firewall" status="stale" (observed_at ~2 days earlier) with reason="denied" shows a "Last verified 2d ago (sudo denied)" caveat on the Firewall row; a stale entry with no reason shows "Last verified <relative>" and no parenthetical; the same card with category_freshness null (or the firewall entry status="ok") renders NO "Last verified" text. formatTimeAgo(now-2d) buckets to "2d ago"; formatTimeAgo of a value < 1 minute old is "just now"'
       priority: high
       references_constraints: [C-07]
+
+    - id: AC-09
+      description: 'A refused discovery or intelligence read displays Not evaluated, its reason and the previous observation age when present. Never-observed fields display No observation yet. Changed-origin and unknown metadata cannot display a successful current observation. Host detail retains observation_attempts outside the snapshot and renders privilege separately from the reachability band. Unknown reasons remain visible and never imply health.'
+      priority: critical
+      references_constraints: [C-08]

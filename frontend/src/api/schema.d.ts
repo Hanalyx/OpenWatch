@@ -3197,6 +3197,7 @@ export interface components {
             credentials: components["schemas"]["CredentialResponse"][];
         };
         HostResponse: {
+            observation_attempts?: components["schemas"]["ObservationAttempts"];
             /** Format: uuid */
             id: string;
             hostname: string;
@@ -3229,7 +3230,64 @@ export interface components {
             /** @description Host's own compliance target framework family (absent when unset/inheriting). */
             target_framework?: string;
         };
+        ObservationProvenance: {
+            /** Format: uuid */
+            operation_id: string;
+            /** Format: uuid */
+            host_id: string;
+            /** Format: uuid */
+            credential_id?: string;
+            /** Format: int64 */
+            host_revision: number;
+            /** Format: int64 */
+            credential_revision?: number;
+            hostname: string;
+            endpoint: string;
+            port: number;
+            username?: string;
+            /** Format: int64 */
+            generation: number;
+            /** Format: date-time */
+            captured_at: string;
+        };
+        FieldObservationStatus: {
+            /** @enum {string} */
+            evaluation: "evaluated" | "not_evaluated" | "unknown";
+            /** @enum {string} */
+            origin_status: "current" | "origin_changed" | "unknown";
+            /** @enum {string} */
+            attempt_origin_status: "current" | "origin_changed" | "unknown";
+            reason?: string;
+            /** Format: date-time */
+            attempt_at?: string | null;
+            /** Format: date-time */
+            observed_at?: string | null;
+            /** Format: int64 */
+            generation?: number;
+            attempt_origin?: components["schemas"]["ObservationProvenance"];
+            value_origin?: components["schemas"]["ObservationProvenance"];
+        };
+        /** @description Per-field attempt and value attribution. Missing values remain unknown. */
+        ObservationAttempts: {
+            [key: string]: components["schemas"]["FieldObservationStatus"];
+        };
+        ObservationStatus: {
+            /** @enum {string} */
+            evaluation: "evaluated" | "not_evaluated" | "unknown";
+            /** @enum {string} */
+            origin_status: "current" | "origin_changed" | "unknown";
+            reason?: string;
+            /** Format: date-time */
+            attempt_at?: string | null;
+            /** Format: date-time */
+            observed_at?: string | null;
+            /** Format: int64 */
+            generation?: number;
+            value?: boolean | null;
+        };
         HostLiveness: {
+            observation_attempts?: components["schemas"]["ObservationAttempts"];
+            privilege_observation?: components["schemas"]["ObservationStatus"];
             /** @enum {string} */
             reachability_status: "reachable" | "unreachable" | "unknown";
             /** @enum {string} */
@@ -3253,6 +3311,13 @@ export interface components {
             enabled: boolean;
         };
         HostMonitoringHistoryEntry: {
+            /** @enum {string} */
+            disposition?: "applied" | "superseded" | "stale_origin" | "unknown";
+            /** Format: uuid */
+            operation_id?: string | null;
+            /** Format: int64 */
+            generation?: number;
+            privilege_observation?: components["schemas"]["ObservationStatus"];
             /** Format: int64 */
             id: number;
             /** Format: uuid */
@@ -3493,6 +3558,7 @@ export interface components {
             scan_state?: "queued" | "running" | null;
         };
         HostListItem: {
+            observation_attempts?: components["schemas"]["ObservationAttempts"];
             /** Format: uuid */
             id: string;
             hostname: string;
@@ -4792,6 +4858,7 @@ export interface components {
             next_cursor?: string | null;
         };
         IntelligenceState: {
+            observation_attempts?: components["schemas"]["ObservationAttempts"];
             /** Format: uuid */
             host_id: string;
             /** @description Free-form host_intelligence_state.snapshot — mirrors collector.Snapshot */
@@ -4891,7 +4958,7 @@ export interface components {
              * @description Present only on stale entries: why the category was not re-observed this run
              * @enum {string}
              */
-            reason?: "denied" | "failed" | "timeout";
+            reason?: "denied" | "failed" | "timeout" | "partial" | "unknown" | "origin_changed" | "not_attempted" | "not_evaluated" | "blocked" | "paused" | "verifying" | "not_verifying" | "slot_busy" | "cooldown" | "allowance_used" | "recovery_required" | "no_profile" | "account_changed" | "protection_unavailable" | "host_key_refused" | "transport" | "canceled" | "auth_unsuccessful" | "unsupported_profile" | "not_recorded" | "method_not_offered" | "local_decrypt_failed" | "invalid_key" | "weak_key" | "execution_not_established" | "admission_expired" | "policy_refused" | "unsupported_engine";
         };
         /**
          * @description Map of fact category -> freshness. Absent categories were never
@@ -4908,6 +4975,7 @@ export interface components {
          *     column-for-column. Spec system-host-discovery.
          */
         HostSystemInfo: {
+            observation_attempts?: components["schemas"]["ObservationAttempts"];
             /** Format: uuid */
             host_id: string;
             os_name?: string | null;

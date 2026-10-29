@@ -127,6 +127,10 @@ spec:
         keeping every row whose column is NULL. All five entries naming
         a column satisfy this today. The rule exists so the sixth is
         caught by CI rather than by review.
+        The host_observation_heads entry is StateNever with a nonempty
+        ordering-retention reason, no TTL and zero grace. History pruning
+        retains heads, watermarks and live provenance. SQL guards and
+        downgrade refuse resetting populated ordering state.
       type: technical
       enforcement: error
     - id: C-02
@@ -150,6 +154,10 @@ spec:
         entirely, which keys on used_at. Enumerating tables and
         demanding an explicit decision is the only version that cannot
         miss one.
+        The host_observation_heads entry is StateNever with a nonempty
+        ordering-retention reason, no TTL and zero grace. History pruning
+        retains heads, watermarks and live provenance. SQL guards and
+        downgrade refuse resetting populated ordering state.
       type: technical
       enforcement: error
     - id: C-03
@@ -347,6 +355,10 @@ spec:
         TTLColumn NOT NULL. This reads the schema, not the registry, so
         an entry naming a nullable column fails even though the entry
         itself is well formed.
+        The host_observation_heads entry is StateNever with a nonempty
+        ordering-retention reason, no TTL and zero grace. History pruning
+        retains heads, watermarks and live provenance. SQL guards and
+        downgrade refuse resetting populated ordering state.
       priority: critical
       references_constraints: [C-01]
     - id: AC-02
@@ -365,6 +377,10 @@ spec:
         registry entry names a table in that set. The test fails naming
         the table that has no entry. No part of this check reads a
         column name.
+        The host_observation_heads entry is StateNever with a nonempty
+        ordering-retention reason, no TTL and zero grace. History pruning
+        retains heads, watermarks and live provenance. SQL guards and
+        downgrade refuse resetting populated ordering state.
       priority: critical
       references_constraints: [C-02]
     - id: AC-03

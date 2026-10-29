@@ -1,7 +1,7 @@
 spec:
   id: system-http-server
   title: HTTPS server with TLS hot-reload
-  version: "1.6.0"
+  version: "1.7.0"
   status: approved
   tier: 2
 
@@ -24,7 +24,7 @@ spec:
         - http.Server with locked timeouts
         - TLS GetCertificate with mtime cache
       excludes:
-        - Graceful shutdown verification under load
+        - Sustained fleet load testing
         - HTTP/3, QUIC
 
   constraints:
@@ -143,6 +143,19 @@ spec:
         not shortened. CP bugs/OW-OW-131.
       type: technical
       enforcement: error
+    - id: C-17
+      description: >-
+        Run owns HTTP request admission, cancellation and completion. Stop new
+        application requests when shutdown starts. Give active requests a
+        30-second grace without canceling their work early. If that grace
+        expires, cancel remaining requests and join actual handler completion
+        before Run returns and its caller closes settlement or database state.
+        Preserve original finite deadlines and final outcome recording. Every
+        exit path must join active handlers; listener or socket closure alone
+        is not completion. Reject late requests with the existing safe 503
+        envelope and response headers without calling application handlers.
+      type: technical
+      enforcement: error
   acceptance_criteria:
     - id: AC-01
       description: Server.Run() binds to cfg.Server.Listen and accepts HTTPS connections using TLSCert and TLSKey via GetCertificate.
@@ -177,7 +190,8 @@ spec:
       description: GET to any path returns a response carrying an X-Correlation-Id header (req- prefix when no client header).
       priority: critical
     - id: AC-10
-      description: HTTP request during ctx cancellation is either served to completion or rejected cleanly; no panic.
+      description: "Real TLS requests drain normally without early cancellation. After the 30-second grace, remaining requests observe cancellation and Run waits for their cleanup and final settlement. No resource closes before handler completion. Concurrent late requests cannot enter application handlers and get a safe 503 envelope with headers. Listener failure retains worker cleanup. No panic."
+      references_constraints: [C-17, C-15, C-12]
       priority: high
     - id: AC-11
       description: Run returns the first non-nil error from ListenAndServeTLS that is not http.ErrServerClosed.

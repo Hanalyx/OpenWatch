@@ -1,5 +1,5 @@
 // Per-host maintenance toggle + monitoring-history tail (v1.3.0).
-// Spec: specs/api/hosts/host-monitoring.spec.yaml.
+// Spec: specs/api/hosts.spec.yaml.
 //
 // Maintenance: PUT /hosts/{id}/maintenance flips the hosts.maintenance_mode
 // boolean. listProbeTargets skips maintenance hosts on every subsequent
@@ -18,6 +18,9 @@ import (
 	"errors"
 	"net/http"
 	"time"
+
+	"github.com/Hanalyx/openwatch/internal/credprotect"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/google/uuid"
 	openapitypes "github.com/oapi-codegen/runtime/types"
@@ -106,10 +109,16 @@ func (h *handlers) GetHostMonitoringHistory(w http.ResponseWriter, r *http.Reque
 		limit = 50
 	}
 
-	rows, err := h.pool.Query(r.Context(), `
+	tx, err := h.pool.BeginTx(r.Context(), pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "server.error", "server", "history query failed", true)
+		return
+	}
+	defer func() { _ = tx.Rollback(r.Context()) }()
+	rows, err := tx.Query(r.Context(), `
 		SELECT id, host_id, check_time, monitoring_state, previous_state,
 		       response_time_ms, ping_ok, ssh_ok, privilege_ok,
-		       failed_layer, error_message, error_type
+		       failed_layer, error_message, error_type, operation_id, observation_generation, observation_origin, observation_disposition, privilege_evaluation, privilege_reason
 		  FROM host_monitoring_history
 		 WHERE host_id = $1
 		 ORDER BY check_time DESC
@@ -122,7 +131,13 @@ func (h *handlers) GetHostMonitoringHistory(w http.ResponseWriter, r *http.Reque
 	defer rows.Close()
 
 	entries := make([]api.HostMonitoringHistoryEntry, 0, limit)
+	requests := []credprotect.ObservationViewRequest{}
 	for rows.Next() {
+		var raw []byte
+		var operation *uuid.UUID
+		var generation int64
+		var disposition, evaluation string
+		var reason *string
 		var (
 			rowID       int64
 			hID         uuid.UUID
@@ -139,12 +154,30 @@ func (h *handlers) GetHostMonitoringHistory(w http.ResponseWriter, r *http.Reque
 		)
 		if err := rows.Scan(&rowID, &hID, &checkTime, &monitoring, &previous,
 			&responseMS, &pingOK, &sshOK, &privOK,
-			&failedLayer, &errMsg, &errType); err != nil {
+			&failedLayer, &errMsg, &errType, &operation, &generation, &raw, &disposition, &evaluation, &reason); err != nil {
 			writeError(w, http.StatusInternalServerError, "server.error", "server",
 				"history scan failed", true)
 			return
 		}
+		state := credprotect.NewObservationState()
+		field := credprotect.ObservedField{Generation: generation, Evaluation: credprotect.ObservationEvaluation(evaluation)}
+		var p credprotect.ObservationProvenance
+		if operation != nil && len(raw) > 0 && json.Unmarshal(raw, &p) == nil && p.OperationID == *operation && p.Generation == generation {
+			field.AttemptOrigin = p
+			if evaluation == "evaluated" && privOK != nil {
+				field.ValueOrigin = &p
+				field.ObservedAt = &checkTime
+				field.Value, _ = json.Marshal(*privOK)
+			}
+		}
+		if reason != nil {
+			field.Reason = *reason
+		}
+		state.Fields["privilege"] = field
+		requests = append(requests, credprotect.ObservationViewRequest{HostID: hostID, Consumer: credprotect.ObservationScheduled, State: state})
+		disp := api.HostMonitoringHistoryEntryDisposition(disposition)
 		entry := api.HostMonitoringHistoryEntry{
+			Disposition: &disp, OperationId: operation, Generation: &generation,
 			Id:              rowID,
 			HostId:          openapitypes.UUID(hID),
 			CheckTime:       checkTime,
@@ -172,6 +205,19 @@ func (h *handlers) GetHostMonitoringHistory(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
+	rows.Close()
+	views, err := credprotect.ReadObservationViews(r.Context(), tx, requests)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "server.error", "server", "history attribution failed", true)
+		return
+	}
+	for i, view := range views {
+		entries[i].PrivilegeObservation = apiPrivilegeObservation(view["privilege"])
+		if entries[i].Disposition == nil || *entries[i].Disposition != "applied" || !view["privilege"].ValueCurrent {
+			entries[i].PrivilegeOk = nil
+			entries[i].PrivilegeObservation.Value = nil
+		}
+	}
 	writeJSON(w, http.StatusOK, api.HostMonitoringHistoryResponse{
 		HostId:  openapitypes.UUID(hostID),
 		Entries: entries,

@@ -13,6 +13,10 @@ import (
 	"testing"
 	"time"
 
+	"io"
+	"net"
+	"sync"
+
 	"github.com/Hanalyx/openwatch/internal/connprofile"
 	"github.com/Hanalyx/openwatch/internal/correlation"
 	"github.com/Hanalyx/openwatch/internal/credential"
@@ -20,7 +24,12 @@ import (
 	"github.com/Hanalyx/openwatch/internal/intelligence/collector"
 	"github.com/Hanalyx/openwatch/internal/intelligence/discovery"
 	intelScheduler "github.com/Hanalyx/openwatch/internal/intelligence/scheduler"
+	"github.com/Hanalyx/openwatch/internal/knownhosts"
+	"github.com/Hanalyx/openwatch/internal/protectedread"
 	"github.com/Hanalyx/openwatch/internal/queue"
+	owssh "github.com/Hanalyx/openwatch/internal/ssh"
+	"github.com/Hanalyx/openwatch/internal/systemconfig"
+	gossh "github.com/gliderlabs/ssh"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -42,6 +51,21 @@ func writerExec(t *testing.T, pool *pgxpool.Pool, sql string, args ...any) {
 func writerSnapshot(t *testing.T, f cp.SudoTransportFixture) map[string][32]byte {
 	t.Helper()
 	out := f.Snapshot()
+	// Remote observation has its own independently settled login. Compare the
+	// retained target account and all policy/proof tables, while checking the
+	// observing account's no-replay and settlement invariants separately.
+	for _, table := range []string{"credprotect_identities", "credprotect_submissions", "credprotect_recoveries", "credprotect_verified_secrets"} {
+		predicate := `identity_id IN (SELECT id FROM credprotect_identities WHERE username <> 'inventory-reader')`
+		if table == "credprotect_identities" || table == "credprotect_submissions" {
+			predicate = `username <> 'inventory-reader'`
+		}
+		var raw []byte
+		if err := f.Pool.QueryRow(writerCtx(t), `SELECT COALESCE(jsonb_agg(to_jsonb(r) ORDER BY to_jsonb(r)::text),'[]')::text FROM `+pgx.Identifier{table}.Sanitize()+` r WHERE `+predicate).Scan(&raw); err != nil {
+			t.Fatal(err)
+		}
+		out[table] = sha256.Sum256(raw)
+	}
+
 	for _, table := range []string{"host_intelligence_events", "job_queue", "host_discovery_backoff", "host_backoff_state"} {
 		var raw []byte
 		if err := f.Pool.QueryRow(writerCtx(t), `SELECT COALESCE(jsonb_agg(to_jsonb(r) ORDER BY to_jsonb(r)::text),'[]')::text FROM `+pgx.Identifier{table}.Sanitize()+` r`).Scan(&raw); err != nil {
@@ -150,20 +174,6 @@ func (p *writerProbe) RunWithStdin(context.Context, string, []byte) ([]byte, int
 }
 func (p *writerProbe) Close() error { return nil }
 
-type collectorWriterTransport struct{ p *writerProbe }
-
-func (tr collectorWriterTransport) Dial(context.Context, string, int, *credential.Credential) (collector.SSHSession, error) {
-	tr.p.dials.Add(1)
-	return tr.p, nil
-}
-
-type discoveryWriterTransport struct{ p *writerProbe }
-
-func (tr discoveryWriterTransport) Dial(context.Context, string, int, *credential.Credential) (discovery.SSHSession, error) {
-	tr.p.dials.Add(1)
-	return tr.p, nil
-}
-
 type writerRunner struct {
 	run     func(context.Context, uuid.UUID) error
 	calls   atomic.Int32
@@ -182,21 +192,137 @@ func (r *writerRunner) RunCycle(ctx context.Context, h uuid.UUID) ([]any, error)
 }
 
 type actualWriter struct {
-	t      *testing.T
-	f      cp.SudoTransportFixture
-	kind   string
-	pool   *pgxpool.Pool
-	probe  *writerProbe
-	lease  queue.Lease
-	runner *writerRunner
+	endpoint *writerEndpoint
+	process  *cp.Process
+	reads    *protectedread.Service
+	t        *testing.T
+	f        cp.SudoTransportFixture
+	kind     string
+	pool     *pgxpool.Pool
+	probe    *writerProbe
+	lease    queue.Lease
+	runner   *writerRunner
 }
 
 func newActualWriter(t *testing.T, kind string) *actualWriter {
 	t.Helper()
-	f := cp.NewSudoTransportFixture(t, "192.0.2.70", 22)
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := cp.NewSudoTransportFixture(t, "127.0.0.1", listener.Addr().(*net.TCPAddr).Port)
 	writerExec(t, f.Pool, `UPDATE credentials SET is_default=true WHERE id=$1`, f.Account.CredentialID())
-	w := &actualWriter{t: t, f: f, kind: kind, pool: f.Pool}
+	// Observations come from a distinct account, so the retained sudo submission
+	// can remain outstanding while a legitimate writer changes host policy.
+	// Same-account contention is tested separately by the protected connector.
+	hostID := f.Account.HostID()
+	var actor uuid.UUID
+	if err = f.Pool.QueryRow(context.Background(), `SELECT created_by FROM hosts WHERE id=$1`, hostID).Scan(&actor); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = credential.NewService(f.Pool).NewCredential(context.Background(), credential.NewParams{Scope: credential.ScopeHost, ScopeID: &hostID, Name: "writer-observer", Username: "inventory-reader", AuthMethod: credential.AuthPassword, Password: "account-test-password", CreatedBy: actor}); err != nil {
+		t.Fatal(err)
+	}
+
+	endpoint := &writerEndpoint{}
+	server := &gossh.Server{PasswordHandler: func(ctx gossh.Context, password string) bool {
+		if password != "account-test-password" {
+			return false
+		}
+		endpoint.mu.Lock()
+		defer endpoint.mu.Unlock()
+		if len(endpoint.pending) == 0 {
+			return false
+		}
+		p := endpoint.pending[0]
+		endpoint.pending = endpoint.pending[1:]
+		ctx.SetValue(writerProbeKey{}, p)
+		p.dials.Add(1)
+		return true
+	}, Handler: func(session gossh.Session) {
+		p, ok := session.Context().Value(writerProbeKey{}).(*writerProbe)
+		if !ok {
+			_ = session.Exit(255)
+			return
+		}
+		stdin, _ := io.ReadAll(session)
+		if len(stdin) > 0 {
+			p.passwords.Add(1)
+		}
+		cmd := writerFixtureCommand(session.RawCommand())
+		if cmd == "effective-uid" {
+			_, _ = io.WriteString(session, "1001\n")
+			_ = session.Exit(0)
+			return
+		}
+		out, code, runErr := p.run(session.Context(), cmd)
+		if runErr != nil {
+			code = 127
+		}
+		_, _ = session.Write(out)
+		_ = session.Exit(code)
+	}}
+	done := make(chan struct{})
+	go func() { defer close(done); _ = server.Serve(listener) }()
+	t.Cleanup(func() { _ = server.Close(); _ = listener.Close(); <-done })
+	w := &actualWriter{t: t, f: f, kind: kind, pool: f.Pool, endpoint: endpoint}
+	w.installReads()
 	return w
+}
+
+type writerProbeKey struct{}
+type writerEndpoint struct {
+	mu      sync.Mutex
+	pending []*writerProbe
+}
+
+func (e *writerEndpoint) enqueue(p *writerProbe) func() {
+	e.mu.Lock()
+	e.pending = append(e.pending, p)
+	e.mu.Unlock()
+	return func() {
+		e.mu.Lock()
+		defer e.mu.Unlock()
+		for i, v := range e.pending {
+			if v == p {
+				e.pending = append(e.pending[:i], e.pending[i+1:]...)
+				break
+			}
+		}
+	}
+}
+
+type writerReadPolicy struct{}
+
+func (writerReadPolicy) LoadSecurity(context.Context) (systemconfig.SecurityConfig, error) {
+	return systemconfig.SecurityConfig{}, nil
+}
+func (w *actualWriter) installReads() {
+	w.process = w.f.ObservationProcess(w.pool)
+	var err error
+	w.reads, err = protectedread.New(protectedread.Dependencies{Process: w.process, Observations: w.process.Observations(), KnownHosts: knownhosts.NewStore(w.pool), HostKeyMode: owssh.ModeTOFU, Policy: writerReadPolicy{}})
+	if err != nil {
+		w.t.Fatal(err)
+	}
+}
+func writerFixtureCommand(raw string) string {
+	switch {
+	case strings.Contains(raw, "/usr/bin/id"):
+		return "effective-uid"
+	case strings.Contains(raw, "/etc/os-release"):
+		return "cat /etc/os-release"
+	case strings.Contains(raw, "rpm"):
+		return "rpm -qa"
+	case strings.Contains(raw, "/proc/uptime"):
+		return "cat /proc/uptime"
+	case strings.Contains(raw, "getent"):
+		return "getent group"
+	case strings.Contains(raw, "aa-status"):
+		return "aa-status --enabled"
+	case strings.Contains(raw, "ufw"):
+		return "sudo -n ufw status"
+	}
+	return raw
 }
 func (w *actualWriter) prepare(version string) {
 	w.t.Helper()
@@ -216,10 +342,13 @@ func (w *actualWriter) prepare(version string) {
 	}
 }
 func (w *actualWriter) collector() *collector.Service {
-	return collector.NewService(w.pool, nil, nil).WithHostLookup(collector.PoolHostLookup{Pool: w.pool}).WithCredentialService(credential.NewService(w.pool)).WithSSHTransport(collectorWriterTransport{w.probe})
+	return collector.NewService(w.pool, nil, nil).WithProtectedReads(w.process.Observations(), w.reads)
 }
 func (w *actualWriter) run(ctx context.Context) error {
 	h := w.f.Account.HostID()
+	if w.kind == "collector" || w.kind == "discovery" {
+		defer w.endpoint.enqueue(w.probe)()
+	}
 	switch w.kind {
 	case "hint":
 		mode := connprofile.SudoPassword
@@ -231,10 +360,7 @@ func (w *actualWriter) run(ctx context.Context) error {
 		_, err := w.collector().RunCycle(ctx, h)
 		return err
 	case "discovery":
-		service := discovery.NewService(w.pool, nil, nil).WithHostLookup(discovery.PoolHostLookup{Pool: w.pool}).WithCredentialService(credential.NewService(w.pool)).WithSSHTransport(discoveryWriterTransport{w.probe})
-		if w.probe.firewall {
-			service.WithProfiles(connprofile.NewStore(w.pool))
-		}
+		service := discovery.NewService(w.pool, nil, nil).WithProtectedReads(w.process.Observations(), w.reads)
 		_, err := service.Discover(ctx, h, w.lease)
 		return err
 	case "scheduler":
@@ -286,6 +412,11 @@ func writerDescriptor(f cp.SudoTransportFixture) cp.SudoDescriptor {
 func writerRequest(f cp.SudoTransportFixture, ref cp.SudoProfileReference) cp.Request {
 	return cp.Request{Authentication: f.Authentication, Kind: cp.KindVerification, Stage: "sudo", Owner: f.Owner, TTL: time.Hour, Sudo: &cp.SudoAdmission{Reference: ref, Descriptor: writerDescriptor(f)}}
 }
+func writerDatabaseFault(err error, message string) bool {
+	var pgerr *pgconn.PgError
+	return errors.As(err, &pgerr) && strings.Contains(pgerr.Message, message)
+}
+
 func writerNoDeadlock(t *testing.T, err error) {
 	t.Helper()
 	var pgerr *pgconn.PgError
@@ -307,6 +438,10 @@ func writerReceive(t *testing.T, ctx context.Context, done <-chan error) error {
 func writerRequireNoReplay(t *testing.T, w *actualWriter) {
 	t.Helper()
 	if w.kind == "collector" || w.kind == "discovery" {
+		var unresolved int
+		if err := w.pool.QueryRow(writerCtx(t), `SELECT count(*) FROM credprotect_submissions WHERE username='inventory-reader' AND (outcome IS NULL OR slot_held)`).Scan(&unresolved); err != nil || unresolved != 0 {
+			t.Fatal("observer login left unsettled or held", err)
+		}
 		if w.probe.dials.Load() != 1 || w.probe.passwords.Load() != 0 {
 			t.Fatalf("writer replay or password operation: dials=%d passwords=%d", w.probe.dials.Load(), w.probe.passwords.Load())
 		}
@@ -401,7 +536,7 @@ func TestRealWriterAtomicFailure(t *testing.T) {
 					if err == nil {
 						t.Fatal("faulted writer committed")
 					}
-					if kind != "scheduler" && !strings.Contains(err.Error(), "writer atomic fault") {
+					if kind != "scheduler" && !writerDatabaseFault(err, "writer atomic fault") {
 						t.Fatal("writer missed intended fault", err)
 					}
 					if kind == "discovery" {
@@ -411,8 +546,13 @@ func TestRealWriterAtomicFailure(t *testing.T) {
 					}
 					writerRequireNoReplay(t, w)
 					writerExec(t, w.pool, `DROP TRIGGER writer_fault ON `+pgx.Identifier{table}.Sanitize())
-					// Re-run only persistence through a new synthetic cycle as the positive
-					// test control. The application never retries the failed network cycle.
+					// Run a new protected cycle as the positive control. The application
+					// never retries the failed network cycle.
+					if kind == "discovery" {
+						if err := queue.FailLeased(ctx, w.pool, w.lease, "fixture release after rollback assertion"); err != nil {
+							t.Fatal(err)
+						}
+					}
 					w.prepare("2")
 					if err := w.run(ctx); err != nil {
 						t.Fatal("fault removed control", err)
@@ -552,7 +692,7 @@ func TestRealDiscoveryCompleteRollback(t *testing.T) {
 					if !errors.Is(err, queue.ErrLeaseLost) {
 						t.Fatal("lost lease missed ownership check", err)
 					}
-				} else if err == nil || !strings.Contains(err.Error(), "discovery final fault") {
+				} else if err == nil || !writerDatabaseFault(err, "discovery final fault") {
 					t.Fatal("discovery did not reach final hint fault", err)
 				}
 				if loss {
@@ -566,6 +706,9 @@ func TestRealDiscoveryCompleteRollback(t *testing.T) {
 				}
 				if !loss {
 					writerExec(t, w.pool, `DROP TRIGGER zz_discovery_final_fault ON host_connection_profile`)
+					if err := queue.FailLeased(ctx, w.pool, w.lease, "fixture release after rollback assertion"); err != nil {
+						t.Fatal(err)
+					}
 					w.prepare("2")
 					w.probe.firewall = true
 					if err := w.run(ctx); err != nil {
@@ -584,15 +727,10 @@ func TestRealDiscoveryCompleteRollback(t *testing.T) {
 
 func writerWantDiscoveryFailure(t *testing.T, w *actualWriter, before map[string][32]byte) {
 	t.Helper()
-	after := writerSnapshot(t, w.f)
-	for table, digest := range before {
-		if table != "job_queue" && table != "host_discovery_backoff" && after[table] != digest {
-			t.Errorf("discovery rollback changed %s", table)
-		}
-	}
-	var failed bool
-	if err := w.pool.QueryRow(writerCtx(t), `SELECT EXISTS(SELECT 1 FROM job_queue WHERE id=$1 AND status='failed') AND EXISTS(SELECT 1 FROM host_discovery_backoff WHERE host_id=$2 AND consecutive_failures=1)`, w.lease.JobID, w.f.Account.HostID()).Scan(&failed); err != nil || !failed {
-		t.Fatal("separate discovery failure effects missing", err)
+	writerWantSnapshot(t, w.f, before)
+	var processing bool
+	if err := w.pool.QueryRow(writerCtx(t), `SELECT status='processing' FROM job_queue WHERE id=$1`, w.lease.JobID).Scan(&processing); err != nil || !processing {
+		t.Fatal("failed atomic save committed lease completion", err)
 	}
 }
 
@@ -648,7 +786,9 @@ func TestRealObservationContinuity(t *testing.T) {
 							w.probe.uptime = "130"
 						}
 						if err := w.run(ctx); err != nil {
-							t.Fatal(err)
+							if kind != "discovery" || !w.probe.deny || protectedread.Reason(err) != "execution_not_established" {
+								t.Fatal(err)
+							}
 						}
 						writerRequireNoReplay(t, w)
 						after, _ := writerProjection(t, w.f)
@@ -721,7 +861,7 @@ func TestRealObservationContinuity(t *testing.T) {
 
 // @spec system-credential-protection
 // @ac AC-88
-func TestRealCollectorOutOfOrderActualOld(t *testing.T) {
+func TestRealCollectorOutOfOrderKeepsNewest(t *testing.T) {
 	t.Run("system-credential-protection/AC-88", func(t *testing.T) {
 		w := newActualWriter(t, "collector")
 		ctx := writerCtx(t)
@@ -731,13 +871,35 @@ func TestRealCollectorOutOfOrderActualOld(t *testing.T) {
 		}
 		refA := w.f.Issue(writerDescriptor(w.f))
 		start, old := writerProjection(t, w.f)
-		barrier := newWriterNamedBarrier(t, w.f, "host_intelligence_state", "BEFORE", "NEW.snapshot->'packages'->>'sudo'='1'", "aa_writer_pause")
 		a := *w
 		a.prepare("1")
+		entered, release := make(chan struct{}), make(chan struct{})
+		var pauseOnce sync.Once
+		var releaseOnce sync.Once
+		unblock := func() { releaseOnce.Do(func() { close(release) }) }
+		defer unblock()
+		a.probe.before = func(commandCtx context.Context, _ string) error {
+			var pauseErr error
+			pauseOnce.Do(func() {
+				close(entered)
+				select {
+				case <-release:
+				case <-commandCtx.Done():
+					pauseErr = commandCtx.Err()
+				}
+			})
+			return pauseErr
+		}
 		done := make(chan error, 1)
 		go func() { done <- a.run(ctx) }()
-		barrier.wait(ctx, barrier.pid, done)
-		// The old cycle has read/diffed A but has not acquired the source guard.
+		select {
+		case <-entered:
+		case err := <-done:
+			t.Fatal("old cycle did not reach network barrier", err)
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		}
+		// The older origin is in network work with no database lock held.
 		b := *w
 		b.prepare("2")
 		if err := b.run(ctx); err != nil {
@@ -749,7 +911,7 @@ func TestRealCollectorOutOfOrderActualOld(t *testing.T) {
 			t.Fatal(err)
 		}
 		refB := w.f.Issue(writerDescriptor(w.f))
-		barrier.release()
+		unblock()
 		if err := writerReceive(t, ctx, done); err != nil {
 			t.Fatal(err)
 		}
@@ -760,16 +922,19 @@ func TestRealCollectorOutOfOrderActualOld(t *testing.T) {
 			t.Fatal(err)
 		}
 		epoch, _ := writerProjection(t, w.f)
-		if !older.Before(newer) || pkg != "1" || afterEvents != events || epoch != start+2 {
-			t.Fatal("stale Diff or collected_at replaced actual SQL OLD invalidation")
+		if !older.Equal(newer) || pkg != "2" || afterEvents != events || epoch != start+1 {
+			t.Fatal("late old cycle replaced newer facts, age, events or policy epoch")
 		}
 		writerWantEvents(t, w.f, start, old)
-		for _, ref := range []cp.SudoProfileReference{refA, refB} {
+		for _, ref := range []cp.SudoProfileReference{refA} {
 			before := writerSnapshot(t, w.f)
 			if _, err := w.f.Store.Reserve(ctx, writerRequest(w.f, ref)); !errors.Is(err, cp.ErrSudoProfileStale) {
 				t.Fatal("out-of-order source revived old authority", err)
 			}
 			writerWantSnapshot(t, w.f, before)
+		}
+		if _, err := w.f.Store.Reserve(ctx, writerRequest(w.f, refB)); err != nil {
+			t.Fatal("discarded older result invalidated current evidence", err)
 		}
 		writerRequireNoReplay(t, &a)
 		writerRequireNoReplay(t, &b)
@@ -814,6 +979,7 @@ func writerSmallPool(t *testing.T, w *actualWriter, n int32) *writerPoolTrace {
 	}
 	t.Cleanup(pool.Close)
 	w.pool = pool
+	w.installReads()
 	return tr
 }
 
@@ -836,6 +1002,7 @@ func TestRealSchedulerSeparateTransactions(t *testing.T) {
 				writerExec(t, w.pool, `INSERT INTO host_backoff_state(host_id,probe_type,consecutive_failures,suppress_until) VALUES($1,'intel',2,now()-interval '1 hour')`, w.f.Account.HostID())
 				writerSmallPool(t, w, 2)
 				w.runner.run = func(ctx context.Context, _ uuid.UUID) error {
+					defer w.endpoint.enqueue(w.probe)()
 					_, err := w.collector().RunCycle(ctx, w.f.Account.HostID())
 					return err
 				}
@@ -901,6 +1068,7 @@ func TestRealSchedulerSinglePoolCancellation(t *testing.T) {
 		w.f.Issue(writerDescriptor(w.f))
 		trace := writerSmallPool(t, w, 1)
 		w.runner.run = func(ctx context.Context, _ uuid.UUID) error {
+			defer w.endpoint.enqueue(w.probe)()
 			_, err := w.collector().RunCycle(ctx, w.f.Account.HostID())
 			return err
 		}

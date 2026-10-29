@@ -16,9 +16,14 @@ package scheduler
 import (
 	"context"
 	"errors"
+	"io"
+	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/Hanalyx/openwatch/internal/protectedread/readfixture"
+	gossh "github.com/gliderlabs/ssh"
 
 	"github.com/Hanalyx/openwatch/internal/correlation"
 	"github.com/Hanalyx/openwatch/internal/credential"
@@ -230,29 +235,29 @@ func TestDiscoveryJobs_StaleClaimRetired(t *testing.T) {
 	})
 }
 
-// failingTransport refuses every dial; okTransport answers every command
-// with empty output, which Discover treats as a partial success.
-type failingTransport struct{ dials int }
-
-func (f *failingTransport) Dial(context.Context, string, int, *credential.Credential) (discovery.SSHSession, error) {
-	f.dials++
-	return nil, errors.New("dial refused")
+// schedulerDiscovery uses a real Store and owned SSH connection in both controls.
+func schedulerDiscovery(t *testing.T, pool *pgxpool.Pool, host uuid.UUID, refuse bool) (*discovery.Service, *readfixture.Fixture) {
+	t.Helper()
+	id, err := credential.SelectIDWith(context.Background(), pool, host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := readfixture.Attach(t, pool, host, id, func(session gossh.Session) {
+		if strings.Contains(session.RawCommand(), "/etc/os-release") {
+			_, _ = io.WriteString(session, "ID=rocky\nNAME=Rocky\nVERSION_ID=9\n")
+			_ = session.Exit(0)
+		} else if strings.Contains(session.RawCommand(), "/usr/bin/id") {
+			_, _ = io.WriteString(session, "1001\n")
+			_ = session.Exit(0)
+		} else {
+			_ = session.Exit(127)
+		}
+	})
+	if refuse {
+		f.CloseTransport()
+	}
+	return discovery.NewService(pool, nil, nil).WithProtectedReads(f.Process.Observations(), f.Reads), f
 }
-
-type okTransport struct{ dials int }
-
-func (o *okTransport) Dial(context.Context, string, int, *credential.Credential) (discovery.SSHSession, error) {
-	o.dials++
-	return okSession{}, nil
-}
-
-type okSession struct{}
-
-func (okSession) Run(context.Context, string) ([]byte, int, error) { return nil, 0, nil }
-func (okSession) RunWithStdin(context.Context, string, []byte) ([]byte, int, error) {
-	return nil, 0, nil
-}
-func (okSession) Close() error { return nil }
 
 // @ac AC-16
 // AC-16: failure backoff, driven by a controlled clock.
@@ -285,12 +290,8 @@ func TestDiscoveryJobs_BackoffWithControlledClock(t *testing.T) {
 		clock := time.Date(2030, 1, 1, 12, 0, 0, 0, time.UTC)
 		now := func() time.Time { return clock }
 		sched := NewService(pool).WithClock(now)
-		failing := &failingTransport{}
-		disc := discovery.NewService(pool, nil, nil).
-			WithHostLookup(discovery.PoolHostLookup{Pool: pool}).
-			WithCredentialService(credSvc).
-			WithSSHTransport(failing).
-			WithClock(now)
+		disc, _ := schedulerDiscovery(t, pool, host, true)
+		disc.WithClock(now)
 
 		isTarget := func(at time.Time) bool {
 			t.Helper()
@@ -359,16 +360,18 @@ func TestDiscoveryJobs_BackoffWithControlledClock(t *testing.T) {
 		}
 
 		// A success clears the backoff.
-		ok := &okTransport{}
-		disc.WithSSHTransport(ok)
+		var healthy *readfixture.Fixture
+		disc, healthy = schedulerDiscovery(t, pool, host, false)
+		disc.WithClock(now)
 		if err := run(); err != nil {
 			t.Fatalf("discovery with a working transport: %v", err)
 		}
 		if _, _, present := backoffRow(t, pool, host); present {
 			t.Fatalf("backoff survived a successful run")
 		}
-		if ok.dials != 1 || failing.dials != 2 {
-			t.Fatalf("dials = %d ok, %d failing; want 1 and 2", ok.dials, failing.dials)
+		var attempts int
+		if err := pool.QueryRow(ctx, `SELECT count(*) FROM credprotect_submissions`).Scan(&attempts); err != nil || attempts != 3 || healthy.Authentications.Load() != 1 {
+			t.Fatal("login attempts or successful handshakes", attempts, err)
 		}
 	})
 }
@@ -404,10 +407,7 @@ func TestDiscoveryJobs_FailureAfterSelection(t *testing.T) {
 		}); err != nil {
 			t.Fatalf("seed credential: %v", err)
 		}
-		disc := discovery.NewService(pool, nil, nil).
-			WithHostLookup(discovery.PoolHostLookup{Pool: pool}).
-			WithCredentialService(credSvc).
-			WithSSHTransport(&failingTransport{})
+		disc, _ := schedulerDiscovery(t, pool, host, true)
 
 		sched := NewService(pool)
 		ran := false

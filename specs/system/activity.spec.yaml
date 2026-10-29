@@ -1,7 +1,7 @@
 spec:
   id: system-activity
   title: Activity unified-feed service
-  version: "1.3.0"
+  version: "1.4.0"
   status: approved
   tier: 2
 
@@ -105,6 +105,11 @@ spec:
       type: technical
       enforcement: error
 
+    - id: C-10
+      description: "Monitoring activity includes only applied history transitions. Superseded and stale-origin attempts never enter feed rows or counts, even with NULL previous_state."
+      type: security
+      enforcement: error
+
   acceptance_criteria:
     - id: AC-01
       description: 'Service.List on a fresh DB with no rows returns an empty slice, hiddenByRBAC=0, no cursor, no error'
@@ -178,3 +183,7 @@ spec:
       description: 'v1.3.0 — Cursor pagination does NOT drop rows sharing the boundary occurred_at. Seeding four rows at one identical instant and paging with limit=2 returns all four distinct ids across the pages with none lost or duplicated (the prior timestamp-only cursor returned the second page empty, losing two rows).'
       priority: critical
       references_constraints: [C-03]
+    - id: AC-28
+      description: "Actual activity rows and counts exclude discarded history while retaining applied transitions and host-read RBAC; history pruning never resets observation generation."
+      priority: critical
+      references_constraints: [C-10]

@@ -183,9 +183,11 @@ func protectedDialProtocol(ctx context.Context, auth credprotect.PreparedAuthent
 	if sentWith(res.Report) {
 		res.Method = g.method
 	}
-	sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), settleTimeout)
-	defer cancel()
-	res.Settled, err = opts.Protection.Settle(sctx, sub.ID, res.Outcome)
+	err = recordOwned(ctx, func(sctx context.Context) error {
+		var settleErr error
+		res.Settled, settleErr = opts.Protection.Settle(sctx, sub.ID, res.Outcome)
+		return settleErr
+	})
 	if err != nil {
 		if client != nil {
 			_ = client.Close()

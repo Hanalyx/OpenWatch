@@ -67,6 +67,8 @@ func TestAPI_HostSystemInfo_GET_ReturnsExistingRow(t *testing.T) {
 			t.Fatalf("seed system_info: %v", err)
 		}
 
+		seedAPIObservations(t, pool, hid, "discovery", true, "os_release", "uname", "memory", "fqdn")
+
 		req := asRole(t, "GET", url+"/api/v1/hosts/"+hid.String()+"/system-info", auth.RoleViewer, nil)
 		resp, err := http.DefaultClient.Do(req)
 		if err != nil {
@@ -241,6 +243,9 @@ func TestAPI_HostSystemInfo_GET_ExposesCategoryFreshness(t *testing.T) {
 		if err != nil {
 			t.Fatalf("seed system_info w/ freshness: %v", err)
 		}
+
+		seedAPIObservations(t, pool, staleHid, "discovery", true, "os_release", "firewall")
+		seedAPIStaleObservation(t, pool, staleHid, "discovery", "firewall", "denied")
 
 		req := asRole(t, "GET", url+"/api/v1/hosts/"+staleHid.String()+"/system-info", auth.RoleViewer, nil)
 		resp, err := http.DefaultClient.Do(req)

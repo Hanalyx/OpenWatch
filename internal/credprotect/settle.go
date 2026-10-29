@@ -297,11 +297,13 @@ func endRequest(ctx context.Context, tx pgx.Tx, identity uuid.UUID, secret Secre
 	return nil
 }
 
-// Expire records unknown for every submission past its deadline with no
+// Expire records unknown for at most 100 submissions past their deadline with no
 // outcome, and applies unknown's restrictive effects. It keeps their slots:
 // the attempt may still be running (spec C-08). It returns how many it
-// expired.
+// expired within the shorter of five seconds and the caller's context.
 func (s *Store) Expire(ctx context.Context) (int, error) {
+	ctx, cancel := context.WithTimeout(ctx, sweepBatchBudget)
+	defer cancel()
 	tx, err := s.db.Begin(ctx)
 	if err != nil {
 		return 0, fmt.Errorf("credprotect: begin: %w", err)
@@ -312,7 +314,8 @@ func (s *Store) Expire(ctx context.Context) (int, error) {
 		return 0, err
 	}
 	rows, err := tx.Query(ctx, `
-		SELECT id FROM credprotect_submissions WHERE outcome IS NULL AND deadline <= $1`, now)
+		SELECT id FROM credprotect_submissions WHERE outcome IS NULL AND deadline <= $1
+		ORDER BY id LIMIT $2`, now, sweepBatchLimit)
 	if err != nil {
 		_ = tx.Rollback(ctx)
 		return 0, fmt.Errorf("credprotect: find expired: %w", err)

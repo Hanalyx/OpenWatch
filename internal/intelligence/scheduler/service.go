@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Hanalyx/openwatch/internal/credprotect"
 	"github.com/Hanalyx/openwatch/internal/systemconfig"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -280,6 +281,14 @@ func (s *Service) dispatchHost(ctx context.Context, hostID uuid.UUID) {
 	}
 
 	_, runErr := s.runner.RunCycle(ctx, hostID)
+	if credprotect.ProtectionDeferred(runErr) {
+		if err := s.recordCadence(ctx, tx, hostID, cfg); err != nil {
+			slog.WarnContext(ctx, "intelligence scheduler: record deferral", slog.String("err", err.Error()))
+			return
+		}
+		_ = tx.Commit(ctx)
+		return
+	}
 	if runErr != nil {
 		// Backoff path. The collector already failed; we bump
 		// host_backoff_state and advance next_intelligence_at past
@@ -304,6 +313,25 @@ func (s *Service) dispatchHost(ctx context.Context, hostID uuid.UUID) {
 // recordSuccess advances next_intelligence_at and clears the intel
 // backoff row. Spec C-04.
 func (s *Service) recordSuccess(ctx context.Context, tx pgx.Tx, hostID uuid.UUID, cfg systemconfig.IntelligenceConfig) error {
+	if err := s.recordCadence(ctx, tx, hostID, cfg); err != nil {
+		return err
+	}
+	// Clear any prior intel backoff so the host returns to normal cadence.
+	if _, err := tx.Exec(ctx,
+		`DELETE FROM host_backoff_state WHERE host_id = $1 AND probe_type = 'intel'`,
+		hostID,
+	); err != nil {
+		return fmt.Errorf("scheduler: clear intel backoff: %w", err)
+	}
+	return nil
+}
+
+// recordCadence changes scheduling only, after acquiring the policy parent locks.
+// The scheduling lease precedes this helper; no username lock is acquired here.
+func (s *Service) recordCadence(ctx context.Context, tx pgx.Tx, hostID uuid.UUID, cfg systemconfig.IntelligenceConfig) error {
+	if _, err := tx.Exec(ctx, `SELECT openwatch_sudo_begin_policy_write($1)`, hostID); err != nil {
+		return err
+	}
 	next := time.Now().UTC().Add(time.Duration(cfg.IntervalSec) * time.Second)
 	if _, err := tx.Exec(ctx, `
 		INSERT INTO host_intelligence_state (host_id, snapshot, collected_at, next_intelligence_at)
@@ -314,13 +342,6 @@ func (s *Service) recordSuccess(ctx context.Context, tx pgx.Tx, hostID uuid.UUID
 		hostID, next,
 	); err != nil {
 		return fmt.Errorf("scheduler: update next_intelligence_at: %w", err)
-	}
-	// Clear any prior intel backoff so the host returns to normal cadence.
-	if _, err := tx.Exec(ctx,
-		`DELETE FROM host_backoff_state WHERE host_id = $1 AND probe_type = 'intel'`,
-		hostID,
-	); err != nil {
-		return fmt.Errorf("scheduler: clear intel backoff: %w", err)
 	}
 	return nil
 }

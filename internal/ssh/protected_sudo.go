@@ -229,3 +229,85 @@ func sudoNonce() (string, error) {
 	}
 	return hex.EncodeToString(nonce[:]), nil
 }
+
+// inventoryCommand is a closed command definition in the OpenWatch source pin.
+// Privileged entries have fixed direct argv and a zero-or-error exit contract.
+// Their separate plain root entries are selected only after the UID read.
+type inventoryCommand struct {
+	consumer, id, executable string
+	args                     []string
+	script                   string
+	privileged               bool
+	output                   uint32
+}
+
+func inventoryCommands() []inventoryCommand {
+	return []inventoryCommand{
+		{consumer: "discovery", id: "effective-uid", executable: "/usr/bin/id", args: []string{"-u"}},
+		{consumer: "discovery", id: "os-release", executable: "/usr/bin/cat", args: []string{"/etc/os-release"}},
+		{consumer: "discovery", id: "uname", executable: "/usr/bin/uname", args: []string{"-srvm"}},
+		{consumer: "discovery", id: "memory", executable: "/usr/bin/cat", args: []string{"/proc/meminfo"}},
+		{consumer: "discovery", id: "disk", executable: "/usr/bin/df", args: []string{"-BG", "/"}},
+		{consumer: "discovery", id: "hostname", executable: "/usr/bin/hostname"},
+		{consumer: "discovery", id: "fqdn", executable: "/usr/bin/hostname", args: []string{"-f"}},
+		{consumer: "discovery", id: "selinux", executable: "/usr/sbin/getenforce"},
+		{consumer: "discovery", id: "apparmor", executable: "/usr/sbin/aa-status", args: []string{"--enabled"}},
+		{consumer: "discovery", id: "firewalld-service", executable: "/usr/bin/systemctl", args: []string{"is-active", "firewalld"}},
+		{consumer: "discovery", id: "firewalld-state", executable: "/usr/bin/firewall-cmd", args: []string{"--state"}},
+		{consumer: "discovery", id: "ufw-status", executable: "/usr/sbin/ufw", args: []string{"status"}, privileged: true},
+		{consumer: "discovery", id: "nft-rules", executable: "/usr/sbin/nft", args: []string{"list", "ruleset"}, privileged: true},
+		{consumer: "discovery", id: "iptables-list", executable: "/usr/sbin/iptables", args: []string{"-L"}, privileged: true},
+		{consumer: "collector", id: "effective-uid", executable: "/usr/bin/id", args: []string{"-u"}},
+		{consumer: "collector", id: "passwd", executable: "/usr/bin/cat", args: []string{"/etc/passwd"}},
+		{consumer: "collector", id: "shadow", executable: "/usr/bin/cat", args: []string{"/etc/shadow"}, privileged: true},
+		{consumer: "collector", id: "groups", executable: "/usr/bin/getent", args: []string{"group"}},
+		{consumer: "collector", id: "ports", executable: "/usr/bin/ss", args: []string{"-tln"}},
+		{consumer: "collector", id: "interfaces", executable: "/usr/sbin/ip", args: []string{"-j", "addr", "show"}},
+		{consumer: "collector", id: "routes", executable: "/usr/sbin/ip", args: []string{"-j", "route", "show"}},
+		{consumer: "collector", id: "interface-stats", script: `for i in /sys/class/net/*; do
+name=$(/usr/bin/basename "$i")
+speed=$(/usr/bin/cat "$i/speed" 2>/dev/null)
+duplex=$(/usr/bin/cat "$i/duplex" 2>/dev/null)
+drv=$(/usr/bin/basename "$(/usr/bin/readlink "$i/device/driver" 2>/dev/null)" 2>/dev/null)
+rx=$(/usr/bin/cat "$i/statistics/rx_bytes" 2>/dev/null)
+tx=$(/usr/bin/cat "$i/statistics/tx_bytes" 2>/dev/null)
+printf '%s|%s|%s|%s|%s|%s\n' "$name" "$speed" "$duplex" "$drv" "$rx" "$tx"
+done`},
+		{consumer: "collector", id: "firewall-engine", script: `if test -x /usr/sbin/ufw; then printf 'ufw\n'; elif test -x /usr/sbin/nft; then printf 'nft\n'; elif test -x /usr/sbin/iptables-save; then printf 'iptables\n'; else printf 'none\n'; fi`},
+		{consumer: "collector", id: "ufw-rules", executable: "/usr/sbin/ufw", args: []string{"status", "numbered"}, privileged: true},
+		{consumer: "collector", id: "nft-rules", executable: "/usr/sbin/nft", args: []string{"list", "ruleset"}, privileged: true},
+		{consumer: "collector", id: "iptables-rules", executable: "/usr/sbin/iptables-save", privileged: true},
+		{consumer: "collector", id: "packages", script: `if test -x /usr/bin/rpm; then exec /usr/bin/rpm -qa --queryformat='%{NAME} %{VERSION}-%{RELEASE}\n'; elif test -x /usr/bin/dpkg; then exec /usr/bin/dpkg -l; else exit 127; fi`, output: 16 << 20},
+		{consumer: "collector", id: "services", executable: "/usr/bin/systemctl", args: []string{"list-units", "--type=service", "--all", "--no-legend", "--plain"}},
+		{consumer: "collector", id: "kernel", executable: "/usr/bin/uname", args: []string{"-r"}},
+		{consumer: "collector", id: "uptime", executable: "/usr/bin/cat", args: []string{"/proc/uptime"}},
+		{consumer: "collector", id: "mounts", executable: "/usr/bin/cat", args: []string{"/proc/mounts"}},
+		{consumer: "collector", id: "hash-sudoers", executable: "/usr/bin/sha256sum", args: []string{"/etc/sudoers"}},
+		{consumer: "collector", id: "hash-sshd", executable: "/usr/bin/sha256sum", args: []string{"/etc/ssh/sshd_config"}},
+		{consumer: "collector", id: "hash-passwd", executable: "/usr/bin/sha256sum", args: []string{"/etc/passwd"}},
+		{consumer: "collector", id: "hash-shadow", executable: "/usr/bin/sha256sum", args: []string{"/etc/shadow"}, privileged: true},
+		{consumer: "collector", id: "reboot", script: `test -f /var/run/reboot-required || test -f /run/reboot-required`},
+	}
+}
+func inventoryCatalogEntries(pin string) ([]plainEntry, []catalogEntry) {
+	var plain []plainEntry
+	var sudo []catalogEntry
+	for _, command := range inventoryCommands() {
+		limit := ExecutionLimits{TimeoutMillis: 30000, StdoutBytes: 1 << 20, StderrBytes: 1 << 20}
+		if command.output != 0 {
+			limit.StdoutBytes = command.output
+		}
+		text := command.script
+		if text == "" {
+			text = sudoArgv(append([]string{command.executable}, command.args...)...)
+		}
+		selection := ManifestSelection{ManifestID: "openwatch/inventory/" + command.consumer, ManifestVersion: "1", EntryID: command.id, SourcePin: pin, Consumer: command.consumer, Operation: "read", InputCommand: []byte(text)}
+		const source = "internal/ssh/protected_sudo.go"
+		if command.privileged {
+			sudo = append(sudo, catalogEntry{manifest: selection.ManifestID, version: selection.ManifestVersion, id: command.id, pin: pin, consumer: command.consumer, operation: "read", input: text, source: source, form: "direct", exit: "zero_or_error", executable: command.executable, args: command.args, modes: []CommandMode{CommandCached, CommandPassword}, max: limit})
+			selection.EntryID += "-root"
+		}
+		plain = append(plain, plainEntry{selection: selection, source: source, command: text, max: limit})
+	}
+	return plain, sudo
+}

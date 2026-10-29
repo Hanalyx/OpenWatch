@@ -11,16 +11,17 @@ import (
 
 // SudoTransportFixture exists only in the test binary for external adapter tests.
 type SudoTransportFixture struct {
-	Store          *Store
-	Account        AccountSnapshot
-	Authentication PreparedAuthentication
-	Owner          Owner
-	Pool           *pgxpool.Pool
-	Issue          func(SudoDescriptor) SudoProfileReference
-	Revoke         func(SudoProfileReference) error
-	Expire         func()
-	Snapshot       func() map[string][32]byte
-	CommitFault    func(bool) *Store
+	Store              *Store
+	Account            AccountSnapshot
+	Authentication     PreparedAuthentication
+	Owner              Owner
+	Pool               *pgxpool.Pool
+	Issue              func(SudoDescriptor) SudoProfileReference
+	Revoke             func(SudoProfileReference) error
+	Expire             func()
+	Snapshot           func() map[string][32]byte
+	CommitFault        func(bool) *Store
+	ObservationProcess func(TxBeginner) *Process
 }
 
 // NewSudoTransportFixture gives one test a Store-local, authenticated fixture source.
@@ -40,6 +41,20 @@ func NewSudoTransportFixture(t *testing.T, ip string, port int) SudoTransportFix
 		Expire: func() { sf.f.clock.Advance(time.Hour) },
 		Snapshot: func() map[string][32]byte {
 			return sudoAcceptanceSnapshot(t, sf.f)
+		},
+		ObservationProcess: func(db TxBeginner) *Process {
+			store := New(db, WithClock(sf.f.clock), WithProcesses(sf.f.procs))
+			// Test-only authenticated source registry matches the fixture issuer.
+			// Production processes retain only their compiled trusted sources.
+			store.sudoSources = sf.f.StoreBase().sudoSources
+			p, err := startProcess(context.Background(), store, fixtureKeyring.wrapper, make(chan time.Time))
+			if p != nil {
+				t.Cleanup(p.Close)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			return p
 		},
 		CommitFault: func(committed bool) *Store {
 			return New(commitFault{pool: sf.f.pool, afterCommit: committed}, WithClock(sf.f.clock))

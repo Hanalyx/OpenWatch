@@ -125,6 +125,8 @@ func TestHosts_GetByID_Enrichment_LivenessPresent(t *testing.T) {
 		probedAt := time.Now().UTC().Truncate(time.Second)
 		seedLivenessForHost(t, pool, hostID, "reachable", probedAt, 0)
 
+		seedAPIObservations(t, pool, hostID, "scheduled", true, "ping", "banner")
+
 		got := getHostDetail(t, url, idStr)
 		if got.Liveness == nil {
 			t.Fatal("liveness is null; want populated")
@@ -262,6 +264,8 @@ func TestHosts_GetHosts_ListLivenessJoined(t *testing.T) {
 
 		probedAt := time.Now().UTC().Truncate(time.Second)
 		seedLivenessForHost(t, pool, probedID, "unreachable", probedAt, 2)
+
+		seedAPIObservations(t, pool, probedID, "scheduled", false, "ping", "banner")
 
 		req := asRole(t, "GET", url+"/api/v1/hosts", auth.RoleAdmin, nil)
 		resp := doReq(t, req)

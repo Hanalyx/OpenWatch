@@ -126,6 +126,19 @@ func cmdWorker(cfg *config.Config, args []string, stdout, stderr *os.File) int {
 	audit.Init(audit.NewStore(pool), audit.DefaultWriterOptions())
 	defer audit.Shutdown(5 * time.Second)
 
+	ctx, stop := signal.NotifyContext(bootCtx, syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+	protection, protectionErr := startCredentialProtection(ctx, pool)
+	if protection == nil {
+		slog.ErrorContext(ctx, "credential protection composition unavailable")
+		return 1
+	}
+	ctx = protection.ctx
+	defer protection.Close()
+	if protectionErr != nil {
+		slog.ErrorContext(ctx, "credential protection startup unavailable; protected work refused")
+	}
+
 	if err := audit.EmitSync(bootCtx, audit.SystemStartup, audit.Event{
 		ActorType: "system",
 		ActorID:   "openwatch-worker",
@@ -315,14 +328,12 @@ func cmdWorker(cfg *config.Config, args []string, stdout, stderr *os.File) int {
 		Drift: drift.NewService(pool, audit.Emit, drift.DefaultThresholds(), nil),
 	})
 
-	ctx, stop := signal.NotifyContext(bootCtx, syscall.SIGINT, syscall.SIGTERM)
-	defer stop()
-
 	slog.InfoContext(ctx, "openwatch worker ready",
 		slog.Duration("poll_interval", *pollInterval),
 	)
 
 	runErr := scanWorker.Run(ctx)
+	protection.Close()
 
 	_ = audit.EmitSync(bootCtx, audit.SystemShutdown, audit.Event{
 		ActorType: "system",

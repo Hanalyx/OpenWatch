@@ -199,5 +199,6 @@ func productionCatalog() (*commandCatalog, error) {
 	// This read-only cached sentinel grants no host permission or password mode.
 	cached := catalogEntry{manifest: "openwatch/fixed", version: "1", id: "liveness-true", pin: pin, consumer: "liveness", operation: "probe", input: "true", source: "internal/sshprivilege/privilege.go", form: "direct", exit: "zero_or_error", executable: "/usr/bin/true", modes: []CommandMode{CommandCached}, max: limits}
 	verify := catalogEntry{manifest: "openwatch/builtin", version: "1", id: "verify-password", pin: pin, consumer: "credential-protection", operation: "verify", source: "internal/ssh/protected_sudo.go", form: "none", exit: "auth_only", verification: true, max: limits}
-	return validateCatalog(lock, []catalogEntry{cached, verify})
+	_, inventory := inventoryCatalogEntries(pin)
+	return validateCatalog(lock, append([]catalogEntry{cached, verify}, inventory...))
 }

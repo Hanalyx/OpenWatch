@@ -1,7 +1,7 @@
 spec:
   id: services-connectivity-config
   title: Connectivity-monitor runtime config — per-state intervals + persistence + reload
-  version: "1.2.0"
+  version: "1.3.0"
   status: approved
   tier: 2
 
@@ -81,6 +81,11 @@ spec:
       type: technical
       enforcement: error
 
+    - id: C-05
+      description: "Scheduled operation ceiling is 30 + 4 * TimeoutSec + 10 seconds, narrowed by caller deadline; discovery/collector ceilings are ten minutes. Per-action limits and one ten-second recording ledger do not renew the shared admission window."
+      type: security
+      enforcement: error
+
   acceptance_criteria:
     - id: AC-01
       description: systemconfig.LoadConnectivity on a freshly-migrated database returns the v1.1.0 defaults — OnlineSec=900, DegradedSec=300, CriticalSec=120, DownSec=1800, MaintenanceSec=3600, TimeoutSec=5, UnreachableThreshold=2, RateLimit=50, MaintenanceGlobal=false.
@@ -106,3 +111,7 @@ spec:
       description: Two concurrent SetConnectivity calls for the same key both return without error and without deadlock, and the final persisted state equals one of the two writers' inputs (last-writer-wins via the SELECT ... FOR UPDATE row lock; no torn write).
       priority: high
       references_constraints: [C-04]
+    - id: AC-07
+      description: "Controlled-time tests cover slow early probes, policy wait, contention, permitted fallback, shorter callers and reserve equality. Both login legs share min(TimeoutSec, ten seconds); serial fleet cadence cost is visible, not a concurrency guarantee."
+      priority: critical
+      references_constraints: [C-05]

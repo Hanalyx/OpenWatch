@@ -21,6 +21,7 @@ import (
 	"github.com/Hanalyx/openwatch/internal/authpolicy"
 	"github.com/Hanalyx/openwatch/internal/config"
 	"github.com/Hanalyx/openwatch/internal/correlation"
+	"github.com/Hanalyx/openwatch/internal/credprotect"
 	"github.com/Hanalyx/openwatch/internal/eventbus"
 	"github.com/Hanalyx/openwatch/internal/exception"
 	"github.com/Hanalyx/openwatch/internal/group"
@@ -56,6 +57,13 @@ type Server struct {
 	cm       *certManager
 	wkr      *worker.Worker
 	handlers *handlers
+}
+
+// WithProtectionProcess exposes sanitized startup readiness to health.
+// The caller owns its lifetime and closes it after consumers have stopped.
+func (s *Server) WithProtectionProcess(p *credprotect.Process) *Server {
+	s.handlers.protection = p
+	return s
 }
 
 // WithConnectivityConfig threads the systemconfig store + live
@@ -415,7 +423,9 @@ func (s *Server) StopWorker() {
 }
 
 // Run starts the HTTPS listener and blocks until ctx is canceled. On
-// cancellation, srv.Shutdown is called with a 30s grace period.
+// cancellation, HTTP admission stops and requests have 30 seconds to drain.
+// Remaining requests are then canceled and joined before Run returns, so
+// final outcome recording finishes before the caller closes shared resources.
 //
 // Returns nil on graceful shutdown, or the underlying ListenAndServeTLS
 // error otherwise.
@@ -429,9 +439,22 @@ func (s *Server) Run(ctx context.Context) error {
 
 	// Start the in-process worker (DoD step 16) BEFORE the listener so any
 	// jobs enqueued during boot are eligible for drain.
+	workerCtx, stopWorker := context.WithCancel(ctx)
 	if s.wkr != nil {
-		s.wkr.Start(ctx)
+		s.wkr.Start(workerCtx)
 	}
+	consumers := newHTTPConsumers()
+	s.srv.Handler = consumers.wrap(s.srv.Handler)
+	defer func() {
+		stopWorker()
+		consumers.stop()
+		_ = s.srv.Close()
+		// Closing sockets cancels network I/O, but does not join handlers.
+		consumers.wait()
+		if s.wkr != nil {
+			s.wkr.Stop()
+		}
+	}()
 
 	listenErr := make(chan error, 1)
 	go func() {
@@ -450,9 +473,7 @@ func (s *Server) Run(ctx context.Context) error {
 	select {
 	case <-ctx.Done():
 		slog.InfoContext(ctx, "openwatch server shutting down (ctx canceled)")
-		if s.wkr != nil {
-			s.wkr.Stop()
-		}
+		consumers.closeAdmission()
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
 		shutdownErr := s.srv.Shutdown(shutdownCtx)

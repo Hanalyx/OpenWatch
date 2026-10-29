@@ -8,6 +8,7 @@ package scheduler
 
 import (
 	"context"
+	"encoding/json"
 	"testing"
 	"time"
 
@@ -106,6 +107,41 @@ func TestListDiscoveryTargets_FiltersHosts(t *testing.T) {
 		// NULL-first ordering: h1 (NULL) before h2.
 		if len(got) >= 2 && got[0] != h1 {
 			t.Errorf("first result = %s, want h1 (NULL os_discovered_at sorts first)", got[0])
+		}
+	})
+}
+
+// @spec system-discovery-scheduler
+// @ac AC-19
+func TestDiscoveryCadenceWithoutFreshFacts(t *testing.T) {
+	t.Run("system-discovery-scheduler/AC-19", func(t *testing.T) {
+		pool := freshPool(t)
+		user := seedUser(t, pool)
+		host := seedHost(t, pool, user, hostSeed{name: "deferred"})
+		ctx := context.Background()
+		now := time.Now().UTC()
+		// Persisted schedule metadata is independent of any successful OS observation.
+		raw, err := json.Marshal(map[string]any{"version": 1, "fields": map[string]any{"schedule": map[string]any{"generation": 1, "evaluation": "evaluated", "value": map[string]any{"next_at": now.Add(time.Hour)}}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = pool.Exec(ctx, `INSERT INTO host_system_info(host_id,collected_at,observation_state) VALUES($1,$2,$3)`, host, now, raw); err != nil {
+			t.Fatal(err)
+		}
+		svc := NewService(pool)
+		due, err := svc.listDiscoveryTargets(ctx, 86400, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(due) != 0 {
+			t.Error("unknown OS facts bypassed recorded normal cadence", due)
+		}
+		due, err = svc.listDiscoveryTargets(ctx, 86400, now.Add(2*time.Hour))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(due) != 1 || due[0] != host {
+			t.Error("normal due time was lost", due)
 		}
 	})
 }

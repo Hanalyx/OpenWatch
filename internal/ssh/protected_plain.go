@@ -11,6 +11,13 @@ import (
 // RunPlain uses a reviewed exact nonprivileged entry, no supplied stdin and the
 // same exclusive lease as sudo. Production entries remain empty until wiring.
 func (c *ProtectedClient) RunPlain(ctx context.Context, selection ManifestSelection, limits ExecutionLimits, w credprotect.AdmissionWindow) (CommandReport, error) {
+	if c != nil && c.budget != nil {
+		original, err := c.budget.Window()
+		if err != nil {
+			return CommandReport{}, ownedError(err)
+		}
+		w = original
+	}
 	result := CommandReport{Execution: ExecutionNotStarted}
 	release, e := c.acquire(ctx, w)
 	if e != nil {

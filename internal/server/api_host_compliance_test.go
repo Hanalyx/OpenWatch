@@ -1090,6 +1090,7 @@ func TestHostComplianceFrameworks_OSAwareFiltering(t *testing.T) {
 			UPDATE hosts SET os_family = 'rhel', os_version = '8.10' WHERE id = $1`, rhel8); err != nil {
 			t.Fatalf("set os: %v", err)
 		}
+		seedAPIObservations(t, pool, rhel8, "discovery", true, "os_release")
 		seedRuleState(t, pool, rhel8, "fwk-a", "fail", "high", base, 1, refs)
 
 		unknown := seedHostForIntel(t, pool) // os_family NULL

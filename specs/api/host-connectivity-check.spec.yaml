@@ -1,7 +1,7 @@
 spec:
   id: api-host-connectivity-check
   title: On-demand host connectivity check API
-  version: "1.0.0"
+  version: "1.1.0"
   status: approved
   tier: 2
 
@@ -48,6 +48,11 @@ spec:
       type: technical
       enforcement: error
 
+    - id: C-03
+      description: "The interactive endpoint remains banner-only and sends no login or sudo secret. Its writer uses endpoint-bound origin and generation without modifying privilege state."
+      type: security
+      enforcement: error
+
   acceptance_criteria:
     - id: AC-03
       description: POST /api/v1/hosts/{id}/connectivity:check for an unknown host id returns 404 with the canonical hosts.not_found error envelope.
@@ -57,3 +62,7 @@ spec:
       description: POST /api/v1/hosts/{id}/connectivity:check without an Idempotency-Key header returns 400.
       priority: high
       references_constraints: [C-01]
+    - id: AC-06
+      description: "Real requests retain RBAC/idempotency and response shape, send no credential, and preserve privilege fields when racing scheduled probes. Banner timeout and bounded save never enable authenticated fallback."
+      priority: critical
+      references_constraints: [C-03]
