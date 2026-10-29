@@ -1,10 +1,12 @@
 package credprotect_test
 
 import (
+	"bytes"
 	"fmt"
 	"testing"
 
 	"github.com/Hanalyx/openwatch/internal/connprofile"
+	cp "github.com/Hanalyx/openwatch/internal/credprotect"
 	"github.com/Hanalyx/openwatch/internal/db/migrations"
 	"github.com/jackc/pgx/v5/stdlib"
 	"github.com/pressly/goose/v3"
@@ -18,6 +20,10 @@ func migrationWriterSeed(t *testing.T, w *actualWriter, known bool) []byte {
 	p, err := goose.NewProvider(goose.DialectPostgres, db, migrations.FS())
 	if err != nil {
 		t.Fatal(err)
+	}
+	currentVersion, err := p.GetDBVersion(ctx)
+	if err != nil || currentVersion < 74 {
+		t.Fatal("fixture must start at the current migrated schema", currentVersion, err)
 	}
 	if _, err := p.DownTo(ctx, 73); err != nil {
 		t.Fatal("real migration down to legacy schema", err)
@@ -65,6 +71,19 @@ func migrationWriterSeed(t *testing.T, w *actualWriter, known bool) []byte {
 		t.Fatal(err)
 	}
 	migrationWriterNoAuthority(t, w, true)
+	// Preserve the 0074 assertions above before restoring the schema required
+	// by current writers. This must run the real later migrations, not mocks.
+	if _, err := p.UpTo(ctx, currentVersion); err != nil {
+		t.Fatal("restore current writer schema", err)
+	}
+	if version, err := p.GetDBVersion(ctx); err != nil || version != currentVersion {
+		t.Fatal("current writer schema was not restored", version, err)
+	}
+	var restored []byte
+	if err := w.pool.QueryRow(ctx, `SELECT openwatch_sudo_projection($1)`, w.f.Account.HostID()).Scan(&restored); err != nil || !bytes.Equal(restored, projection) {
+		t.Fatal("later migrations changed legacy sudo projection", err)
+	}
+	migrationWriterNoAuthority(t, w, true)
 	return projection
 }
 func migrationWriterNoAuthority(t *testing.T, w *actualWriter, policyAbsent bool) {
@@ -105,7 +124,20 @@ func TestSudoLegacyMigrationRealWriters(t *testing.T) {
 						} else {
 							err = w.run(ctx)
 						}
-						if err != nil {
+						if kind == "discovery" && !known && !change {
+							if err == nil || cp.RefusalReason(err) != cp.FailureExecutionNotEstablished {
+								t.Fatal("unobserved migration write must retain its typed refusal", err)
+							}
+							var unobserved bool
+							var failures int
+							var status string
+							if err := w.pool.QueryRow(ctx, `SELECT os_discovered_at IS NULL,(SELECT count(*) FROM host_discovery_backoff WHERE host_id=$1) FROM hosts WHERE id=$1`, w.f.Account.HostID()).Scan(&unobserved, &failures); err != nil || !unobserved || failures != 0 {
+								t.Fatal("unobserved migration write became fresh or charged backoff", err)
+							}
+							if err := w.pool.QueryRow(ctx, `SELECT status FROM job_queue WHERE id=$1`, w.lease.JobID).Scan(&status); err != nil || status != "completed" {
+								t.Fatal("unobserved migration write left an unfinished lease", status, err)
+							}
+						} else if err != nil {
 							t.Fatal("first real migration writer", err)
 						}
 						epoch, _ := writerProjection(t, w.f)
