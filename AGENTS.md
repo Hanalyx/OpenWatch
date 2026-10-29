@@ -39,6 +39,27 @@ For a per-package responsibility map, read the package doc comments under
 `internal/` and the specs in `specs/`. (A prose architecture manifest may exist
 locally at `docs/engineering/ARCHITECTURE.md`, but it is not tracked.)
 
+## Approval and execution policy
+
+Owner direction, 2026-10-29: proceed with the agreed work without asking for
+approval at each step. Ask only for:
+
+1. A high-judgment decision with no plausible good answer. Explain the options,
+   their consequences and the unresolved choice.
+2. Release-version preparation for audit or testing. Obtain approval before
+   starting that release work.
+
+Within the agreed scope, continue through specs, recorded failing tests, code,
+review corrections, normal hooks, local commits and validation. Routine fixes,
+source-lock updates and audited scanner metadata maintenance do not need a new
+approval. Audit baseline changes without weakening scanner rules or thresholds.
+Do not bypass checks, branch protection or tool permission controls.
+
+This direction supersedes older routine approval checkpoints and execution
+pauses. A later explicit stop or scope limit still applies. Report milestones,
+failures and material changes in the delivery board without waiting for a status
+request. Keep local review, commit, merge and release evidence distinct.
+
 ## Build, run, test
 
 ```bash
