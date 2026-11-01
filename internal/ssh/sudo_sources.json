@@ -4,8 +4,8 @@
       "kind": "openwatch",
       "version": "",
       "module_h1": "",
-      "commit": "3d3708515583b6fd5432602b265a71041901038b",
-      "pin": "openwatch:3d3708515583b6fd5432602b265a71041901038b:commands-sha256:9fe85b48eedbb6d819ae94f018df03ea0f030bf8255e1ef6524d613020a67c77",
+      "commit": "ea77380181516991f292bce709a5abb441432ec2",
+      "pin": "openwatch:ea77380181516991f292bce709a5abb441432ec2:commands-sha256:033352bbd433fea496c5da24b057f2c5b9f37585bcc4037ff266fb43173b1111",
       "files": [
         {
           "path": "internal/intelligence/collector/collector.go",
@@ -101,7 +101,7 @@
         },
         {
           "path": "internal/ssh/protected.go",
-          "sha256": "046d96826bb425045c92958fdb86b7044d09d3e69ec0181bafd35ac3e22d7404"
+          "sha256": "012343a60659981592bbfc1d18c73c7bec2192dd8939a72fa2756fce94a53f0a"
         },
         {
           "path": "internal/ssh/protected_client.go",
