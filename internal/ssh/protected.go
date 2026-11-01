@@ -274,6 +274,14 @@ func (g *gate) dial(ctx context.Context, host string, port int) (*ssh.Client, er
 	conn, err := netDial(dctx, "tcp", addr)
 	if err != nil {
 		if errors.Is(err, context.DeadlineExceeded) || isNetTimeout(err) {
+			// The network poller can report expiry before the parent's timer
+			// publishes Err. Preserve an expired owner deadline only when it
+			// also selected this dial's bound, not a shorter transport timer.
+			ownerEnd, ownerBound := ctx.Deadline()
+			dialEnd, dialBound := dctx.Deadline()
+			if g.window != nil && ownerBound && dialBound && ownerEnd.Equal(dialEnd) && !time.Now().Before(ownerEnd) {
+				return nil, errors.Join(ErrDialTimeout, context.DeadlineExceeded)
+			}
 			return nil, ErrDialTimeout
 		}
 		return nil, fmt.Errorf("%w: %v", ErrConnect, sanitizeNetErr(err))
