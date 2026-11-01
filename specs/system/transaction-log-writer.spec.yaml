@@ -4,7 +4,7 @@ spec:
   # 1.1.0 adds C-11 and AC-16. last_scan_id stopped being a bare audit
   # column when system-current-corpus made it the input to every score,
   # so the writer now has to say which writes may move it.
-  version: "1.1.0"
+  version: "1.2.0"
   status: approved
   tier: 1
 
@@ -105,6 +105,11 @@ spec:
       type: security
       enforcement: error
 
+    - id: C-12
+      description: "ApplyWith accepts only a supplied transaction and returns bounded effect data without callbacks or emissions. Immutable terminal receipt comparison precedes every writer, including zero-change scans. Frozen request bytes and SHA256 bind lease, IDs, origin, policy, times, results and raw evidence hashes. Replay invokes no writer. Only a newer terminal sequence may publish; account mismatch or older sequence cannot update current rows. Lookup resolves lost commit acknowledgment without rerunning Kensa."
+      type: technical
+      enforcement: error
+
   acceptance_criteria:
     - id: AC-01
       description: writer.Apply with N rule results performs exactly one DB transaction (BEGIN/COMMIT), regardless of N or how many rules changed.
@@ -175,3 +180,7 @@ spec:
         error and writes nothing to host_rule_state or transactions.
       priority: critical
       references_constraints: [C-11]
+    - id: AC-17
+      description: "Supplied transaction is the only DB surface; return bounded effect data without emitting. Zero-change scan still has a receipt. Stale origin, old sequence, conflicting retry and lost acknowledgment cannot change current data twice."
+      priority: critical
+      references_constraints: [C-12]

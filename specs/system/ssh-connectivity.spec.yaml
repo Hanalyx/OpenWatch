@@ -1,7 +1,7 @@
 spec:
   id: system-ssh-connectivity
   title: SSH connectivity check against resolved credentials
-  version: "1.11.0"
+  version: "1.12.0"
   status: approved
   tier: 2
 
@@ -359,6 +359,11 @@ spec:
     - id: C-25
       description: "Protected consumers connect using the account from their sealed observation origin. Both eligible login legs share one action cap and operation window. Begin and commands never accept raw caller commands, credentials or renewed recording budgets."
       type: security
+      enforcement: error
+
+    - id: C-26
+      description: "Kensa scan and preview require a same-store sealed observation origin with the exact consumer and General use. Both authentication legs use that account. Commands use exact read catalogs, chosen execution mode and complete exit evidence. Direct password checks refuse; cached denial is unavailable. Finish serializes and joins commands and retains connection poisoning and Close errors. No raw production read constructor is reachable."
+      type: technical
       enforcement: error
 
   acceptance_criteria:
@@ -793,3 +798,15 @@ spec:
       description: "Owned plain and sudo reads use compiled catalogs, immutable limits and the original operation window. Slow prior layers and policy waits consume admission time. Later reads cannot renew it; unsupported forms and liveness password verification refuse."
       priority: critical
       references_constraints: [C-25]
+    - id: AC-68
+      description: "Same-store sealed Kensa origin is mandatory. Changed endpoint/account or wrong consumer refuses; no second account selection. Valid key/password controls preserve accepted fallback and submission rules."
+      priority: critical
+      references_constraints: [C-26]
+    - id: AC-69
+      description: "Direct password checks refuse before Reserve; cached direct denial is not a negative verdict. Exact shell marker plus live profile preserves negative answers. Missing marker, output truncation and signal-only replies are unavailable, with no mode retry."
+      priority: critical
+      references_constraints: [C-26]
+    - id: AC-70
+      description: "A delayed command and a second Run serialize on one connection. Cancellation/lost status poisons it and joins active work; queued calls never launch. Correct Close is idempotent and retained by Finish."
+      priority: critical
+      references_constraints: [C-26]

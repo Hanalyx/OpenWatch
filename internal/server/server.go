@@ -159,11 +159,12 @@ func (s *Server) WithRemediation(rm *remediation.Service) *Server {
 	return s
 }
 
-// WithRemediationPlan threads the read-only plan closure into the API handlers
+// WithProtectedRemediationPlan threads the read-only plan closure into the API handlers
 // so a request can be previewed before it is approved. Nil leaves the endpoint
 // 503, which is the honest answer when the rule corpus is missing: an empty
 // preview would read as "this fix does nothing". Spec api-remediation.
-func (s *Server) WithRemediationPlan(p kensa.PlanFunc) *Server {
+func (s *Server) WithProtectedRemediationPlan(reads *kensa.ReadCoordinator, p kensa.PlanFunc) *Server {
+	s.handlers.readCoordinator = reads
 	s.handlers.remediationPlan = p
 	return s
 }

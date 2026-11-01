@@ -1,6 +1,6 @@
 // @spec system-kensa-executor
 //
-// Production ScanFunc mapping + factory-connect tests:
+// Production LegacyScanFunc mapping + factory-connect tests:
 //
 //	AC-01  TestRefsToMap_PreservesEveryControl / TestMapOutcomes_FieldCopy
 //	AC-18  TestProductionBinding_SourceInspection
@@ -158,14 +158,14 @@ func TestEffectiveCredAndSudo(t *testing.T) {
 // The production chain is fully bound (v2.3.0 C-13): scanfunc.go
 // composes the scan-only Kensa via api.New + pkg/kensa.NewScanner over
 // this package's TransportFactory, and the worker subcommand binds it
-// through WithScanFunc(NewProductionScanFunc).
+// through WithLegacyScanFunc(NewProductionScanFunc).
 func TestProductionBinding_SourceInspection(t *testing.T) {
 	t.Run("system-kensa-executor/AC-18", func(t *testing.T) {
-		scanfunc := mustReadFile(t, filepath.Join(pkgDir(t), "scanfunc.go"))
+		scanfunc := mustReadFile(t, filepath.Join(pkgDir(t), "read_funcs.go"))
 		for _, needle := range []string{
 			"pkgkensa.NewScanner()",
 			"kensaapi.New(kensaapi.Config{",
-			"TransportFactory: factory",
+			"TransportFactory: f",
 		} {
 			if !strings.Contains(scanfunc, needle) {
 				t.Errorf("scanfunc.go missing %q — production composition per C-13", needle)
@@ -174,11 +174,16 @@ func TestProductionBinding_SourceInspection(t *testing.T) {
 
 		workerSrc := mustReadFile(t, filepath.Join(pkgDir(t), "..", "..", "cmd", "openwatch", "worker.go"))
 		for _, needle := range []string{
-			"kensa.NewProductionScanFunc(",
+			"kensa.NewProductionReadFuncs(",
 			".WithScanFunc(scanFn)",
 		} {
 			if !strings.Contains(workerSrc, needle) {
-				t.Errorf("cmd/openwatch/worker.go missing %q — the worker must bind the production ScanFunc", needle)
+				t.Errorf("cmd/openwatch/worker.go missing %q — the worker must bind the production LegacyScanFunc", needle)
+			}
+		}
+		for _, legacy := range []string{"kensa.NewProductionScanFunc(", ".WithLegacyScanFunc("} {
+			if strings.Contains(workerSrc, legacy) {
+				t.Errorf("production worker reaches legacy read path %q", legacy)
 			}
 		}
 	})
@@ -229,4 +234,35 @@ func TestClassifyScanError(t *testing.T) {
 			t.Errorf("classify(%v) = %s, want %s", c.err, got, c.want)
 		}
 	}
+}
+
+// @ac AC-32
+func TestProtectedKensaProductionReadOwners(t *testing.T) {
+	t.Run("system-kensa-executor/AC-32", func(t *testing.T) {
+		for _, file := range []string{"main.go", "worker.go"} {
+			source := mustReadFile(t, filepath.Join(pkgDir(t), "..", "..", "cmd", "openwatch", file))
+			for _, required := range []string{"kensa.NewReadCoordinator(", "kensa.NewProductionReadFuncs(", "worker.NewProtectedScanWorker(", "Process: protection.process", "Store: protection.process.Observations()"} {
+				if !strings.Contains(source, required) {
+					t.Errorf("%s missing protected owner %q", file, required)
+				}
+			}
+			for _, forbidden := range []string{"kensa.NewProductionScanFunc(", ".WithLegacyScanFunc("} {
+				if strings.Contains(source, forbidden) {
+					t.Errorf("%s has legacy read escape %q", file, forbidden)
+				}
+			}
+		}
+		source := mustReadFile(t, filepath.Join(pkgDir(t), "..", "..", "cmd", "openwatch", "main.go"))
+		if !strings.Contains(source, "WithProtectedRemediationPlan(readCoordinator, remediationPlanFn)") {
+			t.Fatal("serve preview lost protected owner")
+		}
+		for _, file := range []string{"read_operation.go", "read_funcs.go", "read_command.go", "read_transport.go"} {
+			source := mustReadFile(t, filepath.Join(pkgDir(t), file))
+			for _, forbidden := range []string{"owssh.Dial(", "ssh.Dial(", "credential.GetByID(", ".Apply(", ".Rollback("} {
+				if strings.Contains(source, forbidden) {
+					t.Errorf("owned read %s has escape %q", file, forbidden)
+				}
+			}
+		}
+	})
 }

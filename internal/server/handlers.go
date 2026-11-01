@@ -118,6 +118,7 @@ type handlers struct {
 	// endpoint 503 rather than pretending the preview is empty. Spec
 	// api-remediation.
 	remediationPlan kensa.PlanFunc
+	readCoordinator *kensa.ReadCoordinator
 
 	// Host group service (sites + OS categories). Set via
 	// (*Server).WithGroups; nil makes the group endpoints 503.

@@ -1466,6 +1466,39 @@ func (e ObservationStatusOriginStatus) Valid() bool {
 	}
 }
 
+// Defines values for ProtectedScanReadCoverage.
+const (
+	ProtectedScanReadCoverageComplete    ProtectedScanReadCoverage = "complete"
+	ProtectedScanReadCoverageUnavailable ProtectedScanReadCoverage = "unavailable"
+)
+
+// Valid indicates whether the value is a known member of the ProtectedScanReadCoverage enum.
+func (e ProtectedScanReadCoverage) Valid() bool {
+	switch e {
+	case ProtectedScanReadCoverageComplete:
+		return true
+	case ProtectedScanReadCoverageUnavailable:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for ProtectedScanReadVersion.
+const (
+	N1 ProtectedScanReadVersion = 1
+)
+
+// Valid indicates whether the value is a known member of the ProtectedScanReadVersion enum.
+func (e ProtectedScanReadVersion) Valid() bool {
+	switch e {
+	case N1:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for RemediationRequestStatus.
 const (
 	RemediationRequestStatusApproved         RemediationRequestStatus = "approved"
@@ -1690,22 +1723,22 @@ func (e ScoreEnvelopeCorpusIdentityStatus) Valid() bool {
 
 // Defines values for ScoreEnvelopeEngineIdentityStatus.
 const (
-	ScoreEnvelopeEngineIdentityStatusIdentified          ScoreEnvelopeEngineIdentityStatus = "identified"
-	ScoreEnvelopeEngineIdentityStatusMixed               ScoreEnvelopeEngineIdentityStatus = "mixed"
-	ScoreEnvelopeEngineIdentityStatusPartiallyIdentified ScoreEnvelopeEngineIdentityStatus = "partially_identified"
-	ScoreEnvelopeEngineIdentityStatusUnavailable         ScoreEnvelopeEngineIdentityStatus = "unavailable"
+	Identified          ScoreEnvelopeEngineIdentityStatus = "identified"
+	Mixed               ScoreEnvelopeEngineIdentityStatus = "mixed"
+	PartiallyIdentified ScoreEnvelopeEngineIdentityStatus = "partially_identified"
+	Unavailable         ScoreEnvelopeEngineIdentityStatus = "unavailable"
 )
 
 // Valid indicates whether the value is a known member of the ScoreEnvelopeEngineIdentityStatus enum.
 func (e ScoreEnvelopeEngineIdentityStatus) Valid() bool {
 	switch e {
-	case ScoreEnvelopeEngineIdentityStatusIdentified:
+	case Identified:
 		return true
-	case ScoreEnvelopeEngineIdentityStatusMixed:
+	case Mixed:
 		return true
-	case ScoreEnvelopeEngineIdentityStatusPartiallyIdentified:
+	case PartiallyIdentified:
 		return true
-	case ScoreEnvelopeEngineIdentityStatusUnavailable:
+	case Unavailable:
 		return true
 	default:
 		return false
@@ -3874,6 +3907,26 @@ type ProjectedLift struct {
 	Stig *float64 `json:"stig,omitempty"`
 }
 
+// ProtectedScanRead Safe stored read summary. Absent means legacy unknown. Counts describe attempted work, not compliance outcomes.
+type ProtectedScanRead struct {
+	Attempts       int64                     `json:"attempts"`
+	Commands       int64                     `json:"commands"`
+	Coverage       ProtectedScanReadCoverage `json:"coverage"`
+	PasswordWrites int64                     `json:"password_writes"`
+
+	// Reason Closed failure category; never raw engine text
+	Reason      *string                  `json:"reason,omitempty"`
+	Supported   int64                    `json:"supported"`
+	Unsupported int64                    `json:"unsupported"`
+	Version     ProtectedScanReadVersion `json:"version"`
+}
+
+// ProtectedScanReadCoverage defines model for ProtectedScanRead.Coverage.
+type ProtectedScanReadCoverage string
+
+// ProtectedScanReadVersion defines model for ProtectedScanRead.Version.
+type ProtectedScanReadVersion int
+
 // RemediationPhase One Capture/Apply/Validate/Commit phase of a rule's transaction.
 type RemediationPhase struct {
 	// Capturable False when this phase's mechanism cannot record pre-state, which is
@@ -4497,6 +4550,9 @@ type ScanSummary struct {
 	Hostname      *string            `json:"hostname,omitempty"`
 	IpAddress     *string            `json:"ip_address,omitempty"`
 	PolicyVersion string             `json:"policy_version"`
+
+	// ProtectedRead Safe stored read summary. Absent means legacy unknown. Counts describe attempted work, not compliance outcomes.
+	ProtectedRead *ProtectedScanRead `json:"protected_read,omitempty"`
 	QueuedAt      time.Time          `json:"queued_at"`
 	RulesError    int                `json:"rules_error"`
 	RulesFail     int                `json:"rules_fail"`

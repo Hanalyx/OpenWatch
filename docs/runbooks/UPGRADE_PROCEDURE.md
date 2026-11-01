@@ -152,6 +152,30 @@ native proof. Registrations and proofs do not expire by age. Do not delete them
 to clear an unresolved attempt. Optional container and platform proof sources
 require a separate reviewed design; they are not available here.
 
+### Scan publication migration
+
+Migration 0076 freezes each existing host's current completed scan as a legacy
+anchor. Its existing timestamp and UUID ordering decides that one anchor. New
+protected scans use retained per-host ticket sequences. Completion timestamps
+remain historical facts and cannot replace the published sequence. Legacy NULL
+read diagnostics stay unknown; the migration invents no execution evidence.
+
+Stop every OpenWatch process before this migration. Do not run an older worker
+against the new schema or mix versions. An older writer cannot maintain the new
+atomic queue, run, history, receipt and publication contract.
+
+Scan heads are retained permanently. Scan history, queue rows, claims and
+receipts have no approved sweep policy, TTL or grace period. Do not prune them
+or reset a publication pointer to retry a scan. A failed or uncertain attempt
+cannot be resolved by repeating its remote commands. Recovery reads its retained
+receipt or retires the stale claim without SSH work.
+
+Downgrade refuses when any scan head, claim, receipt or protected diagnostic
+exists. Legacy anchors alone can prevent it. Do not remove retention guards to
+force rollback. Use the full-stop backup restore procedure for an approved
+rollback, accepting that evidence written after the backup is absent. Applying
+the migration again does not recover lost history or grant rollout approval.
+
 ## Quick upgrade (automatic, recommended)
 
 > **Before you start**

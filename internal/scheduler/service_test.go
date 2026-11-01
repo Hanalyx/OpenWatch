@@ -394,6 +394,31 @@ func TestDispatch_EmitsScheduleUpdated(t *testing.T) {
 			t.Fatalf("Dispatch: %v", err)
 		}
 
+		// Dispatch now stages the schedule event in its transaction. Preserve
+		// every event/detail assertion below and forbid a second async copy.
+		for _, c := range calls {
+			if c.Code == audit.SchedulerScheduleUpdated {
+				t.Fatal("durable schedule event was also emitted asynchronously")
+			}
+		}
+		rows, err := pool.Query(ctx, `SELECT detail FROM audit_events
+			WHERE correlation_id='tick-audit' AND action=$1`, string(audit.SchedulerScheduleUpdated))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for rows.Next() {
+			var detail []byte
+			if err := rows.Scan(&detail); err != nil {
+				rows.Close()
+				t.Fatal(err)
+			}
+			calls = append(calls, emitCall{Code: audit.SchedulerScheduleUpdated, Event: audit.Event{Detail: detail}})
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			t.Fatal(err)
+		}
+
 		// Count scheduler.schedule.updated events. Exactly one per
 		// dispatched host; here that's 1.
 		var schedUpdated int

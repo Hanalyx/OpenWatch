@@ -870,7 +870,7 @@ var Metadata = map[Code]EventMeta{
 		Severity:    SeverityInfo,
 		Description: ``,
 		ActorTypes:  nil,
-		DetailKeys:  nil,
+		DetailKeys:  []string{"host_id", "policy_version", "scan_id"},
 	},
 	ScanCompleted: {
 		Code:        ScanCompleted,
@@ -878,7 +878,7 @@ var Metadata = map[Code]EventMeta{
 		Severity:    SeverityInfo,
 		Description: ``,
 		ActorTypes:  nil,
-		DetailKeys:  []string{"compliance_score", "failed", "passed", "skipped"},
+		DetailKeys:  []string{"compliance_score", "counts", "failed", "host_id", "passed", "policy_version", "reason", "scan_id", "skipped"},
 	},
 	ScanFailed: {
 		Code:        ScanFailed,
@@ -886,7 +886,7 @@ var Metadata = map[Code]EventMeta{
 		Severity:    SeverityError,
 		Description: ``,
 		ActorTypes:  nil,
-		DetailKeys:  []string{"error_code", "error_message"},
+		DetailKeys:  []string{"counts", "error_code", "error_message", "host_id", "policy_version", "reason", "scan_id"},
 	},
 	ScanCancelled: {
 		Code:        ScanCancelled,

@@ -4,7 +4,7 @@
 //
 //	AC-19  TestCommandLine_SudoWrapsAndQuotes
 //	AC-20  TestTrimOneTrailingNewline / TestRun_ExitCodeMapping_SourceInspection
-//	AC-21  TestPutGet_NotSupported / TestKeyPath_OnlyInComments
+//	AC-21  TestPutGet_NotSupported / TestKeyPath_RefusedOwnedRead
 package kensa
 
 import (
@@ -114,26 +114,21 @@ func TestPutGet_NotSupported(t *testing.T) {
 // HostConfig.KeyPath must never be consulted: the in-memory credential
 // is the only auth source. The string "KeyPath" may appear in
 // internal/kensa only inside comments explaining why it is ignored.
-func TestKeyPath_OnlyInComments(t *testing.T) {
+func TestKeyPath_RefusedOwnedRead(t *testing.T) {
 	t.Run("system-kensa-executor/AC-21", func(t *testing.T) {
-		entries, err := os.ReadDir(pkgDir(t))
-		if err != nil {
-			t.Fatalf("read pkg dir: %v", err)
+		f := newOwnedReadFixture(t)
+		op := f.begin(t, PreviewRead)
+		factory, e := newReadFactory(op)
+		if e != nil {
+			t.Fatal(e)
 		}
-		for _, e := range entries {
-			name := e.Name()
-			if !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
-				continue
-			}
-			src := mustReadFile(t, filepath.Join(pkgDir(t), name))
-			for i, line := range strings.Split(src, "\n") {
-				if !strings.Contains(line, "KeyPath") {
-					continue
-				}
-				if !strings.HasPrefix(strings.TrimSpace(line), "//") {
-					t.Errorf("%s:%d references KeyPath outside a comment: %s", name, i+1, strings.TrimSpace(line))
-				}
-			}
+		h := op.hostConfig()
+		h.KeyPath = "/untrusted/private-key"
+		if client, e := factory.Connect(context.Background(), h); e == nil || client != nil || f.auth.Load() != 0 {
+			t.Fatal("caller key path reached authentication", e)
+		}
+		if _, e = op.Finish(); e == nil {
+			t.Fatal("key-path refusal not retained")
 		}
 	})
 }

@@ -18,14 +18,16 @@ import (
 type ObservationConsumer string
 
 const (
-	ObservationDiscovery ObservationConsumer = "discovery"
-	ObservationCollector ObservationConsumer = "collector"
-	ObservationScheduled ObservationConsumer = "scheduled"
-	ObservationBanner    ObservationConsumer = "banner"
+	ObservationDiscovery    ObservationConsumer = "discovery"
+	ObservationCollector    ObservationConsumer = "collector"
+	ObservationScheduled    ObservationConsumer = "scheduled"
+	ObservationBanner       ObservationConsumer = "banner"
+	ObservationKensaScan    ObservationConsumer = "kensa_scan"
+	ObservationKensaPreview ObservationConsumer = "kensa_preview"
 )
 
 func (c ObservationConsumer) valid() bool {
-	return c == ObservationDiscovery || c == ObservationCollector || c == ObservationScheduled || c == ObservationBanner
+	return c == ObservationDiscovery || c == ObservationCollector || c == ObservationScheduled || c == ObservationBanner || c == ObservationKensaScan || c == ObservationKensaPreview
 }
 
 // ObservationSelection selects inventory once, without decrypting material.
@@ -205,7 +207,7 @@ type ObservationDBTX interface {
 	Query(context.Context, string, ...any) (pgx.Rows, error)
 	QueryRow(context.Context, string, ...any) pgx.Row
 }
-type observationDB struct{ tx pgx.Tx }
+type observationDB struct{ tx ObservationDBTX }
 
 func (d observationDB) Exec(c context.Context, q string, a ...any) (pgconn.CommandTag, error) {
 	return d.tx.Exec(c, q, a...)
@@ -236,51 +238,58 @@ func (s *Store) WithObservationWrite(ctx context.Context, o ObservationOrigin, f
 	if s == nil || !o.valid(s) || fn == nil {
 		return ErrInvalid
 	}
+	return s.inTx(ctx, func(tx pgx.Tx) error { return s.WithObservationWriteWith(ctx, tx, o, fn) })
+}
+
+// WithObservationWriteWith validates the origin within the caller's transaction.
+// The caller owns commit, rollback and any scan-specific lock prefix.
+func (s *Store) WithObservationWriteWith(ctx context.Context, tx ObservationDBTX, o ObservationOrigin, fn func(ObservationWrite) error) error {
+	if s == nil || tx == nil || !o.valid(s) || fn == nil {
+		return ErrInvalid
+	}
 	v := o.state
-	return s.inTx(ctx, func(tx pgx.Tx) error {
-		// Discovery's existing scheduling prefix must precede every parent lock.
-		// Its enqueue and retirement transactions use the same prefix.
-		if v.consumer == ObservationDiscovery {
-			if _, e := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, "host.discovery:"+v.endpoint.host.String()); e != nil {
-				return e
-			}
-		}
-		if v.account.valid() {
-			if e := lockUsername(ctx, tx, normalizeUsername(v.account.username)); e != nil {
-				return e
-			}
-		}
-		if e := sudoGuard(ctx, tx, v.endpoint.host, true); e != nil {
+	// Discovery's existing scheduling prefix must precede every parent lock.
+	// Its enqueue and retirement transactions use the same prefix.
+	if v.consumer == ObservationDiscovery {
+		if _, e := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, "host.discovery:"+v.endpoint.host.String()); e != nil {
 			return e
 		}
-		current, e := readObservationEndpoint(ctx, tx, v.endpoint.host, "FOR UPDATE")
-		if e != nil {
+	}
+	if v.account.valid() {
+		if e := lockUsername(ctx, tx, normalizeUsername(v.account.username)); e != nil {
 			return e
 		}
-		w := ObservationWrite{db: observationDB{tx}, origin: o, endpointOK: current == v.endpoint && !current.deleted}
-		if v.account.valid() {
-			a, e := readAccount(ctx, tx, v.account.host, v.account.credential, "FOR SHARE", "FOR SHARE")
-			if e != nil && !errors.Is(e, ErrAccountSnapshotChanged) {
-				return e
-			}
-			w.accountOK = e == nil && a == v.account && w.endpointOK
-		}
-		// Existing policy state is locked before the observation head. Initialization
-		// remains the guarded projection writer's job after origin validation.
-		var policy uuid.UUID
-		e = tx.QueryRow(ctx, `SELECT id FROM credprotect_sudo_host_policy WHERE host_id=$1 FOR UPDATE`, v.endpoint.host).Scan(&policy)
-		if e != nil && !errors.Is(e, pgx.ErrNoRows) {
+	}
+	if e := sudoGuard(ctx, tx, v.endpoint.host, true); e != nil {
+		return e
+	}
+	current, e := readObservationEndpoint(ctx, tx, v.endpoint.host, "FOR UPDATE")
+	if e != nil {
+		return e
+	}
+	w := ObservationWrite{db: observationDB{tx}, origin: o, endpointOK: current == v.endpoint && !current.deleted}
+	if v.account.valid() {
+		a, e := readAccount(ctx, tx, v.account.host, v.account.credential, "FOR SHARE", "FOR SHARE")
+		if e != nil && !errors.Is(e, ErrAccountSnapshotChanged) {
 			return e
 		}
-		var generation int64
-		if e = tx.QueryRow(ctx, `SELECT generation FROM host_observation_heads WHERE host_id=$1 FOR UPDATE`, v.endpoint.host).Scan(&generation); e != nil {
-			return e
-		}
-		if generation < v.generation {
-			return ErrInvalid
-		}
-		return fn(w)
-	})
+		w.accountOK = e == nil && a == v.account && w.endpointOK
+	}
+	// Existing policy state is locked before the observation head. Initialization
+	// remains the guarded projection writer's job after origin validation.
+	var policy uuid.UUID
+	e = tx.QueryRow(ctx, `SELECT id FROM credprotect_sudo_host_policy WHERE host_id=$1 FOR UPDATE`, v.endpoint.host).Scan(&policy)
+	if e != nil && !errors.Is(e, pgx.ErrNoRows) {
+		return e
+	}
+	var generation int64
+	if e = tx.QueryRow(ctx, `SELECT generation FROM host_observation_heads WHERE host_id=$1 FOR UPDATE`, v.endpoint.host).Scan(&generation); e != nil {
+		return e
+	}
+	if generation < v.generation {
+		return ErrInvalid
+	}
+	return fn(w)
 }
 
 // ObservationAccount returns only this store's sealed captured account.

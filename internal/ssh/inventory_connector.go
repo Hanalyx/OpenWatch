@@ -22,7 +22,7 @@ func (c *ProtectedConnector) ConnectInventory(ctx context.Context, r InventoryCo
 		return nil, report, ownedError(credprotect.ErrInvalid)
 	}
 	consumer := r.Origin.Consumer()
-	if r.Use == Liveness && consumer != credprotect.ObservationScheduled || r.Use == General && consumer != credprotect.ObservationDiscovery && consumer != credprotect.ObservationCollector || r.Use != General && r.Use != Liveness {
+	if r.Use == Liveness && consumer != credprotect.ObservationScheduled || r.Use == General && consumer != credprotect.ObservationDiscovery && consumer != credprotect.ObservationCollector && consumer != credprotect.ObservationKensaScan && consumer != credprotect.ObservationKensaPreview || r.Use != General && r.Use != Liveness {
 		return nil, report, ownedError(credprotect.ErrInvalid)
 	}
 	a, e := c.deps.Store.ObservationAccount(r.Origin)

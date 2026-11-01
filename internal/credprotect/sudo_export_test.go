@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Hanalyx/openwatch/internal/credential"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -26,8 +27,24 @@ type SudoTransportFixture struct {
 
 // NewSudoTransportFixture gives one test a Store-local, authenticated fixture source.
 func NewSudoTransportFixture(t *testing.T, ip string, port int) SudoTransportFixture {
+	return newSudoTransportFixture(t, ip, port, "")
+}
+
+// NewKensaKeyTransportFixture adds a synthetic key before evidence is issued.
+// It remains confined to this package's test binary.
+func NewKensaKeyTransportFixture(t *testing.T, ip string, port int, key string) SudoTransportFixture {
+	return newSudoTransportFixture(t, ip, port, key)
+}
+func newSudoTransportFixture(t *testing.T, ip string, port int, key string) SudoTransportFixture {
 	t.Helper()
 	sf := newSudoFixture(t)
+	if key != "" {
+		method := credential.AuthBoth
+		if _, err := credential.NewService(sf.f.pool).Update(context.Background(), credential.UpdateParams{ID: sf.auth.Account().CredentialID(), AuthMethod: &method, PrivateKey: &key}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
 	if _, err := sf.f.pool.Exec(context.Background(), `UPDATE hosts SET ip_address=$2::inet,port=$3 WHERE id=$1`, sf.host, ip, port); err != nil {
 		t.Fatal(err)
 	}

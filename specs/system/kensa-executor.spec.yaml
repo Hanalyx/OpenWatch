@@ -1,7 +1,7 @@
 spec:
   id: system-kensa-executor
   title: Kensa executor wrapper
-  version: "2.11.0"
+  version: "2.12.0"
   status: approved
   tier: 1
 
@@ -109,23 +109,23 @@ spec:
       type: security
       enforcement: error
     - id: C-02
-      description: Credential decryption MUST go through internal/credential.Resolver; no direct AES-GCM calls
+      description: "Protected reads must obtain authentication through the captured account and shared credential-protection connector. Kensa receives no plaintext credential or second resolver. Legacy CredentialBridge remains only for old tests and pending mutation work; no direct AES-GCM calls are allowed in Kensa."
       type: security
       enforcement: error
     - id: C-03
-      description: Per-host concurrency guard MUST prevent two concurrent executor.Run calls for the same host_id; second call returns ErrHostBusy without invoking Kensa
+      description: "Per-host concurrency guards prevent overlapping executor calls for the same host. A second RunRead returns ErrHostBusy without invoking Kensa. Durable scan ownership and publication additionally follow the scan terminal protocol."
       type: technical
       enforcement: error
     - id: C-04
-      description: Per-scan timeout MUST be enforced via context cancellation; default 600s, override via policy.Schedules.ExecutorTimeoutSec
+      description: "One original ReadBudget has a trusted scan ceiling of at most 600 seconds or preview ceiling of at most 60 seconds. Earlier caller deadlines win. Work ends ten seconds before the original end; no setup, network call or engine callback can renew it. Cancellation reaches owned work and the bounded recording tail remains separate."
       type: performance
       enforcement: error
     - id: C-05
-      description: All scan attempts MUST emit scan.started before Kensa invocation and either scan.completed or scan.failed after, with policy_version threaded through audit detail
+      description: "Scan lifecycle audit writes belong to the supplied terminal transaction. Started and completed/failed records retain policy version and stable IDs; no pooled emitter or post-commit audit replay is allowed. Refused pre-engine work cannot claim scan.started."
       type: technical
       enforcement: error
     - id: C-06
-      description: Decrypted credential bytes MUST be zeroed before executor.Run returns (defer secret.Wipe())
+      description: "The owned connector must wipe decrypted authentication material before returning. Protected RunRead receives no credential buffer. Legacy Run tests retain their explicit wipe controls."
       type: security
       enforcement: error
     - id: C-07
@@ -145,15 +145,15 @@ spec:
       type: security
       enforcement: error
     - id: C-11
-      description: Per-host failure backoff state MUST be tracked by the executor; three consecutive failures push next-attempt += 2x current interval up to a 24h ceiling. Backoff state is reported back to the scheduler so subsequent ticks respect it
+      description: "Only a validated genuine host failure may advance the existing backoff ladder. Three failures double the interval up to 24 hours. Protection refusal, cancellation, stale origin and supersession preserve backoff. Updates and queue/run terminal state share one transaction."
       type: security
       enforcement: error
     - id: C-12
-      description: Executor.Run signature MUST be Run(ctx, hostID, policyVersion) — no framework parameter. The Run method MUST load the FULL rule corpus applicable to the host (no framework filter) before invoking Kensa.Scan. Source-inspection enforces (AC-17)
+      description: "Production RunRead accepts context and a sealed ReadOperation, with no framework argument or caller-supplied plaintext. The operation fixes the full loaded corpus before Kensa.Scan. Legacy Run retains its framework-free signature for old tests only."
       type: technical
       enforcement: error
     - id: C-13
-      description: The production scanFunc MUST compose the scan-only Kensa via api.New with pkg/kensa.NewScanner (kensa v0.10.0 — stateless, concurrency-safe shared) and this package's TransportFactory; no engine, store, or signer is constructed for the scan path. The worker subcommand binds it via WithScanFunc(NewProductionScanFunc(...)). unwiredScanFunc may remain ONLY as the test fallback NewExecutor defaults to before binding, annotated as such
+      description: "NewProductionReadFuncs composes scans with api.New, pkg/kensa.NewScanner and the private owned read factory. No engine, store or signer is constructed for scans. Serve and worker bind the new ScanFunc through WithScanFunc and invoke RunRead. LegacyScanFunc and unwiredScanFunc remain test or migration seams and cannot be reached from production scans."
       type: technical
       enforcement: error
     - id: C-14
@@ -161,7 +161,7 @@ spec:
       type: technical
       enforcement: error
     - id: C-15
-      description: The package MUST provide an in-memory SSH transport implementing kensa api.Transport over internal/ssh.Dial (x/crypto, matching every other OpenWatch host-communication path). The TransportFactory resolves the target host's credential per Connect via an injected CredentialResolver, keyed by the host id carried in HostConfig.FleetID; HostConfig.User, when set, overrides the credential username (hosts.username); sudo is downgraded when the effective user is root. HostConfig.KeyPath MUST be ignored — authentication uses the in-memory *credential.Credential only; no key material touches disk. Run MUST wrap the command for privilege escalation when sudo is enabled — `sudo -n sh -c '<cmd>'` for NOPASSWD or `sudo -S -p '' sh -c '<cmd>'` with the credential password on stdin (never argv) per the connection's learned sudo mode (system-connection-profile), single-quote-escaped; a non-zero remote exit code is a valid CommandResult, NOT a transport error. Put and Get MUST return explicit not-implemented errors until remediation needs them (the scan path never calls them); ControlChannelSensitive MUST report false for the scan-only transport
+      description: "Protected read transports implement Kensa Transport over the owned SSH connector. The sealed operation supplies endpoint, account, purpose and original budget; conflicting HostConfig fields refuse before TCP. UID zero requires the reviewed identity probe. Exact catalog selection determines plain or sudo execution. Shell reads require established marker evidence; password use requires existing policy and exact live profiles, with no fallback. Only complete received numeric exit evidence may become CommandResult, including normal negative answers. Put/Get and apply operations refuse and latch failure. ControlChannelSensitive is false and cannot authorize execution."
       type: technical
       enforcement: error
     - id: C-16
@@ -171,7 +171,32 @@ spec:
 
 
     - id: C-17
-      description: "The P6-03a command catalog inventories the pinned engine, full packaged corpus and OpenWatch command sources. Source locks bind exact engine/module/corpus inputs and reviewed entry semantics. A generator is not an approval mechanism. Unknown strings, stale source pins, generated values and forged labels cannot gain password eligibility. Direct password checks/probes are excluded. Source counts distinguish nodes, call sites and runtime coverage. No consumer wiring or production password catalog is approved by this inventory; legacy C-15 transport behavior stays unchanged until consumer integration. OpenWatch provenance names a full source commit. Every listed input must match both that commit and actual candidate bytes. Generated lock/catalog pins are excluded from their own inputs. Changed digests invalidate descriptors/profiles without automatic trust migration."
+      description: "The P6-03a command catalog inventories the pinned engine, full packaged corpus and OpenWatch command sources. Source locks bind exact engine/module/corpus inputs and reviewed entry semantics. A generator is not an approval mechanism. Unknown strings, stale source pins, generated values and forged labels cannot gain password eligibility. Direct password checks/probes are excluded. Source counts distinguish nodes, call sites and runtime coverage. P6-04c admits only reviewed read entries under C-18 through C-23; the inventory itself grants no execution authority. Legacy mutation paths remain separate. OpenWatch provenance names a full source commit. Every listed input must match both that commit and actual candidate bytes. Generated lock/catalog pins are excluded from their own inputs. Changed digests invalidate descriptors/profiles without automatic trust migration."
+      type: technical
+      enforcement: error
+
+    - id: C-18
+      description: "A sealed read operation binds one request, retained account origin, endpoint, rule input and immutable budget. Scan requires its verified queue lease; preview forbids a lease. The operation factory validates all HostConfig fields and permits one owned connection. Setup failure retains only recording authority. Production reads never resolve credentials again."
+      type: technical
+      enforcement: error
+    - id: C-19
+      description: "Commands resolve only through private reviewed catalog entries binding exact bytes, corpus, source provenance, execution form, limits and read intent. Preview is limited to capture entries for its selected rule. Unknown and generated variants refuse before reservation or launch. Direct password checks are unsupported; cached denial cannot become a negative verdict. Root requires the reviewed UID probe. Diagnostic reports retain coverage denominators and refuse ledger overflow at 4096 entries or one MiB."
+      type: technical
+      enforcement: error
+    - id: C-20
+      description: "The first unavailable command latches failure even when Kensa ignores it. Later launches refuse. Finish joins transport and retains Close errors. Preserve errors.Is/As including cancellation, SlotBusy details and recording failures. Incomplete returned results remain data, never current compliance. Nil result and nil error is invalid."
+      type: technical
+      enforcement: error
+    - id: C-21
+      description: "Preview uses a separate protected read factory. Put, Get, apply, rollback and ExecutePlan have no authority. ControlChannelSensitive is only supplementary; exact capture admission enforces read-only behavior. No failed read falls back to a mutation transport."
+      type: technical
+      enforcement: error
+    - id: C-22
+      description: "Use one read budget starting at dequeue or HTTP entry. Scan ceiling is 600 seconds and preview 60 seconds; shorter callers win. Admission ends at the earlier of t0 plus 30 seconds and work deadline. Work ends ten seconds before the total deadline. Loading, guard wait, capture and setup consume that budget. Settlement and final writes share one cumulative ten-second recording allowance. No retry renews time."
+      type: technical
+      enforcement: error
+    - id: C-23
+      description: "Serve and dedicated worker share the process-owned protected services. Both runner paths register scan cancellation immediately after detached dequeue. Stop admits no new work, drains for at most 30 seconds then cancels remaining work, joins transport and bounded recording, and only then closes protection and database resources. No consumer closes the process to cancel work."
       type: technical
       enforcement: error
 
@@ -193,15 +218,15 @@ spec:
       priority: critical
       references_constraints: [C-04]
     - id: AC-05
-      description: A successful scan emits exactly one scan.started before invoking Kensa and exactly one scan.completed after, both carrying policy_version from the job payload.
+      description: "An actual engine invocation records its start instant in the owned diagnostic. Finalization writes one stable scan.started and one completed or failed event atomically with the receipt, retaining policy version. Pre-engine refusal writes no started event. Receipt replay emits no additional audit."
       priority: critical
       references_constraints: [C-05]
     - id: AC-06
-      description: A Kensa-side failure (SSH refused, key invalid, transport error) returns a typed error; executor emits scan.failed with detail.reason set to a short error code from a closed enum. No "framework_unsupported" reason exists — framework is no longer a scan input.
+      description: "Terminal failure diagnostics preserve typed protection reasons, blocking IDs, cancellation and underlying causes. Engine-derived errors cannot replace an earlier refusal. The terminal transaction emits the matching failed audit once, with policy version and stable identity."
       priority: critical
       references_constraints: [C-05]
     - id: AC-07
-      description: After executor.Run returns (success or failure), the in-memory credential buffer is zeroed; verified by reading the buffer post-return.
+      description: "Owned authentication wipes plaintext before connector return on success and failure. RunRead has no plaintext parameter or legacy resolver call. Legacy executor buffer-zeroing controls remain for that test seam."
       priority: critical
       references_constraints: [C-06]
     - id: AC-08
@@ -243,23 +268,23 @@ spec:
       priority: critical
       references_constraints: [C-12]
     - id: AC-18
-      description: Source-inspection — internal/kensa/scanfunc.go composes api.New with pkg/kensa.NewScanner and the package TransportFactory; cmd/openwatch/worker.go binds the executor via WithScanFunc with NewProductionScanFunc; the ScanFunc signature carries no framework parameter; unwiredScanFunc, where present, exists only as the pre-binding test fallback.
+      description: "Source inspection confirms NewProductionReadFuncs composes the scan-only engine with the private read factory. Both production worker paths bind its ScanFunc and call RunRead. No framework/plaintext parameter or reachable legacy read factory remains."
       priority: critical
       references_constraints: [C-13]
     - id: AC-19
-      description: With sudo enabled, the transport rewrites a command C as `sudo -n sh -c '<C>'` (NOPASSWD mode) or, when the connection's learned sudo mode is password, `sudo -S -p '' sh -c '<C>'` with the credential password delivered on stdin and never in argv (see system-connection-profile); embedded single quotes are escaped via the '\'' idiom (a command containing `it's` survives quoting intact); with sudo disabled the command passes through unmodified.
+      description: "Actual protected reads establish UID before root execution, or select an exact shell-marker sudo entry. Negative answers require established execution. Password mode requires policy and separate exact command/verification evidence. Denial never triggers another mode or a legacy adapter."
       priority: critical
       references_constraints: [C-15]
     - id: AC-20
-      description: A remote command exiting non-zero yields (CommandResult{ExitCode:N, Stdout, Stderr}, nil) — not a Go error; transport-level failures (session open, ctx cancellation) yield a non-nil error. Exactly one trailing newline is trimmed from captured stdout and stderr.
+      description: "Complete established command evidence with a received numeric nonzero exit produces a negative CommandResult and nil transport error. Missing status, signal-only exit, truncation, cancellation or unsettled protection returns an error with no fabricated numeric result. Trim exactly one trailing newline per stream."
       priority: critical
       references_constraints: [C-15]
     - id: AC-21
-      description: Put and Get return errors wrapping ErrTransportOpNotSupported naming the operation; ControlChannelSensitive() returns false; Connect never reads HostConfig.KeyPath (source-inspection — the string "KeyPath" appears in internal/kensa only in comments explaining why it is ignored).
+      description: "The protected preview transport refuses Put/Get and retains that refusal for Finish, with zero target mutation. ControlChannelSensitive is false. Nonempty HostConfig.KeyPath or caller-supplied password fields refuse rather than being ignored."
       priority: high
       references_constraints: [C-15]
     - id: AC-22
-      description: TransportFactory.Connect requires a CredentialResolver and a host id in HostConfig.FleetID (nil resolver and malformed FleetID each error before any resolve/dial); HostConfig.User, when set and different, overrides the credential username via a copy — the resolver's cached credential object is never mutated; Sudo is downgraded to false when the effective user is root, and preserved otherwise.
+      description: "The private read factory admits only one Connect for its sealed operation and rejects conflicting target, username, host ID, mode or auth fields before TCP. The captured effective-account override is immutable; A to B to A edits refuse through revisions. Root is established by UID evidence, never by username."
       priority: high
       references_constraints: [C-15]
     - id: AC-23
@@ -271,3 +296,35 @@ spec:
       description: "Real compiled source locks match engine/module checksum, full corpus and OpenWatch source inputs. Real catalog validation/lookup refuses changed pins, unknown/generated strings, unreviewed mappings and forged labels before password admission. Report explicit unsupported coverage; do not infer expanded runtime coverage from static counts. OpenWatch provenance names a full source commit. Every listed input must match both that commit and actual candidate bytes. Generated lock/catalog pins are excluded from their own inputs. Changed digests invalidate descriptors/profiles without automatic trust migration."
       priority: critical
       references_constraints: [C-17]
+    - id: AC-25
+      description: "Two concurrent real operations keep their own IDs, host/credential revisions, username overrides, endpoint, kind and deadline. Conflicting HostConfig, reused Connect and A to B to A edits refuse without retargeting."
+      priority: critical
+      references_constraints: [C-18]
+    - id: AC-26
+      description: "Real entry uses exact compiled source/corpus/variable variant. Unknown or generated text, copied labels, changed pins, forged byte matches and conflicting intent cannot launch or reserve. Supported root and shell controls do run."
+      priority: critical
+      references_constraints: [C-19]
+    - id: AC-27
+      description: "Real v0.10.0 detection consumes an error as false; the outer scan must still fail with the original typed cause. Later Run calls launch nothing; no derived pass or skip becomes current state. Repeat with DetectOS and a check outcome error."
+      priority: critical
+      references_constraints: [C-20]
+    - id: AC-28
+      description: "Real Plan capture uses only the requested rule's reviewed reads. Try a mutation string, Put/Get, apply-capable service reuse and wrong-kind operation. No target mutation occurs. Legitimate uncapturable steps remain explicitly uncapturable."
+      priority: critical
+      references_constraints: [C-21]
+    - id: AC-29
+      description: "Original work expiry retains context.DeadlineExceeded through cancellation bridges; explicit caller cancellation retains context.Canceled. Default 600-second scan and 60-second preview limits are selected at entry; shorter callers win. Loading and waiting consume time. Thirty-second admission never renews, equality refuses and post-Reserve expiry settles. Execution timeout begins at launch."
+      priority: critical
+      references_constraints: [C-22]
+    - id: AC-30
+      description: "Preserve SlotBusy details, blocking IDs, cancellation, transport and recording failure through transport, engine wrapper and Executor. Cleanup or deadline errors cannot erase earlier contention. Partial-plus-error remains nonnil/incomplete; nil-plus-error invents nothing."
+      priority: critical
+      references_constraints: [C-20]
+    - id: AC-31
+      description: "Freeze full rule and variant denominators. Report supported/refused variants, attempts and password writes separately. Ledger overflow fails closed. Real negative output remains negative only with established execution and complete capture."
+      priority: critical
+      references_constraints: [C-19]
+    - id: AC-32
+      description: "Serve and worker production paths use the shared process and new read constructor. Raw Dial, resolver, legacy sudo, aliases or wrapper escapes fail the source guard. Active reads drain before retry/database closure; Kensa ignoring Close cannot hide failure."
+      priority: critical
+      references_constraints: [C-23]

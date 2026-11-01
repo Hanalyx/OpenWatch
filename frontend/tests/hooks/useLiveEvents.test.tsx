@@ -223,3 +223,19 @@ test('frontend-live-events/AC-07 — source-inspect: exactly one new EventSource
   const matches = src.match(/new\s+EventSource\s*\(/g) ?? [];
   expect(matches.length).toBe(1);
 });
+
+// @ac AC-08
+test('frontend-live-events/AC-08 late scan sequences only invalidate current queries', () => {
+  const { es, spy } = mountHook();
+  for (const Sequence of [2, 1, 2]) {
+    es.fire('scan.completed', { HostID: 'h-sequence', Sequence, Pass: Sequence });
+  }
+  const calls = spy.mock.calls.map((call) => call[0]?.queryKey);
+  expect(calls.filter((key) => JSON.stringify(key) === JSON.stringify(['hosts']))).toHaveLength(3);
+  expect(
+    calls.filter((key) => JSON.stringify(key) === JSON.stringify(['host', 'h-sequence'])),
+  ).toHaveLength(3);
+  // The hook has no writer that could apply the stale event counts to the cache.
+  const source = readFileSync(resolve(process.cwd(), 'src/hooks/useLiveEvents.ts'), 'utf8');
+  expect(source).not.toContain('setQueryData');
+});

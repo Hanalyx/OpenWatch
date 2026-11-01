@@ -58,7 +58,11 @@ func productionPlainCatalog() (*plainCatalog, error) {
 		}
 	}
 	entries, _ := inventoryCatalogEntries(pin)
-	return validatePlainCatalog(lock, entries)
+	kensa, _, err := kensaCatalogEntries()
+	if err != nil {
+		return nil, err
+	}
+	return validatePlainCatalog(lock, append(entries, kensa...))
 }
 func (c *plainCatalog) lookup(s ManifestSelection, l ExecutionLimits) (plainEntry, error) {
 	if c == nil {

@@ -1,7 +1,7 @@
 spec:
   id: api-host-compliance
   title: Per-host compliance lens + failed-rules API + fleet scan-queue KPI
-  version: "1.8.0"
+  version: "2.0.0"
   status: approved
   tier: 2
 
@@ -113,7 +113,7 @@ spec:
       type: technical
       enforcement: error
     - id: C-05
-      description: 'v1.1.0 - lens reconciliation: the lens summary counts MUST equal the aggregation of the returned rules array statuses for the same filter (passing = count of status=pass rows, failing = fail, skipped = skipped, error = error, total = len(rules)); categories aggregate the same rows. Constraint note: the full per-host corpus is bounded (~539 rules), so the lens is served by ONE unpaginated query - no pagination in this version.'
+      description: "Current scan_context uses corpus_current_scan. Label, rule IDs, counts and denominator share one read-only repeatable-read snapshot; the compatibility name does not permit a timestamp query. Failed attempts preserve the publication. Duration and active-state fields retain their meanings. Legacy and unchanged field requirements: v1.1.0 - lens reconciliation: the lens summary counts MUST equal the aggregation of the returned rules array statuses for the same filter (passing = count of status=pass rows, failing = fail, skipped = skipped, error = error, total = len(rules)); categories aggregate the same rows. Constraint note: the full per-host corpus is bounded (~539 rules), so the lens is served by ONE unpaginated query - no pagination in this version."
       type: technical
       enforcement: error
 
@@ -164,7 +164,7 @@ spec:
       priority: critical
       references_constraints: [C-04, C-05]
     - id: AC-10
-      description: v1.1.0 - scan_context carries the latest COMPLETED scan_runs row for the host (scan_id = its id, last_scan_at = its finished_at, policy_version = its policy_version); queued/running/failed runs never appear even when newer; a never-scanned host gets last_scan_at=null, scan_id=null, policy_version="" - never an error.
+      description: "Current scan_context uses corpus_current_scan. Label, rule IDs, counts and denominator share one read-only repeatable-read snapshot; the compatibility name does not permit a timestamp query. Failed attempts preserve the publication. Duration and active-state fields retain their meanings. Legacy and unchanged field requirements: v1.1.0 - scan_context carries the latest COMPLETED scan_runs row for the host (scan_id = its id, last_scan_at = its finished_at, policy_version = its policy_version); queued/running/failed runs never appear even when newer; a never-scanned host gets last_scan_at=null, scan_id=null, policy_version=\"\" - never an error."
       priority: critical
       references_constraints: [C-05]
     - id: AC-11
@@ -184,7 +184,7 @@ spec:
       priority: critical
       references_constraints: [C-04, C-05]
     - id: AC-15
-      description: 'v1.2.0 - scan_context.duration_seconds equals finished_at minus started_at of the latest completed run rounded to whole seconds, and is null when started_at is missing; each lens rules[] item carries description resolved from the RuleCatalog trimmed by firstSentence (first ". "-terminated sentence under 160 chars, else a 160-char cut) - empty when no catalog is wired, so the field can only ever carry catalog prose, never stored check output.'
+      description: "Current scan_context uses corpus_current_scan. Label, rule IDs, counts and denominator share one read-only repeatable-read snapshot; the compatibility name does not permit a timestamp query. Failed attempts preserve the publication. Duration and active-state fields retain their meanings. Legacy and unchanged field requirements: v1.2.0 - scan_context.duration_seconds equals finished_at minus started_at of the latest completed run rounded to whole seconds, and is null when started_at is missing; each lens rules[] item carries description resolved from the RuleCatalog trimmed by firstSentence (first \". \"-terminated sentence under 160 chars, else a 160-char cut) - empty when no catalog is wired, so the field can only ever carry catalog prose, never stored check output."
       priority: critical
       references_constraints: [C-02, C-05]
     - id: AC-16
@@ -192,7 +192,7 @@ spec:
       priority: critical
       references_constraints: [C-06]
     - id: AC-17
-      description: 'v1.4.0 - scan_context.scan_state reflects the host''s in-flight run independent of the latest COMPLETED run: a host with a queued run returns scan_state="queued"; a running run returns "running"; a host with only completed/failed runs (or never scanned) returns scan_state null while last_scan_at/scan_id keep tracking the latest COMPLETED run. It is sourced from scanruns.ActiveForHost so a running scan does not disturb last_scan_at.'
+      description: "Current scan_context uses corpus_current_scan. Label, rule IDs, counts and denominator share one read-only repeatable-read snapshot; the compatibility name does not permit a timestamp query. Failed attempts preserve the publication. Duration and active-state fields retain their meanings. Legacy and unchanged field requirements: v1.4.0 - scan_context.scan_state reflects the host's in-flight run independent of the latest COMPLETED run: a host with a queued run returns scan_state=\"queued\"; a running run returns \"running\"; a host with only completed/failed runs (or never scanned) returns scan_state null while last_scan_at/scan_id keep tracking the latest COMPLETED run. It is sourced from scanruns.ActiveForHost so a running scan does not disturb last_scan_at."
       priority: high
       references_constraints: [C-02]
     - id: AC-18

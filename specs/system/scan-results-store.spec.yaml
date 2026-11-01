@@ -1,7 +1,7 @@
 spec:
   id: system-scan-results-store
   title: Durable per-scan results + content-addressed evidence store
-  version: "1.0.0"
+  version: "1.1.0"
   status: approved
   tier: 2
 
@@ -82,6 +82,11 @@ spec:
       type: technical
       enforcement: error
 
+    - id: C-08
+      description: "PersistWith stages all raw evidence and historical result rows in the caller transaction. Hash raw bytes before JSONB normalization and preserve caps and immediate foreign keys. Any later terminal writer failure rolls back history. Conflicting duplicate evidence refuses rather than hiding behind ON CONFLICT."
+      type: technical
+      enforcement: error
+
   acceptance_criteria:
     - id: AC-01
       description: Writer.Persist with N rule results performs exactly one DB transaction and writes N scan_results rows; a mid-batch DB error rolls back the whole batch so zero scan_results rows persist for that scan.
@@ -115,3 +120,7 @@ spec:
       description: Source-inspection — the scan worker calls scanResults.Persist in the scan success path before scanruns.MarkCompleted, and the internal/scanresult writer imports no audit package (no finding.persisted double-emission).
       priority: high
       references_constraints: [C-07]
+    - id: AC-09
+      description: "Real PersistWith hashes raw JSON bytes before normalization, stores all evidence/history with the terminal bundle and rolls back when any later writer fails. No pool exists on the injected writer; conflicting scan/rule evidence refuses."
+      priority: critical
+      references_constraints: [C-08]

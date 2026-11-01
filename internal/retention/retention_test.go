@@ -1747,6 +1747,8 @@ var undecidedTables = []string{
 	"scan_evidence",
 	"scan_results",
 	"scan_runs",
+	"scan_read_claims",
+	"scan_terminal_receipts",
 	"ssh_known_hosts",
 	"sso_identities",
 	"sso_providers",

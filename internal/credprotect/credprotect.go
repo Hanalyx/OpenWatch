@@ -318,7 +318,7 @@ func normalizeUsername(u string) string { return strings.ToLower(strings.TrimSpa
 
 // lockUsername takes the username's lock until tx ends. Every write in this
 // package takes it first.
-func lockUsername(ctx context.Context, tx pgx.Tx, username string) error {
+func lockUsername(ctx context.Context, tx ObservationDBTX, username string) error {
 	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`,
 		"credprotect:"+username); err != nil {
 		return fmt.Errorf("credprotect: lock: %w", err)

@@ -301,7 +301,7 @@ func TestRunSignature_HasNoFrameworkParameter(t *testing.T) {
 }
 
 // @ac AC-18
-// AC-18 (v2.0.0): the ScanFunc type signature has no framework
+// AC-18 (v2.0.0): the LegacyScanFunc type signature has no framework
 // parameter. unwiredScanFunc still exists as a test-only fallback
 // (annotated //nolint:unused) — the production binding via
 // pkg/kensa.Default lands with the worker subcommand.
@@ -311,14 +311,14 @@ func TestScanFunc_HasNoFrameworkParameter(t *testing.T) {
 		if err != nil {
 			t.Fatalf("read executor.go: %v", err)
 		}
-		// Match the ScanFunc type alias.
-		typePattern := regexp.MustCompile(`type ScanFunc func\(([^)]*)\)`)
+		// Match the LegacyScanFunc type alias.
+		typePattern := regexp.MustCompile(`type LegacyScanFunc func\(([^)]*)\)`)
 		m := typePattern.FindStringSubmatch(string(src))
 		if m == nil {
-			t.Fatal("could not locate ScanFunc type definition in executor.go")
+			t.Fatal("could not locate LegacyScanFunc type definition in executor.go")
 		}
 		if strings.Contains(m[1], "framework") {
-			t.Errorf("ScanFunc signature still references 'framework': params=%q (v2.0.0 AC-18 requires removal)", m[1])
+			t.Errorf("LegacyScanFunc signature still references 'framework': params=%q (v2.0.0 AC-18 requires removal)", m[1])
 		}
 		// unwiredScanFunc is allowed to remain but MUST be marked
 		// //nolint:unused — otherwise it would fail the unused linter

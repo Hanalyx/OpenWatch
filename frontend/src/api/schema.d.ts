@@ -1421,6 +1421,10 @@ export interface paths {
          *     a scan does when the host is unreachable. It is not cached: a plan
          *     describes the host as it is now, and a stale preview is worse than none.
          *
+         *     Failure detail includes a closed reason, read_kind preview and coverage
+         *     state. It never includes credentials, native owner identity or blocking
+         *     submission identifiers. A refusal is not a successful empty plan.
+         *
          *     Free core, like the single-rule fix it previews. RBAC:
          *     remediation:read. Spec api-remediation.
          */
@@ -4548,6 +4552,26 @@ export interface components {
             rules_fail: number;
             rules_skipped: number;
             rules_error: number;
+            protected_read?: components["schemas"]["ProtectedScanRead"];
+        };
+        /** @description Safe stored read summary. Absent means legacy unknown. Counts describe attempted work, not compliance outcomes. */
+        ProtectedScanRead: {
+            /** @enum {integer} */
+            version: 1;
+            /** @enum {string} */
+            coverage: "complete" | "unavailable";
+            /** @description Closed failure category; never raw engine text */
+            reason?: string;
+            /** Format: int64 */
+            commands: number;
+            /** Format: int64 */
+            attempts: number;
+            /** Format: int64 */
+            password_writes: number;
+            /** Format: int64 */
+            supported: number;
+            /** Format: int64 */
+            unsupported: number;
         };
         ScanList: {
             scans: components["schemas"]["ScanSummary"][];
@@ -8447,9 +8471,18 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
+            /** @description Protected preview refused by account policy or admission */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
             /**
              * @description The host could not be planned against (unreachable, auth, or sudo).
-             *     The body names which.
+             *     The body carries a closed safe reason without raw engine output.
              */
             502: {
                 headers: {
@@ -8459,8 +8492,17 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description Planning is unavailable because the Kensa rule corpus is not loaded */
+            /** @description Protection, credentials, recording or the pinned Kensa corpus is unavailable */
             503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description The original preview operation deadline expired */
+            504: {
                 headers: {
                     [name: string]: unknown;
                 };

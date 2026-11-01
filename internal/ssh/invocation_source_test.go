@@ -73,9 +73,19 @@ func TestInvocationSourceLock(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if count != 779 || len(files) != count {
+				if count != 779 {
 					t.Fatal("incomplete pinned corpus")
 				}
+				renderers := []string{"api/kensa.go", "internal/detect/detect.go", "internal/detect/osinfo.go", "internal/check/check.go", "internal/handlers/sysctlset/sysctlset.go", "internal/shellcapture/shellcapture.go", "pkg/kensa/rules.go", "internal/varsub/embedded.go", "internal/varsub/embedded/defaults.yml"}
+				for _, path := range renderers {
+					if !files[path] {
+						t.Fatal("missing pinned read renderer", path)
+					}
+				}
+				if len(files) != count+len(renderers) {
+					t.Fatal("unexpected pinned source set")
+				}
+
 			}
 			got, err := sourcePin(source)
 			if err != nil || got != source.Pin {

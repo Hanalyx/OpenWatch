@@ -15,13 +15,13 @@ type ReadBudget struct {
 	parent                                       context.Context
 	work                                         context.Context
 	window                                       AdmissionWindow
-	end, workEnd, final                          time.Time
+	start, end, workEnd, final                   time.Time
 	used                                         time.Duration
 	finished, closed, banner                     bool
 	cancelWork, cancelOperation, cancelRecording context.CancelFunc
 	recording                                    context.Context
-	stopParent                                   func() bool
-	finishTimer, recordTimer                     *time.Timer
+	stopParent, stopWork                         func() bool
+	recordTimer                                  *time.Timer
 }
 
 // NewReadBudget leaves a single recording reserve within the total ceiling.
@@ -56,7 +56,7 @@ func newReadBudget(ctx context.Context, ceiling time.Duration, now func() time.T
 	}
 	work, cancelWork := context.WithDeadline(op, workEnd)
 	record, cancelRecord := context.WithDeadline(context.WithoutCancel(ctx), end)
-	b := &ReadBudget{gate: make(chan struct{}, 1), now: now, parent: ctx, work: work, end: end, workEnd: workEnd, banner: banner, cancelWork: cancelWork, cancelOperation: cancelOp, cancelRecording: cancelRecord, recording: record}
+	b := &ReadBudget{gate: make(chan struct{}, 1), now: now, start: start, parent: ctx, work: work, end: end, workEnd: workEnd, banner: banner, cancelWork: cancelWork, cancelOperation: cancelOp, cancelRecording: cancelRecord, recording: record}
 	b.gate <- struct{}{}
 	admit := start.Add(readAdmissionLimit)
 	if workEnd.Before(admit) {
@@ -64,7 +64,9 @@ func newReadBudget(ctx context.Context, ceiling time.Duration, now func() time.T
 	}
 	b.window = newAdmissionWindow(op, admit, workEnd, now)
 	b.stopParent = context.AfterFunc(ctx, b.FinishWork)
-	b.finishTimer = time.AfterFunc(max(time.Duration(0), workEnd.Sub(start)), b.FinishWork)
+	// Let the work context publish its deadline before closing admission.
+	// An independent timer could win and turn expiry into cancellation.
+	b.stopWork = context.AfterFunc(work, b.FinishWork)
 	return b, nil
 }
 
@@ -184,10 +186,21 @@ func (b *ReadBudget) Close() {
 	if b.stopParent != nil {
 		b.stopParent()
 	}
-	if b.finishTimer != nil {
-		b.finishTimer.Stop()
+	if b.stopWork != nil {
+		b.stopWork()
 	}
 	if b.recordTimer != nil {
 		b.recordTimer.Stop()
 	}
+}
+
+// ReadBounds is original timing metadata, not an admission capability.
+type ReadBounds struct{ Start, Admission, Work, End time.Time }
+
+// Bounds returns the same original deadlines after FinishWork or Close.
+func (b *ReadBudget) Bounds() ReadBounds {
+	if b == nil {
+		return ReadBounds{}
+	}
+	return ReadBounds{Start: b.start, Admission: b.window.value.admitBefore, Work: b.workEnd, End: b.end}
 }

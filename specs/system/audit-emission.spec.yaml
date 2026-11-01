@@ -1,7 +1,7 @@
 spec:
   id: system-audit-emission
   title: Audit event emission
-  version: "1.4.0"
+  version: "1.5.0"
   status: approved
   tier: 1
 
@@ -127,6 +127,11 @@ spec:
         bugs/OW-100.
       type: security
       enforcement: error
+    - id: C-13
+      description: "InsertPreparedWith validates, redacts and clips prepared stable-ID events and stages them using the supplied transaction. Scan terminal audit is durable in the same commit as its receipt; no asynchronous second success emission follows. Rollback and lost-ack replay cannot duplicate events. Bus delivery remains at-most-once attempted and is not an exactly-once audit claim."
+      type: technical
+      enforcement: error
+
   acceptance_criteria:
     - id: AC-01
       description: Codegen produces events.gen.go with one typed constant per event in events.yaml.
@@ -272,3 +277,7 @@ spec:
         is system work.
       priority: high
       references_constraints: [C-12]
+    - id: AC-26
+      description: "Stable prepared event IDs, normal redaction/clipping and the supplied transaction produce one durable audit set. No async success emission on rollback or receipt replay. Lost commit acknowledgment cannot duplicate success."
+      priority: critical
+      references_constraints: [C-13]

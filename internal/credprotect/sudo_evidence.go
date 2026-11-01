@@ -222,7 +222,7 @@ func accountJSON(a AccountSnapshot) sudoAccountJSON {
 	return sudoAccountJSON{a.host, a.credential, a.hostname, a.ip.String(), a.port, a.username, a.hostRevision, a.credentialRevision}
 }
 func jsonBytes(v any) []byte { b, _ := json.Marshal(v); return b }
-func sudoGuard(ctx context.Context, tx pgx.Tx, h uuid.UUID, exclusive bool) error {
+func sudoGuard(ctx context.Context, tx ObservationDBTX, h uuid.UUID, exclusive bool) error {
 	_, err := tx.Exec(ctx, `SELECT openwatch_sudo_policy_guard($1,$2)`, h, exclusive)
 	return err
 }

@@ -59,6 +59,7 @@ import (
 	"github.com/Hanalyx/openwatch/internal/reportschedule"
 	"github.com/Hanalyx/openwatch/internal/retention"
 	"github.com/Hanalyx/openwatch/internal/scanresult"
+	"github.com/Hanalyx/openwatch/internal/scanterminal"
 	compsched "github.com/Hanalyx/openwatch/internal/scheduler"
 	"github.com/Hanalyx/openwatch/internal/secretkey"
 	"github.com/Hanalyx/openwatch/internal/server"
@@ -558,28 +559,22 @@ func cmdServe(cfg *config.Config, _ []string, stdout, stderr *os.File) int {
 		varCatalog = nil
 	}
 
-	scanExecutor := kensa.NewExecutor(worker.NewCredentialBridge(credSvc), audit.Emit)
-	if scanFn, scanErr := kensa.NewProductionScanFunc(kensa.ScanFuncDeps{
-		Pool:        pool,
-		Credentials: credSvc,
-		RulesDir:    scanRulesDir,
-		HostKeyMode: owssh.ModeTOFU,
-		KnownHosts:  knownhosts.NewStore(pool),
-		Variables: func(ctx context.Context) (map[string]string, error) {
-			vars, err := cfgStore.LoadScanVars(ctx)
-			return vars, err
-		},
-		Profiles: connStore,
-		Policy: func(ctx context.Context) (bool, error) {
-			cfg, err := cfgStore.LoadSecurity(ctx)
-			return cfg.AllowCredentialSudoPassword, err
-		},
-	}); scanErr != nil {
-		slog.WarnContext(bootCtx, "kensa scan wiring unavailable — on-demand scans will fail until the kensa-rules package is installed (or OPENWATCH_KENSA_RULES_DIR set)",
-			slog.String("error", scanErr.Error()))
-	} else {
-		scanExecutor = scanExecutor.WithScanFunc(scanFn)
+	readDeps := kensa.ReadDependencies{Process: protection.process, Store: protection.process.Observations(), KnownHosts: knownhosts.NewStore(pool), HostKeyMode: owssh.ModeTOFU, Policy: cfgStore, RulesDir: scanRulesDir, Variables: func(ctx context.Context) (map[string]string, error) {
+		values, err := cfgStore.LoadScanVars(ctx)
+		return values, err
+	}}
+	readCoordinator, err := kensa.NewReadCoordinator(readDeps)
+	if err != nil {
+		slog.ErrorContext(bootCtx, "protected read composition unavailable")
+		return 1
 	}
+	scanFn, remediationPlanFn, err := kensa.NewProductionReadFuncs(readDeps)
+	if err != nil {
+		slog.ErrorContext(bootCtx, "protected Kensa composition unavailable")
+		return 1
+	}
+	scanExecutor := kensa.NewExecutor(nil, audit.Emit).WithScanFunc(scanFn)
+
 	// Adaptive compliance scheduler — v3.0.0 ladder from systemconfig
 	// (scan plan decision #4). Booted like its siblings (intelSched,
 	// discoSched): RunManaged refreshes the config before every 60s
@@ -644,8 +639,7 @@ func cmdServe(cfg *config.Config, _ []string, stdout, stderr *os.File) int {
 	// a durable SQLite store for rollback pre-state — derive a path from the
 	// kensa store env (dev default under the working dir).
 	remExecutor := scanExecutor
-	var remediationPlanFn kensa.PlanFunc
-	if remFn, rbFn, planFn, remErr := kensa.NewProductionRemediateFunc(bootCtx, kensa.RemediateFuncDeps{
+	if remFn, rbFn, _, remErr := kensa.NewProductionRemediateFunc(bootCtx, kensa.RemediateFuncDeps{
 		Pool:        pool,
 		Credentials: credSvc,
 		RulesDir:    scanRulesDir,
@@ -666,7 +660,6 @@ func cmdServe(cfg *config.Config, _ []string, stdout, stderr *os.File) int {
 			slog.String("error", remErr.Error()))
 	} else {
 		remExecutor = remExecutor.WithRemediateFunc(remFn, rbFn)
-		remediationPlanFn = planFn
 	}
 	remediationWorker := worker.NewRemediationWorker(worker.RemediationConfig{
 		Pool:       pool,
@@ -679,18 +672,16 @@ func cmdServe(cfg *config.Config, _ []string, stdout, stderr *os.File) int {
 		Governance: govProjector,
 	})
 
-	scanWorker := worker.NewScanWorker(worker.Config{
-		Pool:        pool,
-		Executor:    scanExecutor,
-		Writer:      remTxWriter,
-		ScanResults: scanresult.NewWriter(pool),
-		QueueKey:    scanQueueKey,
-		Emit:        audit.Emit,
-		Bus:         bus,
-		Sched:       complianceSched,
-		Regressions: notifyfeed.NewProjector(notifFeedStore),
-		Drift:       driftSvc,
-	})
+	terminalStore, err := scanterminal.New(scanterminal.Dependencies{Pool: pool, QueueKey: scanQueueKey, Observations: protection.process.Observations(), History: scanresult.NewWriter(pool), Current: remTxWriter, Schedule: complianceSched, Drift: driftSvc, Feed: notifyfeed.NewProjector(notifFeedStore)})
+	if err != nil {
+		slog.ErrorContext(bootCtx, "scan terminal composition unavailable")
+		return 1
+	}
+	scanWorker, err := worker.NewProtectedScanWorker(worker.Config{Pool: pool, Executor: scanExecutor, QueueKey: scanQueueKey, Emit: audit.Emit, Bus: bus}, readCoordinator, terminalStore)
+	if err != nil {
+		slog.ErrorContext(bootCtx, "protected scan worker unavailable")
+		return 1
+	}
 
 	// Report signing key. Optional: an empty path yields an ephemeral
 	// per-boot key (development) so reports still sign; production sets a
@@ -749,7 +740,7 @@ func cmdServe(cfg *config.Config, _ []string, stdout, stderr *os.File) int {
 		WithVariableCatalog(varCatalog).
 		WithExceptions(exceptionSvc).
 		WithRemediation(remediationSvc).
-		WithRemediationPlan(remediationPlanFn).
+		WithProtectedRemediationPlan(readCoordinator, remediationPlanFn).
 		WithGroups(group.NewService(pool)).
 		WithReports(reportSvc).
 		WithReportSchedules(reportScheduleSvc).

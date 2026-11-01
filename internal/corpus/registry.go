@@ -48,6 +48,7 @@ type Entry struct {
 // Registry is the complete set of exceptions. Three entries, and a fourth
 // should be hard to justify.
 var Registry = []Entry{
+	{Package: "transactionlog", File: "internal/transactionlog/writer_with.go", Function: "Writer.ApplyWith", State: StateRaw, Reason: "The supplied-transaction scan writer must read full prior state before updating corpus membership."},
 	{
 		Package:  "transactionlog",
 		File:     "internal/transactionlog/writer.go",

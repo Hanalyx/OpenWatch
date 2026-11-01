@@ -28,7 +28,7 @@ spec:
   # slice 2), entered as never with the same shared reason: the fingerprint
   # keys identify every password in the protection history, so deleting one
   # would make its records unmatchable. The undecided list is unchanged.
-  version: "1.6.0"
+  version: "1.7.0"
   status: approved
   tier: 1
 
@@ -342,6 +342,11 @@ spec:
       type: technical
       enforcement: error
 
+    - id: C-16
+      description: "Scan history, job_queue, immutable scan claims and terminal receipts remain StateUndecided and unswept with no TTL or grace. Scan heads are StateNever and cannot reset. Database references and guards reject deletion of live, unresolved or referenced records and published runs. This package introduces no history deletion permission. Future pruning needs a separate policy; missing receipt tests assert refusal only. Populated downgrade refuses loss."
+      type: technical
+      enforcement: error
+
   acceptance_criteria:
     - id: AC-01
       description: >
@@ -554,3 +559,7 @@ spec:
       description: "All eight sudo tables retain referenced and unreferenced rows through a real sweep. Their database guards refuse deletion, truncation, immutable edits and epoch resets. Keep all proof and challenge links after live deletion."
       priority: critical
       references_constraints: [C-15]
+    - id: AC-19
+      description: "Real sweep preserves live claims, referenced receipts and StateNever scan heads. Parents, claims and receipts remain StateUndecided with no TTL. Direct deletes of referenced records refuse; hypothetical missing receipts cannot authorize replay. Populated downgrade and raw SQL immutable/order violations refuse."
+      priority: critical
+      references_constraints: [C-16]

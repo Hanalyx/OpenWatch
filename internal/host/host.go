@@ -202,6 +202,11 @@ func (s *Service) GetByID(ctx context.Context, id uuid.UUID) (Host, error) {
 		return Host{}, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	return s.GetByIDWith(ctx, tx, id)
+}
+
+// GetByIDWith loads inventory and observation masks in the caller's snapshot.
+func (s *Service) GetByIDWith(ctx context.Context, tx credprotect.ObservationReader, id uuid.UUID) (Host, error) {
 	const stmt = `
 		SELECT id, hostname, host(ip_address), port,
 		       COALESCE(display_name, ''), COALESCE(description, ''),
@@ -213,7 +218,7 @@ func (s *Service) GetByID(ctx context.Context, id uuid.UUID) (Host, error) {
 		FROM hosts WHERE id = $1 AND deleted_at IS NULL`
 	var h Host
 	var observationRaw []byte
-	err = tx.QueryRow(ctx, stmt, id).Scan(
+	err := tx.QueryRow(ctx, stmt, id).Scan(
 		&h.ID, &h.Hostname, &h.IPAddress, &h.Port,
 		&h.DisplayName, &h.Description,
 		&h.Environment, &h.Tags, &h.GroupID, &h.Username,

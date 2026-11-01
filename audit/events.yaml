@@ -604,12 +604,23 @@ events:
 
   - code: scan.started
     severity: info
+    detail_schema:
+      type: object
+      properties:
+        host_id: {type: string}
+        scan_id: {type: string}
+        policy_version: {type: string}
 
   - code: scan.completed
     severity: info
     detail_schema:
       type: object
       properties:
+        host_id: {type: string}
+        scan_id: {type: string}
+        policy_version: {type: string}
+        reason: {type: string}
+        counts: {type: object}
         compliance_score: {type: number}
         passed: {type: integer}
         failed: {type: integer}
@@ -620,6 +631,11 @@ events:
     detail_schema:
       type: object
       properties:
+        host_id: {type: string}
+        scan_id: {type: string}
+        policy_version: {type: string}
+        reason: {type: string}
+        counts: {type: object}
         error_code: {type: string}
         error_message: {type: string}
 

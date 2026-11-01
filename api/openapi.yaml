@@ -2534,6 +2534,10 @@ paths:
         a scan does when the host is unreachable. It is not cached: a plan
         describes the host as it is now, and a stale preview is worse than none.
 
+        Failure detail includes a closed reason, read_kind preview and coverage
+        state. It never includes credentials, native owner identity or blocking
+        submission identifiers. A refusal is not a successful empty plan.
+
         Free core, like the single-rule fix it previews. RBAC:
         remediation:read. Spec api-remediation.
       x-required-permission: remediation:read
@@ -2558,15 +2562,25 @@ paths:
           content:
             application/json:
               schema: {$ref: '#/components/schemas/ErrorEnvelope'}
+        '409':
+          description: Protected preview refused by account policy or admission
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ErrorEnvelope'}
+        '504':
+          description: The original preview operation deadline expired
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ErrorEnvelope'}
         '502':
           description: |
             The host could not be planned against (unreachable, auth, or sudo).
-            The body names which.
+            The body carries a closed safe reason without raw engine output.
           content:
             application/json:
               schema: {$ref: '#/components/schemas/ErrorEnvelope'}
         '503':
-          description: Planning is unavailable because the Kensa rule corpus is not loaded
+          description: Protection, credentials, recording or the pinned Kensa corpus is unavailable
           content:
             application/json:
               schema: {$ref: '#/components/schemas/ErrorEnvelope'}
@@ -7233,6 +7247,23 @@ components:
         rules_fail:     {type: integer}
         rules_skipped:  {type: integer}
         rules_error:    {type: integer}
+        protected_read:
+          $ref: '#/components/schemas/ProtectedScanRead'
+
+    ProtectedScanRead:
+      type: object
+      description: Safe stored read summary. Absent means legacy unknown. Counts describe attempted work, not compliance outcomes.
+      additionalProperties: false
+      required: [version, coverage, commands, attempts, password_writes, supported, unsupported]
+      properties:
+        version: {type: integer, enum: [1]}
+        coverage: {type: string, enum: [complete, unavailable]}
+        reason: {type: string, description: Closed failure category; never raw engine text}
+        commands: {type: integer, format: int64, minimum: 0}
+        attempts: {type: integer, format: int64, minimum: 0}
+        password_writes: {type: integer, format: int64, minimum: 0}
+        supported: {type: integer, format: int64, minimum: 0}
+        unsupported: {type: integer, format: int64, minimum: 0}
 
     ScanList:
       type: object

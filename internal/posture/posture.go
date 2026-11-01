@@ -63,19 +63,14 @@ const ruleStateCorpus = `
 // both look identical from host_rule_state_current. Only the run itself can say
 // which happened.
 //
-// This is the one place the rollup still has to say "latest completed run" in
-// its own words, and it is unavoidable: the host has NO rule state, so there is
-// no last_scan_id to join through. The scored branches join the id instead.
-// Ordering matches the host_rule_state_current view, scanruns.LatestCompletedForHost
-// and migration 0061.
+// A zero-result publication has no rule row to join through. Use the same
+// retained scan selector as the scored branches and the HTTP label.
 const latestCompletedRun = `
 		SELECT sr.rules_pass, sr.rules_fail, sr.rules_skipped, sr.rules_error,
 		       sr.engine_version,
 		       sr.corpus_identity_status, sr.corpus_version, sr.corpus_digest
 		  FROM scan_runs sr
-		 WHERE sr.host_id = h.id AND sr.status = 'completed'
-		 ORDER BY sr.finished_at DESC NULLS LAST, sr.id DESC
-		 LIMIT 1`
+		 WHERE sr.id = (SELECT scan_id FROM corpus_current_scan(h.id))`
 
 // RollupInterval is the production cadence of the snapshot rollup.
 // Hourly is plenty: the row only needs to be right by midnight, and

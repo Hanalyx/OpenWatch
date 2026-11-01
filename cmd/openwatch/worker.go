@@ -34,6 +34,7 @@ import (
 	"github.com/Hanalyx/openwatch/internal/notifyfeed"
 	"github.com/Hanalyx/openwatch/internal/remediation"
 	"github.com/Hanalyx/openwatch/internal/scanresult"
+	"github.com/Hanalyx/openwatch/internal/scanterminal"
 	"github.com/Hanalyx/openwatch/internal/scheduler"
 	"github.com/Hanalyx/openwatch/internal/secretkey"
 	owssh "github.com/Hanalyx/openwatch/internal/ssh"
@@ -202,7 +203,7 @@ func cmdWorker(cfg *config.Config, args []string, stdout, stderr *os.File) int {
 			slog.String("error", err.Error()))
 	}
 
-	// Wire the scan-job execution chain. The production ScanFunc loads
+	// Wire the scan-job execution chain. The production LegacyScanFunc loads
 	// the kensa-rules corpus once and composes the scan-only Kensa over
 	// the in-memory transport. Host-key policy matches the discovery
 	// transport: TOFU + memory store. Spec system-kensa-executor C-13 /
@@ -216,35 +217,28 @@ func cmdWorker(cfg *config.Config, args []string, stdout, stderr *os.File) int {
 	// override only; using it is warned loudly so it cannot creep into
 	// a production runbook unnoticed.
 	credSvc := credential.NewService(pool)
-	bridge := worker.NewCredentialBridge(credSvc)
 	rulesDir := os.Getenv("OPENWATCH_KENSA_RULES_DIR")
 	if rulesDir != "" {
 		slog.WarnContext(bootCtx, "OPENWATCH_KENSA_RULES_DIR override in use — DEVELOPMENT ONLY; production (especially air-gapped) installs the signed kensa-rules package and must not set this",
 			slog.String("rules_dir", rulesDir))
 	}
 	varStore := systemconfig.NewStore(pool, audit.Emit)
-	scanFn, err := kensa.NewProductionScanFunc(kensa.ScanFuncDeps{
-		Pool:        pool,
-		Credentials: credSvc,
-		RulesDir:    rulesDir,
-		HostKeyMode: owssh.ModeTOFU,
-		KnownHosts:  knownhosts.NewStore(pool),
-		Variables: func(ctx context.Context) (map[string]string, error) {
-			vars, err := varStore.LoadScanVars(ctx)
-			return vars, err
-		},
-		Profiles: connprofile.NewStore(pool),
-		Policy: func(ctx context.Context) (bool, error) {
-			cfg, err := varStore.LoadSecurity(ctx)
-			return cfg.AllowCredentialSudoPassword, err
-		},
-	})
+	readDeps := kensa.ReadDependencies{Process: protection.process, Store: protection.process.Observations(), KnownHosts: knownhosts.NewStore(pool), HostKeyMode: owssh.ModeTOFU, Policy: varStore, RulesDir: rulesDir, Variables: func(ctx context.Context) (map[string]string, error) {
+		values, err := varStore.LoadScanVars(ctx)
+		return values, err
+	}}
+	readCoordinator, err := kensa.NewReadCoordinator(readDeps)
 	if err != nil {
-		slog.ErrorContext(bootCtx, "kensa scan wiring failed — is the kensa-rules package installed (or OPENWATCH_KENSA_RULES_DIR set)?",
-			slog.String("error", err.Error()))
+		slog.ErrorContext(bootCtx, "protected read composition unavailable")
 		return 1
 	}
-	executor := kensa.NewExecutor(bridge, audit.Emit).WithScanFunc(scanFn)
+	scanFn, _, err := kensa.NewProductionReadFuncs(readDeps)
+	if err != nil {
+		slog.ErrorContext(bootCtx, "protected Kensa composition unavailable")
+		return 1
+	}
+	executor := kensa.NewExecutor(nil, audit.Emit).WithScanFunc(scanFn)
+
 	writer := transactionlog.NewWriter(pool, audit.Emit)
 	scanResultsWriter := scanresult.NewWriter(pool)
 
@@ -310,23 +304,16 @@ func cmdWorker(cfg *config.Config, args []string, stdout, stderr *os.File) int {
 	sched.Reload(scheduler.LoadFromConfig(scanCfg), scanCfg.RateLimit,
 		!scanCfg.Enabled || scanCfg.MaintenanceGlobal)
 
-	scanWorker := worker.NewScanWorker(worker.Config{
-		Pool:                 pool,
-		Executor:             executor,
-		Writer:               writer,
-		ScanResults:          scanResultsWriter,
-		QueueKey:             queueKey,
-		PollInterval:         *pollInterval,
-		Emit:                 audit.Emit,
-		Sched:                sched,
-		RemediationProcessor: remediationWorker,
-		Regressions:          notifyfeed.NewProjector(notifFeedStore),
-		// Nil bus: the dedicated worker has no alert router, so the
-		// detector records compliance.drift.detected in the audit log and
-		// publishes nothing. Drift alerts fire for scans completed by
-		// serve's in-process worker. Spec system-drift-detector C-10, C-11.
-		Drift: drift.NewService(pool, audit.Emit, drift.DefaultThresholds(), nil),
-	})
+	terminalStore, err := scanterminal.New(scanterminal.Dependencies{Pool: pool, QueueKey: queueKey, Observations: protection.process.Observations(), History: scanResultsWriter, Current: writer, Schedule: sched, Drift: drift.NewService(pool, audit.Emit, drift.DefaultThresholds(), nil), Feed: notifyfeed.NewProjector(notifFeedStore)})
+	if err != nil {
+		slog.ErrorContext(bootCtx, "scan terminal composition unavailable")
+		return 1
+	}
+	scanWorker, err := worker.NewProtectedScanWorker(worker.Config{Pool: pool, Executor: executor, QueueKey: queueKey, Emit: audit.Emit, PollInterval: *pollInterval, RemediationProcessor: remediationWorker}, readCoordinator, terminalStore)
+	if err != nil {
+		slog.ErrorContext(bootCtx, "protected scan worker unavailable")
+		return 1
+	}
 
 	slog.InfoContext(ctx, "openwatch worker ready",
 		slog.Duration("poll_interval", *pollInterval),

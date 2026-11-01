@@ -393,6 +393,7 @@ func moduleRoot(t *testing.T) string {
 // separate, non-test artifact, and the test below requires the two to
 // agree.
 var pinnedRegistry = []regEntry{
+	{Package: "transactionlog", File: "internal/transactionlog/writer_with.go", Function: "Writer.ApplyWith", State: stateRaw, Reason: "The supplied-transaction scan writer must read full prior state before updating corpus membership."},
 	{
 		Package: "transactionlog", File: "internal/transactionlog/writer.go",
 		Function: "Writer.Apply", State: stateRaw,
@@ -495,6 +496,7 @@ func testRegistryWellFormedAndPinned(t *testing.T) {
 		"internal/drift/service.go:Service.readCurrentCounts",
 		"internal/drift/service.go:Service.reconstructPriorCounts",
 		"internal/transactionlog/writer.go:Writer.Apply",
+		"internal/transactionlog/writer_with.go:Writer.ApplyWith",
 	}
 	var got []string
 	for _, e := range reg {

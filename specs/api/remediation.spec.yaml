@@ -1,7 +1,7 @@
 spec:
   id: api-remediation
   title: Remediation governance - request/approve lifecycle, projected lift, and queued single-rule execute/rollback (OpenWatch Core, free)
-  version: "1.9.0"
+  version: "1.10.0"
   status: approved
   tier: 1
 
@@ -159,6 +159,11 @@ spec:
         queued. Work no user initiated is recorded with actor type system and
         no actor id. An actor is never invented: a nil id is the absence of a
         user, not a user.
+      type: technical
+      enforcement: error
+
+    - id: C-11
+      description: "Authenticated and licensed plan preview uses only protected capture for the selected rule. It cannot mutate through apply-capable backends. Established capture returns the real plan; missing or failed capture never becomes empty 200 success. Safe closed reasons map refusal to 409, unavailable to 503, genuine failure to 502 and operation timeout to 504. Do not expose raw errors, credentials, owner or blocking IDs. HTTP cancellation joins owned work before shared resource closure."
       type: technical
       enforcement: error
 
@@ -467,3 +472,15 @@ spec:
           failure_notifications: [{action: execute, final_status: failed, host: the request's host, rule: audit-sudo-log}]
           host_rule_state_row_for_rule: absent
           job_status: completed
+    - id: AC-22
+      description: "Authenticated real GET plan invokes protected capture and never mutation, even with apply-capable backend. Successful established capture maps the real plan; failed/absent capture returns no empty 200 substitute."
+      priority: critical
+      references_constraints: [C-11]
+    - id: AC-23
+      description: "Refusal 409, unavailable 503, genuine failure 502 and operation timeout 504 carry safe closed reasons. No raw engine text, credentials, native owner or blocking IDs leak. Existing 403/404 and license behavior remain."
+      priority: critical
+      references_constraints: [C-11]
+    - id: AC-24
+      description: "Real TLS request canceled in TCP, handshake, admission wait and capture retains cancellation. No later launch; HTTP drain joins before closing process resources."
+      priority: critical
+      references_constraints: [C-11]

@@ -1,7 +1,7 @@
 spec:
   id: system-scheduler
   title: Adaptive compliance scheduler
-  version: "3.3.0"
+  version: "4.0.0"
   status: approved
   tier: 1
 
@@ -83,7 +83,7 @@ spec:
       type: performance
       enforcement: error
     - id: C-03
-      description: Dispatcher MUST use SELECT ... FOR UPDATE SKIP LOCKED on host_compliance_schedule
+      description: "Dispatch selects bounded unlocked candidates, closes the query, then claims one host FOR UPDATE SKIP LOCKED before its schedule row. Recheck due time, maintenance and scan backoff in a fresh statement under both locks. Enqueue, run insertion, schedule advancement and durable audit use that same transaction. No pooled call, existing queue/run lock, scan head or second host is acquired. Only private new rows may be inserted after the host/schedule locks. Each host commits before the next; return truthful committed counts on later error. Unknown commit cannot cause immediate reenqueuing. Concurrent ticks dispatch each due state once. Tests must prove lock ownership and completion without timeout or deadlock-victim recovery."
       type: technical
       enforcement: error
     - id: C-04
@@ -156,6 +156,15 @@ spec:
         whole interval.
       type: technical
       enforcement: error
+    - id: C-18
+      description: "PersistAfterScanWith uses a supplied terminal transaction and frozen ladder/completion time. A failed bundle, replay or superseded attempt cannot update score, schedule or due time. Return bounded effect data and stage audit in the transaction, without a pooled write or emitter."
+      type: technical
+      enforcement: error
+    - id: C-19
+      description: "Dispatch selects bounded unlocked candidates, closes the query, then claims one host FOR UPDATE SKIP LOCKED before its schedule row. Recheck due time, maintenance and scan backoff in a fresh statement under both locks. Enqueue, run insertion, schedule advancement and durable audit use that same transaction. No pooled call, existing queue/run lock, scan head or second host is acquired. Only private new rows may be inserted after the host/schedule locks. Each host commits before the next; return truthful committed counts on later error. Unknown commit cannot cause immediate reenqueuing. Concurrent ticks dispatch each due state once. Tests must prove lock ownership and completion without timeout or deadlock-victim recovery."
+      type: technical
+      enforcement: error
+
   acceptance_criteria:
     - id: AC-01
       description: 'v3.2.0 - scheduler.LoadFromConfig(systemconfig.ScanConfig) maps all six state minutes into a clamped TierLadder via LoadIntervals (missing tier still defaults to MaxInterval 48h) and derives the version snapshot from the ladder values; two configs with the same ladder produce the same version, an edit that changes any interval changes it. The unknown interval is additionally clamped to no more than the critical interval (see AC-17).'
@@ -170,7 +179,7 @@ spec:
       priority: critical
       references_constraints: [C-02]
     - id: AC-04
-      description: Dispatcher's SELECT uses FOR UPDATE ... SKIP LOCKED (locking only the schedule rows, FOR UPDATE OF s); two concurrent tick processes dispatch disjoint hosts.
+      description: "Two concurrent Dispatch ticks may select the same candidate, but claim host then schedule using SKIP LOCKED. A locked recheck prevents duplicate due-state dispatch. No transaction holds two hosts or waits on a pooled write. Both complete without timeout or deadlock recovery."
       priority: critical
       references_constraints: [C-03]
     - id: AC-05
@@ -336,3 +345,11 @@ spec:
         or excluded on the scan row alone.
       priority: critical
       references_constraints: [C-17]
+    - id: AC-24
+      description: "Freeze ladder and completion time. A failed terminal callback cannot update score/next due time. Replayed and superseded receipts cannot reset or roll back schedule data."
+      priority: critical
+      references_constraints: [C-18]
+    - id: AC-25
+      description: "Real Dispatch versus Finalize uses host-before-schedule and no pooled writes. Concurrent ticks, multiple hosts, locked eligibility recheck, atomic enqueue/run/audit, partial committed counts and failed insertion controls pass without timeout or deadlock recovery."
+      priority: critical
+      references_constraints: [C-19]

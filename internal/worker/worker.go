@@ -61,14 +61,16 @@ type ReportRenderer interface {
 }
 
 type Worker struct {
-	pool        *pgxpool.Pool
-	stop        chan struct{}
-	wg          sync.WaitGroup
-	discovery   HostDiscoveryRunner
-	scanProc    *ScanWorker
-	remProc     *RemediationWorker
-	reportProc  ReportRenderer
-	concurrency int
+	readSupervisor *ReadSupervisor
+	stopOnce       sync.Once
+	pool           *pgxpool.Pool
+	stop           chan struct{}
+	wg             sync.WaitGroup
+	discovery      HostDiscoveryRunner
+	scanProc       *ScanWorker
+	remProc        *RemediationWorker
+	reportProc     ReportRenderer
+	concurrency    int
 }
 
 // New constructs a Worker bound to the given pool. Call Start to begin
@@ -151,6 +153,15 @@ func (w *Worker) WithReportProcessor(rp ReportRenderer) *Worker {
 // immediately. Safe to call once per Worker. Each loop claims jobs
 // independently (SKIP LOCKED), so up to w.concurrency jobs run at once.
 func (w *Worker) Start(ctx context.Context) {
+	if w.scanProc != nil && w.scanProc.reads != nil {
+		var err error
+		w.readSupervisor, err = NewReadSupervisor(ctx, 30*time.Second)
+		if err != nil {
+			slog.ErrorContext(ctx, "worker read supervisor unavailable", "error", err)
+			return
+		}
+		ctx = w.readSupervisor.DequeueContext()
+	}
 	n := w.concurrency
 	if n < 1 {
 		n = 1
@@ -164,12 +175,16 @@ func (w *Worker) Start(ctx context.Context) {
 // Stop signals the loop to exit and waits for the in-flight drain (if
 // any) to complete.
 func (w *Worker) Stop() {
-	select {
-	case <-w.stop:
-	default:
+	w.stopOnce.Do(func() {
+		if w.readSupervisor != nil {
+			w.readSupervisor.StopClaims()
+		}
 		close(w.stop)
-	}
+	})
 	w.wg.Wait()
+	if w.readSupervisor != nil {
+		w.readSupervisor.Join()
+	}
 }
 
 func (w *Worker) loop(parentCtx context.Context) {
@@ -193,7 +208,20 @@ func (w *Worker) loop(parentCtx context.Context) {
 // onto a fresh worker context; the caller-loop ctx is not used as
 // parent (per system-job-queue AC-04 / C-02).
 func (w *Worker) drainOnce(parentCtx context.Context) {
+	if w.scanProc != nil && w.scanProc.reads != nil && w.readSupervisor == nil {
+		return
+	}
 	for {
+		select {
+		case <-w.stop:
+			return
+		default:
+		}
+		if w.readSupervisor != nil {
+			if _, err := w.scanProc.terminal.RetireOne(parentCtx); err != nil && parentCtx.Err() == nil {
+				slog.WarnContext(parentCtx, "abandoned scan retirement incomplete", "error", err)
+			}
+		}
 		// parentCtx is used only for cancellation propagation on the
 		// Dequeue call itself, NOT as the parent of the worker ctx.
 		job, workerCtx, err := queue.Dequeue(parentCtx, w.pool)
@@ -205,7 +233,16 @@ func (w *Worker) drainOnce(parentCtx context.Context) {
 				slog.String("err", err.Error()))
 			return
 		}
-		w.process(workerCtx, job)
+		if job.JobType == ScanJobType && w.readSupervisor != nil {
+			scope, e := w.readSupervisor.Claim(workerCtx, job, w.scanProc.ProtectedScanCeiling())
+			if e != nil {
+				slog.ErrorContext(parentCtx, "scan scope registration failed", "error", e)
+				return
+			}
+			w.scanProc.ProcessScan(scope, job)
+		} else {
+			w.process(workerCtx, job)
+		}
 	}
 }
 

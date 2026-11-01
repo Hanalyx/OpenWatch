@@ -12,8 +12,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
-
-	"github.com/Hanalyx/openwatch/internal/scanruns"
 )
 
 // Sentinel errors for the read surface; handlers map these to 404.
@@ -52,26 +50,7 @@ type ScanSummary struct {
 	RulesFail     int
 	RulesSkipped  int
 	RulesError    int
-}
-
-func summaryFromRun(r *scanruns.Run) ScanSummary {
-	s := ScanSummary{
-		ScanID:        r.ID,
-		HostID:        r.HostID,
-		Status:        string(r.Status),
-		TriggerSource: string(r.TriggerSource),
-		QueuedAt:      r.QueuedAt,
-		StartedAt:     r.StartedAt,
-		FinishedAt:    r.FinishedAt,
-		PolicyVersion: r.PolicyVersion,
-	}
-	if r.Counts != nil {
-		s.RulesPass = r.Counts.Pass
-		s.RulesFail = r.Counts.Fail
-		s.RulesSkipped = r.Counts.Skipped
-		s.RulesError = r.Counts.Error
-	}
-	return s
+	ProtectedRead *ProtectedReadSummary
 }
 
 // RuleResult is one row of the scan-detail list. It deliberately carries
@@ -166,25 +145,29 @@ func (rd *Reader) ListByHost(ctx context.Context, hostID uuid.UUID, limit int, c
 // host row (the FK is ON DELETE RESTRICT, so this is unexpected) leaves the
 // label fields empty rather than failing the scan read.
 func (rd *Reader) GetScan(ctx context.Context, scanID uuid.UUID) (ScanSummary, error) {
-	run, err := scanruns.Get(ctx, rd.pool, scanID)
-	if errors.Is(err, scanruns.ErrNotFound) {
+
+	var s ScanSummary
+	var pass, fail, skipped, errored *int
+	var raw []byte
+	var reason string
+	// One statement keeps status, counts and diagnostics on the same snapshot.
+	err := rd.pool.QueryRow(ctx, `SELECT r.id,r.host_id,r.status,r.trigger_source,
+ r.queued_at,r.started_at,r.finished_at,COALESCE(r.policy_version,''),
+ r.rules_pass,r.rules_fail,r.rules_skipped,r.rules_error,r.protected_read,
+ COALESCE(r.failure_reason,''),COALESCE(h.hostname,''),COALESCE(host(h.ip_address),'')
+ FROM scan_runs r LEFT JOIN hosts h ON h.id=r.host_id WHERE r.id=$1`, scanID).Scan(
+		&s.ScanID, &s.HostID, &s.Status, &s.TriggerSource, &s.QueuedAt, &s.StartedAt, &s.FinishedAt,
+		&s.PolicyVersion, &pass, &fail, &skipped, &errored, &raw, &reason, &s.Hostname, &s.IPAddress)
+	if errors.Is(err, pgx.ErrNoRows) {
 		return ScanSummary{}, ErrScanNotFound
 	}
 	if err != nil {
-		return ScanSummary{}, err
+		return ScanSummary{}, fmt.Errorf("scanresult: scan summary: %w", err)
 	}
-	s := summaryFromRun(run)
-	var hostname, ip string
-	// host(ip_address) renders the inet as plain text (no /netmask), matching
-	// how internal/host formats it; COALESCE keeps a NULL hostname/IP as "".
-	err = rd.pool.QueryRow(ctx,
-		`SELECT COALESCE(hostname, ''), COALESCE(host(ip_address), '') FROM hosts WHERE id = $1`,
-		s.HostID).Scan(&hostname, &ip)
-	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		return ScanSummary{}, fmt.Errorf("scanresult: resolve host label: %w", err)
+	if pass != nil && fail != nil && skipped != nil && errored != nil {
+		s.RulesPass, s.RulesFail, s.RulesSkipped, s.RulesError = *pass, *fail, *skipped, *errored
 	}
-	s.Hostname = hostname
-	s.IPAddress = ip
+	s.ProtectedRead = protectedReadSummary(raw, s.Status, reason)
 	return s, nil
 }
 

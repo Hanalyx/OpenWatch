@@ -343,18 +343,19 @@ func (s *Service) computeAttestation(ctx context.Context, q queryer, hostIDs []u
 		return AttestationContent{}, fmt.Errorf("report: attestation host count: %w", err)
 	}
 
-	// Latest completed scan per active in-scope host.
+	// The retained current publication per active in-scope host.
 	scanQ := `
-		SELECT DISTINCT ON (sr.host_id) sr.host_id, sr.id, sr.finished_at
-		  FROM scan_runs sr
-		  JOIN hosts h ON h.id = sr.host_id
+		SELECT sr.host_id, sr.id, sr.finished_at
+		  FROM hosts h
+		  CROSS JOIN LATERAL corpus_current_scan(h.id) selected
+		  JOIN scan_runs sr ON sr.id = selected.scan_id
 		 WHERE sr.status = 'completed' AND sr.finished_at IS NOT NULL AND h.deleted_at IS NULL`
 	scanArgs := []any{}
 	if hostIDs != nil {
 		scanQ += " AND sr.host_id = ANY($1)"
 		scanArgs = append(scanArgs, hostIDs)
 	}
-	scanQ += " ORDER BY sr.host_id, sr.finished_at DESC"
+	scanQ += " ORDER BY sr.host_id"
 	rows, err := q.Query(ctx, scanQ, scanArgs...)
 	if err != nil {
 		return AttestationContent{}, fmt.Errorf("report: attestation scans: %w", err)

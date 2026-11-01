@@ -185,7 +185,7 @@ type RemediateFuncDeps struct {
 // root-owned state and therefore needs the same credential resolution and sudo
 // policy. One composition with three closures beats two services that must be
 // kept in agreement about how to reach a host.
-func NewProductionRemediateFunc(ctx context.Context, deps RemediateFuncDeps) (RemediateFunc, RollbackFunc, PlanFunc, error) {
+func NewProductionRemediateFunc(ctx context.Context, deps RemediateFuncDeps) (RemediateFunc, RollbackFunc, LegacyPlanFunc, error) {
 	rules, err := pkgkensa.LoadRules(deps.RulesDir, nil, nil)
 	if err != nil {
 		return nil, nil, nil, fmt.Errorf("kensa: load rule corpus: %w", err)

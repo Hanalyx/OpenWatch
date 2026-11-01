@@ -38,8 +38,44 @@
       "version": "v0.10.0",
       "module_h1": "XU+zsKvJLrXfOZPvv/A5vz1DaPPFXfVeT0rUnCpGwKU=",
       "commit": "",
-      "pin": "kensa:v0.10.0:module-h1:XU+zsKvJLrXfOZPvv/A5vz1DaPPFXfVeT0rUnCpGwKU=:corpus-sha256:9c0557378cacd85d7d5a1942faf5f2ced54cb2b058e80511fab86974d12912b0",
+      "pin": "kensa:v0.10.0:module-h1:XU+zsKvJLrXfOZPvv/A5vz1DaPPFXfVeT0rUnCpGwKU=:corpus-sha256:edcb203a9be6f6eff8ab5e8649177c02d092cd80aa337b1fae325cf3007d8712",
       "files": [
+        {
+          "path": "api/kensa.go",
+          "sha256": "e40fc4bfa7810cfbca5ef77910e95c9b756f8ecd3872a097c2475399fefbce12"
+        },
+        {
+          "path": "internal/check/check.go",
+          "sha256": "e153bbb5f015de244d6ebdae077a8812dd3a9b49d2a9b28635d9b39009bb9174"
+        },
+        {
+          "path": "internal/detect/detect.go",
+          "sha256": "5e2183f65c82066873a4dced658b1107877cfa6dfc254838d6771887484cbe42"
+        },
+        {
+          "path": "internal/detect/osinfo.go",
+          "sha256": "19db8ba01a3dfc9b3a03ddfa51f0b4e0fdccb9e4620ab8902dc315d87e357333"
+        },
+        {
+          "path": "internal/handlers/sysctlset/sysctlset.go",
+          "sha256": "3279fae7e488ab066c259327d7e4c9cbf387538766c4a64c32bdb540eede1b7f"
+        },
+        {
+          "path": "internal/shellcapture/shellcapture.go",
+          "sha256": "7afd93e8c1465652b18a73dac61ccd4d93b3115e102179d26ddcbc7a23d6bdcb"
+        },
+        {
+          "path": "internal/varsub/embedded.go",
+          "sha256": "a5873da1db43083bc88053c4d326b9b4747bfd30343e99d9a5a6cc93409c1df2"
+        },
+        {
+          "path": "internal/varsub/embedded/defaults.yml",
+          "sha256": "22b65413e1d92024176fda50aa2d13323e1cc09e3fb9fd9c33414f74399e0a64"
+        },
+        {
+          "path": "pkg/kensa/rules.go",
+          "sha256": "0e2b3c888b887e2013260432c9bc7bbeba48ac4d6397a66348276754ddad417d"
+        },
         {
           "path": "rules/access-control/accounts-locked-no-shell.yml",
           "sha256": "2bf168a9cb9fb660e7e7563fa706d12eb9d865d0f546d3b4796641fd8940d0d1"

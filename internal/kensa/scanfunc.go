@@ -1,4 +1,4 @@
-// Production ScanFunc — the live Kensa.Scan binding.
+// Production LegacyScanFunc — the live Kensa.Scan binding.
 //
 // The chain: kensa.LoadRules (once, at construction) -> per-scan host
 // lookup -> Kensa.Scan over the in-memory TransportFactory -> field
@@ -9,7 +9,7 @@
 // short-circuit + wipe contract, specs AC-07/AC-09/AC-15), while the
 // TransportFactory re-resolves the full credential inside Connect —
 // the bridge's bytes alone cannot authenticate (no username, no
-// passphrase, no password fallback). The ScanFunc therefore ignores
+// passphrase, no password fallback). The LegacyScanFunc therefore ignores
 // the bridge's plain bytes.
 //
 // Construction: kensa v0.3.2's scan-only composition —
@@ -44,7 +44,7 @@ import (
 	owssh "github.com/Hanalyx/openwatch/internal/ssh"
 )
 
-// scanService is the slice of kensa's surface the ScanFunc consumes.
+// scanService is the slice of kensa's surface the LegacyScanFunc consumes.
 // *api.Kensa satisfies it; tests inject fakes.
 type scanService interface {
 	Scan(ctx context.Context, host kensaapi.HostConfig, rules []*kensaapi.Rule, opts ...kensaapi.RunOption) (*kensaapi.ScanResult, error)
@@ -91,12 +91,12 @@ type ScanFuncDeps struct {
 
 // NewProductionScanFunc loads the rule corpus once at construction
 // (built-in defaults; LoadRules merges caller vars over BuiltInVars)
-// and returns the ScanFunc the worker binds via WithScanFunc. When
+// and returns the LegacyScanFunc the worker binds via WithLegacyScanFunc. When
 // deps.Variables is wired, each scan checks the operator override set
 // and re-loads the corpus only when it changed (a fingerprint
 // comparison; reload failures keep the last-good corpus so a disk
 // blip never bricks scanning).
-func NewProductionScanFunc(deps ScanFuncDeps) (ScanFunc, error) {
+func NewProductionScanFunc(deps ScanFuncDeps) (LegacyScanFunc, error) {
 	rules, err := pkgkensa.LoadRules(deps.RulesDir, nil, nil)
 	if err != nil {
 		return nil, fmt.Errorf("kensa: load rule corpus: %w", err)

@@ -19,12 +19,14 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"time"
 
 	"github.com/google/uuid"
 	openapitypes "github.com/oapi-codegen/runtime/types"
 
 	"github.com/Hanalyx/openwatch/internal/audit"
 	"github.com/Hanalyx/openwatch/internal/auth"
+	"github.com/Hanalyx/openwatch/internal/credprotect"
 	"github.com/Hanalyx/openwatch/internal/host"
 	"github.com/Hanalyx/openwatch/internal/kensa"
 	"github.com/Hanalyx/openwatch/internal/queue"
@@ -491,56 +493,74 @@ func (h *handlers) emitRemediationActQueued(ctx context.Context, r *http.Request
 // host has since left, which is exactly the mistake Kensa's PlanStaleError
 // exists to prevent on the execute side.
 func (h *handlers) GetRemediationPlan(w http.ResponseWriter, r *http.Request, rid openapitypes.UUID) {
-	if denied := auth.EnforcePermission(w, r, auth.RemediationRead); denied {
+	ceiling := 60 * time.Second
+	if h.readCoordinator != nil {
+		ceiling = h.readCoordinator.Ceiling(kensa.PreviewRead)
+	}
+	budget, err := credprotect.NewReadBudget(r.Context(), ceiling)
+	if err != nil {
+		writePlanFailure(w, err)
+		return
+	}
+	defer budget.Close()
+	if auth.EnforcePermission(w, r, auth.RemediationRead) {
 		return
 	}
 	if !h.remediationSvcReady(w) {
 		return
 	}
-	ctx := r.Context()
+	ctx := budget.WorkContext()
 	req, err := h.remediationSvc.Get(ctx, uuid.UUID(rid))
+	if ctx.Err() != nil {
+		writePlanFailure(w, ctx.Err())
+		return
+	}
 	if mapRemediationErr(w, err) {
 		return
 	}
-	if h.remediationPlan == nil {
-		// Not an empty plan. An empty preview reads as "this fix does
-		// nothing", which is a different and much worse claim than "we cannot
-		// tell you yet".
-		writeError(w, http.StatusServiceUnavailable, "remediation.plan_unavailable", "server",
-			"planning needs the Kensa rule corpus, which is not loaded on this deployment", false)
+	if h.remediationPlan == nil || h.readCoordinator == nil || h.protection == nil || !h.readCoordinator.UsesObservationStore(h.protection.Observations()) {
+		writeError(w, http.StatusServiceUnavailable, "remediation.plan_unavailable", "server", "protected preview is unavailable on this deployment", false)
 		return
 	}
-
-	plan, reason, planErr := h.remediationPlan(ctx, req.HostID, req.RuleID)
-	if planErr != nil {
-		// Planning reaches the host, so its failures are the host's, not the
-		// server's. Name which one rather than returning a bare 502.
-		writeError(w, http.StatusBadGateway, "remediation.plan_failed", "server",
-			planFailureMessage(reason, planErr), true)
+	operation, err := h.readCoordinator.BeginWithBudget(r.Context(), kensa.ReadRequest{ID: uuid.New(), HostID: req.HostID, RuleID: req.RuleID, Kind: kensa.PreviewRead}, budget)
+	if operation != nil {
+		defer operation.Close()
+	}
+	var plan *kensa.RemediationPlan
+	if err == nil {
+		plan, _, err = h.remediationPlan(operation.WorkContext(), operation)
+	}
+	if operation != nil {
+		if _, finishErr := operation.Finish(); finishErr != nil {
+			err = finishErr
+		}
+	}
+	if err == nil && plan == nil {
+		err = kensa.ErrKensaInternal
+	}
+	if err != nil {
+		writePlanFailure(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, toAPIPlan(plan))
-}
-
-// planFailureMessage turns a Kensa failure reason into something an operator
-// can act on. The reasons are the same ones a scan reports, because planning
-// takes the same path to the host.
-func planFailureMessage(reason kensa.FailureReason, err error) string {
-	switch reason {
-	case kensa.ReasonHostKeyUnknown:
-		return "the host's SSH key is not trusted yet, so planning could not connect"
-	case kensa.ReasonCredentialDecryptionFailed:
-		return "the stored credential for this host could not be decrypted"
-	case kensa.ReasonHostBusy:
-		return "the host is already running a scan or remediation; try again shortly"
-	case kensa.ReasonTimeout:
-		return "planning timed out reaching the host, so its current state is unknown"
-	default:
-		// Includes ReasonKensaError. Planning reads root-owned state over
-		// SSH, so an unreachable host, a refused login and a refused sudo all
-		// land here; the wrapped error carries which.
-		return "could not plan against the host: " + err.Error()
+	var projected api.RemediationPlan
+	err = operation.Record(func(record context.Context) error {
+		return h.protection.Observations().WithObservationWrite(record, operation.Origin(), func(origin credprotect.ObservationWrite) error {
+			if !origin.AccountValid() || !origin.EndpointValid() {
+				return credprotect.ErrAccountSnapshotChanged
+			}
+			projected = toAPIPlan(plan)
+			return record.Err()
+		})
+	})
+	if err != nil {
+		writePlanFailure(w, err)
+		return
 	}
+	if err = r.Context().Err(); err != nil {
+		writePlanFailure(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, projected)
 }
 
 func toAPIPlan(p *kensa.RemediationPlan) api.RemediationPlan {

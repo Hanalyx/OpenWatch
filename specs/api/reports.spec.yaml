@@ -1,7 +1,7 @@
 spec:
   id: api-reports
   title: Reports library - immutable, signed, point-in-time compliance artifacts (four kinds)
-  version: "1.19.0"
+  version: "2.0.0"
   status: approved
   tier: 2
 
@@ -336,31 +336,7 @@ spec:
       type: technical
       enforcement: error
     - id: C-13
-      description: >-
-        v1.7.0 (Phase B1) - The attestation kind is the auditor/GRC bulk
-        evidence path. Generate (kind=attestation) FREEZES which completed
-        scan attests each in-scope active host - the latest as of generation
-        time - as the snapshot's AttestationContent {framework, hosts_total,
-        hosts_attested, attested:[{host_id, scan_id, scanned_at}], rollup};
-        it does NOT copy the bulk rows. Because scan_results are immutable,
-        the snapshot is point-in-time while staying small (inline JSONB, no
-        blob needed). v1.11.0: the headline compliance rollup is FROZEN into
-        the content at generation time - rollup {score_pct, total_checks,
-        passing, failing, skipped, errored, top_failing, provenance} -
-        computed once by aggregate queries over the frozen scans
-        (framework-lensed), so it is part of the signed content and the
-        in-app view, the PDF cover, and the signature all show the same
-        numbers (the PDF reads the frozen rollup; a pre-rollup snapshot is
-        recomputed on the fly for back-compat). The CSV face (C-10)
-        reconstructs one row per (host, rule)
-        from those frozen scans' scan_results - hostname, ip, os, rule_id,
-        status, severity, framework_refs, evidence_sha256, scanned_at -
-        applying the snapshot's framework lens (framework_refs ? key) to
-        narrow the rows (not which hosts are attested). Each cell is
-        csvSafe-guarded (CWE-1236); the export is capped at a large row
-        limit with a trailing disclosure row when truncated. The CSV is
-        cached in report_faces like the PDF. Signing (C-11) applies the same
-        way (the AttestationContent is the signed canonical content).
+      description: "New attestations freeze corpus_current_scan selections at generation time. Protected sequence wins over timestamps. Previously frozen scan IDs, signed content, hashes and exported faces remain unchanged. Legacy and unchanged field requirements: v1.7.0 (Phase B1) - The attestation kind is the auditor/GRC bulk         evidence path. Generate (kind=attestation) FREEZES which completed         scan attests each in-scope active host - the latest as of generation         time - as the snapshot's AttestationContent {framework, hosts_total,         hosts_attested, attested:[{host_id, scan_id, scanned_at}], rollup};         it does NOT copy the bulk rows. Because scan_results are immutable,         the snapshot is point-in-time while staying small (inline JSONB, no         blob needed). v1.11.0: the headline compliance rollup is FROZEN into         the content at generation time - rollup {score_pct, total_checks,         passing, failing, skipped, errored, top_failing, provenance} -         computed once by aggregate queries over the frozen scans         (framework-lensed), so it is part of the signed content and the         in-app view, the PDF cover, and the signature all show the same         numbers (the PDF reads the frozen rollup; a pre-rollup snapshot is         recomputed on the fly for back-compat). The CSV face (C-10)         reconstructs one row per (host, rule)         from those frozen scans' scan_results - hostname, ip, os, rule_id,         status, severity, framework_refs, evidence_sha256, scanned_at -         applying the snapshot's framework lens (framework_refs ? key) to         narrow the rows (not which hosts are attested). Each cell is         csvSafe-guarded (CWE-1236); the export is capped at a large row         limit with a trailing disclosure row when truncated. The CSV is         cached in report_faces like the PDF. Signing (C-11) applies the same         way (the AttestationContent is the signed canonical content)."
       type: technical
       enforcement: error
     - id: C-14
@@ -689,17 +665,7 @@ spec:
       priority: high
       references_constraints: [C-12]
     - id: AC-19
-      description: >-
-        v1.7.0 - Generate(kind=attestation) over a host with a completed
-        scan + two scan_results (r1 cis, r2 cis+stig) produces a signed
-        attestation snapshot (kind=attestation, title "Framework
-        Attestation") whose AttestationContent has hosts_total 1,
-        hosts_attested 1, and the frozen scan id. Its csv face is text/csv
-        with the header + an r1 and r2 row, cached as a report_faces 'ready'
-        row; a framework=stig-scoped attestation's csv contains r2 but not
-        r1. csv is ErrInvalidFace on an executive (pdf is kind-dispatched
-        and valid for both kinds, see AC-21); an unknown kind is
-        ErrInvalidKind.
+      description: "New attestations freeze corpus_current_scan selections at generation time. Protected sequence wins over timestamps. Previously frozen scan IDs, signed content, hashes and exported faces remain unchanged. Legacy and unchanged field requirements: v1.7.0 - Generate(kind=attestation) over a host with a completed         scan + two scan_results (r1 cis, r2 cis+stig) produces a signed         attestation snapshot (kind=attestation, title \"Framework         Attestation\") whose AttestationContent has hosts_total 1,         hosts_attested 1, and the frozen scan id. Its csv face is text/csv         with the header + an r1 and r2 row, cached as a report_faces 'ready'         row; a framework=stig-scoped attestation's csv contains r2 but not         r1. csv is ErrInvalidFace on an executive (pdf is kind-dispatched         and valid for both kinds, see AC-21); an unknown kind is         ErrInvalidKind."
       priority: critical
       references_constraints: [C-13]
     - id: AC-20

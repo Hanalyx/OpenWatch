@@ -11,14 +11,14 @@ import (
 	"github.com/google/uuid"
 )
 
-// PlanFunc previews what remediating one rule on one host would do, without
+// LegacyPlanFunc previews what remediating one rule on one host would do, without
 // changing anything.
 //
 // This is the half of the operator's question that the transaction journal
 // cannot answer. The journal explains a fix after it ran; a plan explains one
 // before it does. Kensa's Plan connects to the host, captures pre-state and
 // returns the apply steps, the validators and the rollback plan, all read-only.
-type PlanFunc func(ctx context.Context, hostID uuid.UUID, ruleID string) (*RemediationPlan, FailureReason, error)
+type LegacyPlanFunc func(ctx context.Context, hostID uuid.UUID, ruleID string) (*RemediationPlan, FailureReason, error)
 
 // RemediationPlan is the OpenWatch-side view of a kensa Plan.
 //
@@ -89,7 +89,7 @@ type planService interface {
 	Plan(ctx context.Context, host kensaapi.HostConfig, rule *kensaapi.Rule) (*kensaapi.Plan, error)
 }
 
-func makePlan(deps RemediateFuncDeps, corpus *corpusCache, svc planService) PlanFunc {
+func makePlan(deps RemediateFuncDeps, corpus *corpusCache, svc planService) LegacyPlanFunc {
 	return func(ctx context.Context, hostID uuid.UUID, ruleID string) (*RemediationPlan, FailureReason, error) {
 		target, err := loadScanHost(ctx, deps.Pool, hostID)
 		if err != nil {
