@@ -23,12 +23,18 @@ import (
 )
 
 func sudoTestClient(t *testing.T, handler gossh.Handler) *cryptossh.Client {
+	return sudoTestClientWithChannel(t, handler, nil)
+}
+func sudoTestClientWithChannel(t *testing.T, handler gossh.Handler, channel gossh.ChannelHandler) *cryptossh.Client {
 	t.Helper()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
 	server := &gossh.Server{Handler: handler, PasswordHandler: func(gossh.Context, string) bool { return true }}
+	if channel != nil {
+		server.ChannelHandlers = map[string]gossh.ChannelHandler{"session": channel}
+	}
 	_, key, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
 		t.Fatal(err)

@@ -109,19 +109,32 @@ func (p *AttemptPolicy) Reserve(ctx context.Context, r Request, need Requirement
 	var last error
 	var detail OperationRecovery
 	churn := 0
+	// Preserve a confirmed contention when its own admission bound ends. A
+	// separately canceled caller or an earlier caller deadline still wins.
+	failed := func(err error) (Submission, error) {
+		cause := errors.Join(last, err)
+		var report *OperationRecovery
+		if last != nil {
+			report = &detail
+		}
+		if errors.Is(last, ErrSlotBusy) && (errors.Is(err, context.DeadlineExceeded) || errors.Is(err, ErrAdmissionWindowExpired)) && w.contentionWindowExpired(ctx) {
+			return Submission{}, NewAttemptFailure(FailureSlotBusy, cause, report)
+		}
+		if caller := w.checkParent(ctx); caller != nil {
+			return Submission{}, NewAttemptFailure(RefusalReason(caller), errors.Join(cause, caller), report)
+		}
+		if last != nil && w.remaining() <= 0 {
+			return Submission{}, NewAttemptFailure(RefusalReason(last), cause, report)
+		}
+		return Submission{}, NewAttemptFailure(RefusalReason(err), cause, report)
+	}
 	for {
 		if e = w.CheckStart(admission); e != nil {
-			if caller := w.checkParent(ctx); caller != nil {
-				return Submission{}, NewAttemptFailure(RefusalReason(caller), errors.Join(last, caller), &detail)
-			}
-			if last != nil {
-				return Submission{}, NewAttemptFailure(RefusalReason(last), errors.Join(last, e), &detail)
-			}
-			return Submission{}, NewAttemptFailure(RefusalReason(e), e, nil)
+			return failed(e)
 		}
 		st, err := p.store.Status(admission, r.Authentication)
 		if err != nil {
-			return Submission{}, NewAttemptFailure(RefusalReason(err), err, nil)
+			return failed(err)
 		}
 		kind, err := chooseAttempt(st, need)
 		if err != nil {
@@ -138,6 +151,9 @@ func (p *AttemptPolicy) Reserve(ctx context.Context, r Request, need Requirement
 		if err == nil {
 			return sub, nil
 		}
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, ErrAdmissionWindowExpired) {
+			return failed(err)
+		}
 		last = err
 		switch {
 		case errors.Is(err, ErrVerifying) || errors.Is(err, ErrNotVerifying):
@@ -148,7 +164,7 @@ func (p *AttemptPolicy) Reserve(ctx context.Context, r Request, need Requirement
 		case errors.Is(err, ErrSlotBusy):
 			fresh, se := p.store.Status(admission, r.Authentication)
 			if se != nil {
-				return Submission{}, NewAttemptFailure(RefusalReason(se), se, nil)
+				return failed(se)
 			}
 			selected, se := chooseAttempt(fresh, need)
 			if se != nil {
@@ -187,13 +203,7 @@ func (p *AttemptPolicy) Reserve(ctx context.Context, r Request, need Requirement
 			continue
 		}
 		if err = p.pause(admission, pause); err != nil {
-			if caller := w.checkParent(ctx); caller != nil {
-				return Submission{}, NewAttemptFailure(RefusalReason(caller), errors.Join(last, caller), &detail)
-			}
-			if w.remaining() <= 0 && last != nil {
-				return Submission{}, NewAttemptFailure(RefusalReason(last), errors.Join(last, err), &detail)
-			}
-			return Submission{}, NewAttemptFailure(RefusalReason(err), errors.Join(last, err), &detail)
+			return failed(err)
 		}
 		delay = min(delay*2, 5*time.Second)
 	}

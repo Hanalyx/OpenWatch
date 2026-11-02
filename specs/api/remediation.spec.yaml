@@ -167,6 +167,31 @@ spec:
       type: technical
       enforcement: error
 
+    - id: C-12
+      description: "Error plus committed-looking partial result records evidence and authoritative failure. No executed/rolled_back success, rule pass or success event. Unknown empty journal uses may-have-changed copy. Finish(nil) cannot erase a captured semantic engine error after complete commands; a dropped or edited partial view changes no evidence."
+      type: technical
+      enforcement: error
+    - id: C-13
+      description: "Two workers/processes, duplicate signed jobs, panic, lost entry reply, missing result, queue reclaims and restart never invoke an entered engine twice. A receipt read cannot mint another permit."
+      type: technical
+      enforcement: error
+    - id: C-14
+      description: "Concurrent same-target rollbacks cannot both enter. Only the explicit request/host/rule target is used. Partial/error/raw rollback evidence remains. Zero reversible steps or failed restore never becomes rolled_back. Original apply journal is unchanged."
+      type: technical
+      enforcement: error
+    - id: C-15
+      description: "Every writer/affected-row failure rolls back the entire terminal bundle. Identical retry and lost commit acknowledgment resolve from exact input and stored decision; conflicting retry refuses and never calls engine. Stale account/endpoint after freeze retains history, suppresses projection and commits the exact stale decision; matching replay ignores later edits."
+      type: technical
+      enforcement: error
+    - id: C-16
+      description: "Grants, v2 HMAC fields, actor type, fixed target, atomic intent/queue/audit and duplicate behavior are checked. Legacy v1 and missing metadata cannot launch; existing settlements/proofs remain usable."
+      type: technical
+      enforcement: error
+    - id: C-17
+      description: "Actual stored summaries keep failed/unknown/not_recorded distinct. Cancellation cannot erase not_recorded. Existing NULL is unknown. Safe 409/503 and unchanged free-core grants leak no raw evidence, native owner, fingerprint or submission IDs. Stale disposition/primary and origin reasons come from the committed decision even when rollback keeps an older executed/staged lifecycle."
+      type: technical
+      enforcement: error
+
   acceptance_criteria:
     - id: AC-01
       description: 'Approval is conditional on the remediation track. A free-core Request (requiresApproval=false) is AUTO-APPROVED: it inserts an approved row (host_id, rule_id, requested_by, optional scan_run_id and projected-lift snapshot, reviewed_at set, reviewed_by NULL, an auto-approved review_note) and emits remediation.requested then remediation.approved. A requiresApproval=true Request (the licensed bulk/auto track) inserts pending_approval instead. A second Request for the same host+rule while one is open (pending_approval/approved/dry_run_complete/executing) returns ErrDuplicateOpen; an empty rule_id returns ErrInvalidInput; a fresh Request after the prior one reached a terminal state succeeds'
@@ -189,15 +214,15 @@ spec:
       priority: critical
       references_constraints: [C-05, C-03]
     - id: AC-06
-      description: 'Execute/rollback are FREE core: a caller WITH remediation:execute executing an approved request gets 202 and a remediation job is enqueued. A free-core request is auto-approved, so it executes directly with no separate approval step. A caller LACKING remediation:execute is 403; executing a non-approved (pending_approval) request is 409; rolling back (remediation:rollback) a request that is not rollback-eligible is 409 (eligibility is Status.RollbackEligible - executed OR staged - never a literal equality with executed; see AC-09). No remediation act endpoint returns 402. :dry-run returns 501. request/approve/reject and the GET reads return their normal status codes.'
+      description: 'Execute/rollback are FREE core: a caller WITH remediation:execute executing an approved request gets 202 and one v2 remediation action/job when the reviewed dependency and exact mutation catalog are available. With no admitted production variant or accepted dependency the endpoint returns safe 503 and enqueues nothing. A free-core request is auto-approved, so it executes directly with no separate approval step. A caller LACKING remediation:execute is 403; executing a non-approved (pending_approval) request is 409; rolling back (remediation:rollback) a request that is not rollback-eligible is 409 (eligibility is Status.RollbackEligible - executed OR staged - never a literal equality with executed; see AC-09). No remediation act endpoint returns 402. :dry-run returns 501. request/approve/reject and the GET reads return their normal status codes.'
       priority: critical
       references_constraints: [C-06]
     - id: AC-07
-      description: 'Worker execution path: a queued remediation job with a valid HMAC drives an approved request approved -> executing -> executed when the executor returns a committed transaction, writes a remediation_transactions journal row (kensa_txn_id, phase_result=committed), and flips the rule to pass in host_rule_state (the compliance score moves). A committed run that the executor reports as errored, or a host-side failure, transitions the request to failed and writes no flip. A job whose payload HMAC does not verify is dead-lettered (queue.Fail) with scheduler.job.hmac_rejected and no executor invocation.'
+      description: 'Protected worker execution path: a queued v2 action with a verified HMAC, live bound claim and unique private entry permit drives an approved request approved -> executing -> executed only when the sealed engine result and error, complete command evidence and authoritative timely settlements establish success. It writes a remediation_transactions journal row (kensa_txn_id, phase_result=committed), and flips the rule to pass in host_rule_state (the compliance score moves). A committed run that the executor reports as errored, or a host-side failure, transitions the request to failed and writes no flip. A job whose payload HMAC does not verify is rejected under its lease with scheduler.job.hmac_rejected and no executor invocation.'
       priority: critical
       references_constraints: [C-08]
     - id: AC-08
-      description: 'Per-host remediation serialization: HostHasExecuting(host) reports whether a request is in the executing state on the host; RevertToApproved(id) returns an executing request to approved (and is ErrWrongState otherwise). The worker uses these plus a backoff requeue (queue.EnqueueAfter) so a second concurrent execute/rollback on a busy host requeues and retries once the host frees, instead of colliding on the per-host SSH guard and being marked failed.'
+      description: 'Per-host remediation serialization: HostHasExecuting(host) reports whether a request is in the executing state on the host; RevertToApproved(id) returns an executing request to approved (and is ErrWrongState otherwise). The protected worker safely defers the same leased action/job for known pre-entry host contention, preserving the original bounds. It never requeues or re-enters after an entry attempt or post-entry account contention. Legacy state helpers cannot reset an owned request or entered queue row.'
       priority: high
     - id: AC-09
       description: >
@@ -484,3 +509,27 @@ spec:
       description: "Real TLS request canceled in TCP, handshake, admission wait and capture retains cancellation. No later launch; HTTP drain joins before closing process resources."
       priority: critical
       references_constraints: [C-11]
+    - id: AC-22
+      description: "Error plus committed-looking partial result records evidence and authoritative failure. No executed/rolled_back success, rule pass or success event. Unknown empty journal uses may-have-changed copy. Finish(nil) cannot erase a captured semantic engine error after complete commands; a dropped or edited partial view changes no evidence."
+      priority: critical
+      references_constraints: [C-12]
+    - id: AC-23
+      description: "Two workers/processes, duplicate signed jobs, panic, lost entry reply, missing result, queue reclaims and restart never invoke an entered engine twice. A receipt read cannot mint another permit."
+      priority: critical
+      references_constraints: [C-13]
+    - id: AC-24
+      description: "Concurrent same-target rollbacks cannot both enter. Only the explicit request/host/rule target is used. Partial/error/raw rollback evidence remains. Zero reversible steps or failed restore never becomes rolled_back. Original apply journal is unchanged."
+      priority: critical
+      references_constraints: [C-14]
+    - id: AC-25
+      description: "Every writer/affected-row failure rolls back the entire terminal bundle. Identical retry and lost commit acknowledgment resolve from exact input and stored decision; conflicting retry refuses and never calls engine. Stale account/endpoint after freeze retains history, suppresses projection and commits the exact stale decision; matching replay ignores later edits."
+      priority: critical
+      references_constraints: [C-15]
+    - id: AC-26
+      description: "Grants, v2 HMAC fields, actor type, fixed target, atomic intent/queue/audit and duplicate behavior are checked. Legacy v1 and missing metadata cannot launch; existing settlements/proofs remain usable."
+      priority: critical
+      references_constraints: [C-16]
+    - id: AC-27
+      description: "Actual stored summaries keep failed/unknown/not_recorded distinct. Cancellation cannot erase not_recorded. Existing NULL is unknown. Safe 409/503 and unchanged free-core grants leak no raw evidence, native owner, fingerprint or submission IDs. Stale disposition/primary and origin reasons come from the committed decision even when rollback keeps an older executed/staged lifecycle."
+      priority: critical
+      references_constraints: [C-17]

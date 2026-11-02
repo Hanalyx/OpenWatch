@@ -30,6 +30,7 @@ import (
 	"github.com/Hanalyx/openwatch/internal/notification"
 	"github.com/Hanalyx/openwatch/internal/notifyfeed"
 	"github.com/Hanalyx/openwatch/internal/policy"
+	"github.com/Hanalyx/openwatch/internal/protectedmutation"
 	"github.com/Hanalyx/openwatch/internal/queue"
 	"github.com/Hanalyx/openwatch/internal/remediation"
 	"github.com/Hanalyx/openwatch/internal/report"
@@ -113,6 +114,7 @@ type handlers struct {
 	// projected lift). Set via (*Server).WithRemediation; nil makes the
 	// remediation endpoints 503. Spec api-remediation.
 	remediationSvc *remediation.Service
+	mutationStore  *protectedmutation.Store
 	// remediationPlan previews what a fix would do, without changing the host.
 	// Nil when the Kensa rule corpus is unavailable, which makes the plan
 	// endpoint 503 rather than pretending the preview is empty. Spec

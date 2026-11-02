@@ -6683,6 +6683,8 @@ components:
       type: object
       required: [id, host_id, rule_id, status, requested_by, requested_at]
       properties:
+        protected_mutation:
+          $ref: '#/components/schemas/ProtectedMutationSummary'
         id:           {type: string, format: uuid}
         host_id:      {type: string, format: uuid}
         host_name:
@@ -6763,6 +6765,23 @@ components:
             order.
           type: array
           items: {$ref: '#/components/schemas/RemediationPreState'}
+
+    ProtectedMutationSummary:
+      type: object
+      additionalProperties: false
+      required: [version, kind, disposition, reason, origin_disposition, progress, unresolved]
+      properties:
+        version: {type: integer, enum: [1]}
+        kind: {type: string, enum: [apply, rollback]}
+        disposition:
+          type: string
+          enum: [queued, in_progress, completed, not_started, failed, progress_unknown, recording_unknown, not_recorded, restored, rollback_failed, stale_origin]
+        reason: {type: string}
+        origin_disposition:
+          type: string
+          enum: [not_applicable, current, account_changed, endpoint_changed]
+        progress: {type: string, enum: [not_started, reported, unknown]}
+        unresolved: {type: boolean}
 
     RemediationPlan:
       description: |
@@ -7667,7 +7686,7 @@ components:
       required: [scan_id, status, queued_at]
       properties:
         scan_id:   {type: string, format: uuid, description: scan_runs.id == queue job id == transactions.scan_id}
-        status:    {type: string, enum: [queued]}
+        status:    {type: string, enum: [queued], x-enum-varnames: [ScanRunQueuedStatusQueued]}
         queued_at: {type: string, format: date-time}
 
     HostSelectionScanRequest:

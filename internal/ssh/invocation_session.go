@@ -183,7 +183,7 @@ func (s *SudoCommandSession) Run(ctx context.Context, i SudoInvocation, password
 // Verify runs only the built-in fresh password check.
 func (s *SudoCommandSession) Verify(ctx context.Context, v SudoVerification, password credprotect.PreparedAuthentication) (SudoVerificationResult, error) {
 	r, err := s.execute(ctx, v.invocation, password, true)
-	return SudoVerificationResult{Stdout: r.Stdout, Stderr: r.Stderr, ExitStatus: r.ExitStatus, Complete: r.Complete, PromptSeen: r.PromptSeen, PasswordSent: r.PasswordSent, Attempt: r.Attempt}, err
+	return SudoVerificationResult{InvocationDigest: r.InvocationDigest, Execution: r.Execution, Stdout: r.Stdout, Stderr: r.Stderr, ExitStatus: r.ExitStatus, Complete: r.Complete, PromptSeen: r.PromptSeen, PasswordSent: r.PasswordSent, Attempt: r.Attempt}, err
 }
 func (s *SudoCommandSession) execute(ctx context.Context, i SudoInvocation, password credprotect.PreparedAuthentication, verify bool) (SudoExecutionResult, error) {
 	if err := s.checkInvocation(i, verify); err != nil {
@@ -217,6 +217,7 @@ func (s *SudoCommandSession) executeContexts(admissionCtx, workCtx context.Conte
 	if err := s.checkInvocation(i, verify); err != nil {
 		return result, err
 	}
+	result.InvocationDigest = i.Digest()
 	if !s.busy.CompareAndSwap(false, true) {
 		return result, ErrInvalidInvocation
 	}
@@ -269,7 +270,14 @@ func (s *SudoCommandSession) executeContexts(admissionCtx, workCtx context.Conte
 		}
 		result.Attempt = ProtectedResult{Reserved: true, Submission: sub.ID, Kind: sub.Kind}
 	}
-	ctx, cancel := context.WithTimeout(workCtx, timeout)
+	ctx, cancel := context.WithCancel(workCtx)
+	if mutationLaunchClock(workCtx) && !sub.Deadline.IsZero() {
+		cancel()
+		ctx, cancel = context.WithDeadline(workCtx, sub.Deadline)
+	} else if !mutationLaunchClock(workCtx) {
+		cancel()
+		ctx, cancel = context.WithTimeout(workCtx, timeout)
+	}
 	defer cancel()
 	fence := func(stage credprotect.FenceStage) error {
 		if err := s.deps.Protection.Fence(ctx, sub.ID, stage, password); err != nil {
@@ -285,9 +293,9 @@ func (s *SudoCommandSession) executeContexts(admissionCtx, workCtx context.Conte
 		err = fence(credprotect.FenceSudoLaunch)
 	}
 	if err == nil {
-		x, err = invocationExecWithStart(ctx, s.client, *i.data, passwordMode, verify, window, func() (string, error) {
-			if err := fence(credprotect.FenceSudoPrompt); err != nil {
-				return "", err
+		x, err = invocationExecWithSecretContext(ctx, s.client, *i.data, passwordMode, verify, window, func(secretCtx context.Context) (string, error) {
+			if err := s.deps.Protection.Fence(secretCtx, sub.ID, credprotect.FenceSudoPrompt, password); err != nil {
+				return "", sudoAdmissionError(err)
 			}
 			return material, nil
 		})

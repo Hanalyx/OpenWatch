@@ -114,7 +114,7 @@ func runOwnedRead(ctx context.Context, o *ReadOperation, d ReadDependencies, kin
 
 // WithScanFunc binds the protected read seam without changing legacy test hooks.
 func (e *Executor) WithScanFunc(fn ScanFunc) *Executor {
-	return &Executor{credential: e.credential, emit: e.emit, clock: e.clock, scanFunc: e.scanFunc, readScanFunc: fn, remediateFunc: e.remediateFunc, rollbackFunc: e.rollbackFunc}
+	return &Executor{credential: e.credential, emit: e.emit, clock: e.clock, scanFunc: e.scanFunc, readScanFunc: fn, remediateFunc: e.remediateFunc, rollbackFunc: e.rollbackFunc, mutationCoordinator: e.mutationCoordinator}
 }
 
 // RunRead never resolves credentials or emits terminal effects. The transaction

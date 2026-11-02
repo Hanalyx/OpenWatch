@@ -1,7 +1,7 @@
 spec:
   id: system-ssh-connectivity
   title: SSH connectivity check against resolved credentials
-  version: "1.12.0"
+  version: "1.13.0"
   status: approved
   tier: 2
 
@@ -363,6 +363,15 @@ spec:
 
     - id: C-26
       description: "Kensa scan and preview require a same-store sealed observation origin with the exact consumer and General use. Both authentication legs use that account. Commands use exact read catalogs, chosen execution mode and complete exit evidence. Direct password checks refuse; cached denial is unavailable. Finish serializes and joins commands and retains connection poisoning and Close errors. No raw production read constructor is reachable."
+      type: technical
+      enforcement: error
+
+    - id: C-27
+      description: "A real DB reservation expires before TCP/command start. No launch occurs; original submission settles through the existing rules. No invented untransmittable/native proof or protection-state change. Real TCP/SSH cancellation, signal-only status, output truncation and lost status preserve typed causes, poison/join the client and stop queued calls. Secret transmission and settlement counts are exact."
+      type: technical
+      enforcement: error
+    - id: C-28
+      description: "Delayed session/admission setup consumes Work but not command execution timeout. The per-command clock starts at launch and cannot extend Work. Zero time at the launch boundary refuses."
       type: technical
       enforcement: error
 
@@ -810,3 +819,15 @@ spec:
       description: "A delayed command and a second Run serialize on one connection. Cancellation/lost status poisons it and joins active work; queued calls never launch. Correct Close is idempotent and retained by Finish."
       priority: critical
       references_constraints: [C-26]
+    - id: AC-71
+      description: "A real DB reservation expires before TCP/command start. No launch occurs; original submission settles through the existing rules. No invented untransmittable/native proof or protection-state change."
+      priority: critical
+      references_constraints: [C-27]
+    - id: AC-72
+      description: "Real TCP/SSH cancellation, signal-only status, output truncation and lost status preserve typed causes, poison/join the client and stop queued calls. Secret transmission and settlement counts are exact."
+      priority: critical
+      references_constraints: [C-27]
+    - id: AC-73
+      description: "Delayed session/admission setup consumes Work but not command execution timeout. The per-command clock starts at launch and cannot extend Work. Zero time at the launch boundary refuses."
+      priority: critical
+      references_constraints: [C-28]

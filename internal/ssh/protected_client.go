@@ -15,7 +15,7 @@ import (
 // ProtectedClient owns all use of one connection. It exposes no raw sessions,
 // stdin or callbacks and starts no background lifecycle component.
 type ProtectedClient struct {
-	budget    *credprotect.ReadBudget
+	budget    ownedBudget
 	raw       *cryptossh.Client
 	account   credprotect.AccountSnapshot
 	deps      ProtectedDependencies
@@ -203,7 +203,7 @@ func (c *ProtectedClient) RunSudo(ctx context.Context, selection ManifestSelecti
 			return result, ownedError(e)
 		}
 		raw, e := verify.executeOwned(ctx, v.invocation, password, true, w)
-		vr := SudoVerificationResult{Stdout: raw.Stdout, Stderr: raw.Stderr, ExitStatus: raw.ExitStatus, Complete: raw.Complete, PromptSeen: raw.PromptSeen, PasswordSent: raw.PasswordSent, Attempt: raw.Attempt}
+		vr := SudoVerificationResult{InvocationDigest: raw.InvocationDigest, Execution: raw.Execution, Stdout: raw.Stdout, Stderr: raw.Stderr, ExitStatus: raw.ExitStatus, Complete: raw.Complete, PromptSeen: raw.PromptSeen, PasswordSent: raw.PasswordSent, Attempt: raw.Attempt}
 		result.Verification = &vr
 		e = c.completedSudo(ctx, raw, e)
 		obsolete := e != nil && !vr.Attempt.Reserved && errors.Is(e, credprotect.ErrNotVerifying)
@@ -276,7 +276,7 @@ func (c *ProtectedClient) VerifySudoPassword(ctx context.Context, limits Executi
 		return result, ownedError(e)
 	}
 	raw, e := s.executeOwned(ctx, v.invocation, password, true, w)
-	result = SudoVerificationResult{Stdout: raw.Stdout, Stderr: raw.Stderr, ExitStatus: raw.ExitStatus, Complete: raw.Complete, PromptSeen: raw.PromptSeen, PasswordSent: raw.PasswordSent, Attempt: raw.Attempt}
+	result = SudoVerificationResult{InvocationDigest: raw.InvocationDigest, Execution: raw.Execution, Stdout: raw.Stdout, Stderr: raw.Stderr, ExitStatus: raw.ExitStatus, Complete: raw.Complete, PromptSeen: raw.PromptSeen, PasswordSent: raw.PasswordSent, Attempt: raw.Attempt}
 	e = c.completedSudo(ctx, raw, e)
 	if e != nil {
 		return result, e

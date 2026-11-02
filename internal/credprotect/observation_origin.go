@@ -18,16 +18,18 @@ import (
 type ObservationConsumer string
 
 const (
-	ObservationDiscovery    ObservationConsumer = "discovery"
-	ObservationCollector    ObservationConsumer = "collector"
-	ObservationScheduled    ObservationConsumer = "scheduled"
-	ObservationBanner       ObservationConsumer = "banner"
-	ObservationKensaScan    ObservationConsumer = "kensa_scan"
-	ObservationKensaPreview ObservationConsumer = "kensa_preview"
+	ObservationDiscovery     ObservationConsumer = "discovery"
+	ObservationCollector     ObservationConsumer = "collector"
+	ObservationScheduled     ObservationConsumer = "scheduled"
+	ObservationBanner        ObservationConsumer = "banner"
+	ObservationKensaScan     ObservationConsumer = "kensa_scan"
+	ObservationKensaPreview  ObservationConsumer = "kensa_preview"
+	ObservationKensaApply    ObservationConsumer = "kensa_apply"
+	ObservationKensaRollback ObservationConsumer = "kensa_rollback"
 )
 
 func (c ObservationConsumer) valid() bool {
-	return c == ObservationDiscovery || c == ObservationCollector || c == ObservationScheduled || c == ObservationBanner || c == ObservationKensaScan || c == ObservationKensaPreview
+	return c == ObservationDiscovery || c == ObservationCollector || c == ObservationScheduled || c == ObservationBanner || c == ObservationKensaScan || c == ObservationKensaPreview || c == ObservationKensaApply || c == ObservationKensaRollback
 }
 
 // ObservationSelection selects inventory once, without decrypting material.

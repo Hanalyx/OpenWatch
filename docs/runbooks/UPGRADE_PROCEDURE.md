@@ -176,6 +176,39 @@ force rollback. Use the full-stop backup restore procedure for an approved
 rollback, accepting that evidence written after the backup is absent. Applying
 the migration again does not recover lost history or grant rollout approval.
 
+### Mutation ownership migration
+
+Migration 0077 retains mutation actions, authenticated claims, entry records,
+terminal receipts, protection links and per-host holds. Stop every OpenWatch
+process before migration. Mixed versions are unsupported. Legacy mutation jobs
+cannot transmit, while their original settlement and proof paths remain usable.
+The migration grants no execution authority to old requests or journal rows.
+
+A known entry commit grants one local execution permit. Process death, uncertain
+entry or missing completion never authorizes another execution. Recovery only
+records retained uncertainty. Partial results remain historical evidence and do
+not establish success. An unresolved remote mutation keeps its host hold. Local
+native process termination cannot prove that a remote mutation ended. Do not
+clear a hold by deleting rows, resetting revisions or repeating the operation.
+
+Use persistent native Kensa storage. PostgreSQL and native SQLite writes are not
+one atomic transaction. Keep both stores and their original provenance when
+investigating a mismatch. External writers or another engine using that SQLite
+file are unsupported. A database restore cannot recreate missing native evidence
+or restore a lost local execution permit. Discard all process memory on restore.
+
+These records and linked journal evidence have no approved TTL or grace period.
+Retention sweeps must preserve them, including the observation heads they name.
+Downgrade refuses any populated new state or protected request pointer. An empty
+schema rollback is a test control, not permission to erase evidence. Follow the
+full-stop backup restore procedure for an approved downgrade, retaining these
+limits and accepting evidence loss after the backup.
+
+The production mutation catalog currently admits zero variants. The Kensa
+partial-result dependency change also requires separate review. Neither fixture
+results nor migration completion establishes command coverage, release readiness
+or rollout approval. Unsupported commands remain unavailable.
+
 ## Quick upgrade (automatic, recommended)
 
 > **Before you start**

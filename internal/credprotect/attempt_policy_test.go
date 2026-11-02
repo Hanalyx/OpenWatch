@@ -326,3 +326,91 @@ func TestAttemptPolicyFreshRefusal(t *testing.T) {
 		}
 	})
 }
+
+// deadlineView makes the admission-boundary race deterministic without sleeping.
+// It preserves a separately live original operation parent.
+type deadlineView struct {
+	context.Context
+	clock    *fakeClock
+	end      time.Time
+	explicit bool
+}
+
+func (c deadlineView) Deadline() (time.Time, bool) { return c.end, true }
+func (c deadlineView) Err() error {
+	if !c.clock.Now().Before(c.end) {
+		if c.explicit {
+			return context.Canceled
+		}
+		return context.DeadlineExceeded
+	}
+	return nil
+}
+
+// @spec system-credential-protection
+// @ac AC-99
+func TestMutationContentionWorkDeadlinePrecedence(t *testing.T) {
+	t.Run("system-credential-protection/AC-99", func(t *testing.T) {
+		for _, point := range []string{"loop", "pause", "status", "reserve", "fresh-status"} {
+			for _, caller := range []string{"work-bound", "earlier-deadline", "explicit-cancel"} {
+				t.Run(point+"/"+caller, func(t *testing.T) {
+					clock := &fakeClock{t: time.Now().Add(time.Hour)}
+					work := clock.Now().Add(time.Second)
+					end := work
+					if caller == "earlier-deadline" {
+						end = work.Add(-time.Millisecond)
+					}
+					ctx := deadlineView{Context: context.Background(), clock: clock, end: end, explicit: caller == "explicit-cancel"}
+					w := newAdmissionWindow(context.Background(), work, work, clock.Now)
+					id := uuid.New()
+					statuses, reserves, pauses := 0, 0, 0
+					state := Status{Mode: ModeActive, Recovery: RecoveryStatus{Ordinary: OperationRecovery{State: RecoveryContention, Refusal: AdmissionSlotBusy, Blocking: []uuid.UUID{id}}}}
+					f := &attemptFakeStore{status: func() (Status, error) {
+						statuses++
+						if (point == "status" && statuses == 3) || (point == "fresh-status" && statuses == 2) {
+							clock.Advance(time.Second)
+							return Status{}, context.DeadlineExceeded
+						}
+						return state, nil
+					}, reserve: func(Request) (Submission, error) {
+						reserves++
+						if point == "reserve" && reserves == 2 {
+							clock.Advance(time.Second)
+							return Submission{}, context.DeadlineExceeded
+						}
+						return Submission{}, ErrSlotBusy
+					}}
+					policy, e := NewAttemptPolicy(f)
+					if e != nil {
+						t.Fatal(e)
+					}
+					policy.pause = func(context.Context, time.Duration) error {
+						pauses++
+						if point == "loop" || point == "pause" {
+							clock.Advance(time.Second)
+							if point == "pause" {
+								return context.DeadlineExceeded
+							}
+						}
+						if pauses > 3 {
+							t.Fatal("unexpected retry")
+						}
+						return nil
+					}
+					_, e = policy.Reserve(ctx, Request{Stage: "ssh"}, AutomaticSSH, w)
+					var failure *AttemptFailure
+					if !errors.As(e, &failure) {
+						t.Fatal(e)
+					}
+					if caller == "work-bound" {
+						if failure.Reason != FailureSlotBusy || !errors.Is(e, ErrSlotBusy) || !errors.Is(e, context.DeadlineExceeded) || failure.Recovery == nil || len(failure.Recovery.Blocking) != 1 || failure.Recovery.Blocking[0] != id {
+							t.Fatal("known contention lost at original Work", point, failure)
+						}
+					} else if failure.Reason != FailureCanceled {
+						t.Fatal("earlier caller cancellation lost", failure)
+					}
+				})
+			}
+		}
+	})
+}

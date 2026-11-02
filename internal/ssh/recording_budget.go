@@ -8,14 +8,21 @@ import (
 
 type recordingBudgetKey struct{}
 
-func withRecordingBudget(ctx context.Context, b *credprotect.ReadBudget) context.Context {
+// ownedBudget preserves one original work bound and cumulative recording ledger.
+type ownedBudget interface {
+	Window() (credprotect.AdmissionWindow, error)
+	WorkContext() context.Context
+	Record(func(context.Context) error) error
+}
+
+func withRecordingBudget(ctx context.Context, b ownedBudget) context.Context {
 	return context.WithValue(ctx, recordingBudgetKey{}, b)
 }
-func recordingBudget(ctx context.Context) *credprotect.ReadBudget {
+func recordingBudget(ctx context.Context) ownedBudget {
 	if ctx == nil {
 		return nil
 	}
-	b, _ := ctx.Value(recordingBudgetKey{}).(*credprotect.ReadBudget)
+	b, _ := ctx.Value(recordingBudgetKey{}).(ownedBudget)
 	return b
 }
 func recordOwned(ctx context.Context, fn func(context.Context) error) error {
@@ -35,4 +42,12 @@ func completeOwned(ctx context.Context, fn func(context.Context) error) error {
 	check, cancel := context.WithTimeout(ctx, settleTimeout)
 	defer cancel()
 	return fn(check)
+}
+
+func mutationLaunchClock(ctx context.Context) bool {
+	switch recordingBudget(ctx).(type) {
+	case mutationOwnedBudget, *credprotect.MutationBudget:
+		return true
+	}
+	return false
 }

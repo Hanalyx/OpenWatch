@@ -38,6 +38,7 @@ import (
 	"github.com/Hanalyx/openwatch/internal/audit"
 	"github.com/Hanalyx/openwatch/internal/eventbus"
 	"github.com/Hanalyx/openwatch/internal/kensa"
+	"github.com/Hanalyx/openwatch/internal/protectedmutation"
 	"github.com/Hanalyx/openwatch/internal/queue"
 	"github.com/Hanalyx/openwatch/internal/remediation"
 	"github.com/Hanalyx/openwatch/internal/transactionlog"
@@ -49,15 +50,17 @@ import (
 // in-process Worker.process and the dedicated ScanWorker.ProcessJob (each
 // routes by JobType so one worker drains the queue).
 type RemediationWorker struct {
-	pool     *pgxpool.Pool
-	executor *kensa.Executor
-	svc      *remediation.Service
-	writer   *transactionlog.Writer
-	queueKey []byte
-	bus      *eventbus.Bus      // nil = no remediation.completed publication (dedicated worker)
-	gov      GovernanceNotifier // nil = no in-app remediation-failure notification
-	emit     EmitFunc
-	clock    func() time.Time
+	mutationStore       *protectedmutation.Store
+	mutationCoordinator *protectedmutation.Coordinator
+	pool                *pgxpool.Pool
+	executor            *kensa.Executor
+	svc                 *remediation.Service
+	writer              *transactionlog.Writer
+	queueKey            []byte
+	bus                 *eventbus.Bus      // nil = no remediation.completed publication (dedicated worker)
+	gov                 GovernanceNotifier // nil = no in-app remediation-failure notification
+	emit                EmitFunc
+	clock               func() time.Time
 }
 
 // GovernanceNotifier receives terminal remediation-failure signals for the
@@ -126,6 +129,16 @@ func (w *RemediationWorker) notifyRemediationFailed(ctx context.Context, hostID 
 // ProcessJob runs the full remediation pipeline for one job. Recovers from
 // panics so a rogue remediation does not take down the worker.
 func (w *RemediationWorker) ProcessJob(ctx context.Context, j *queue.Job) {
+	if w.UsesProtectedMutation() {
+		// A production caller must register with the shared supervisor first.
+		// An unregistered delegate can refuse a job but cannot start an engine.
+		record, cancel := context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+		if j != nil {
+			_ = w.mutationStore.RejectJob(record, j, protectedmutation.ErrInvalid)
+		}
+		return
+	}
 	defer func() {
 		if r := recover(); r != nil {
 			slog.ErrorContext(ctx, "worker panic during remediation",
@@ -218,8 +231,12 @@ func (w *RemediationWorker) processExecute(ctx context.Context, j *queue.Job, p 
 			w.requeueBusy(ctx, j, p)
 			return
 		}
-		// Real host-side failure: record an empty journal + transition to failed.
-		w.finishExecute(ctx, j, rq, p, nil, false)
+		// Partial evidence survives failure; it never grants successful projection.
+		var partial []remediation.ExecTxn
+		if result != nil {
+			partial = mapExecTxns(result.Transactions)
+		}
+		w.finishExecuteResult(ctx, j, rq, p, partial, false, true)
 		slog.WarnContext(ctx, "remediation execute failed on host",
 			slog.String("request_id", p.RequestID.String()),
 			slog.String("host_id", p.HostID.String()),
@@ -254,7 +271,16 @@ func (w *RemediationWorker) requeueBusy(ctx context.Context, j *queue.Job, p Rem
 func (w *RemediationWorker) finishExecute(ctx context.Context, j *queue.Job,
 	rq remediation.Request, p RemediationPayload, txns []remediation.ExecTxn, committed bool) {
 
-	final, err := w.svc.RecordExecution(ctx, p.RequestID, p.RuleID, txns)
+	w.finishExecuteResult(ctx, j, rq, p, txns, committed, false)
+}
+func (w *RemediationWorker) finishExecuteResult(ctx context.Context, j *queue.Job, rq remediation.Request, p RemediationPayload, txns []remediation.ExecTxn, committed, failed bool) {
+	var final remediation.Request
+	var err error
+	if failed {
+		final, err = w.svc.RecordExecutionFailure(ctx, p.RequestID, p.RuleID, txns)
+	} else {
+		final, err = w.svc.RecordExecution(ctx, p.RequestID, p.RuleID, txns)
+	}
 	if err != nil {
 		slog.WarnContext(ctx, "remediation RecordExecution failed",
 			slog.String("request_id", p.RequestID.String()),

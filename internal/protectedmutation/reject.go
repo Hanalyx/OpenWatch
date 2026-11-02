@@ -1,0 +1,175 @@
+package protectedmutation
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"time"
+
+	"github.com/Hanalyx/openwatch/internal/audit"
+	"github.com/Hanalyx/openwatch/internal/correlation"
+	"github.com/Hanalyx/openwatch/internal/mutationjob"
+	"github.com/Hanalyx/openwatch/internal/mutationresult"
+	"github.com/Hanalyx/openwatch/internal/queue"
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+)
+
+func rejectionAudit(ctx context.Context, id, job uuid.UUID, corr, reason string, at time.Time) (audit.PreparedEvent, error) {
+	detail, e := json.Marshal(map[string]any{"job_id": job, "failure": reason})
+	if e != nil {
+		return audit.PreparedEvent{}, e
+	}
+	return audit.Prepare(ctx, audit.SchedulerJobHmacRejected, audit.Event{ID: id, OccurredAt: at, ActorType: "system", Outcome: audit.OutcomeFailure, ResourceType: "job", ResourceID: job.String(), CorrelationID: corr, Detail: detail})
+}
+
+// RejectJob never obtains a host or actor from an unverified payload. A linked
+// action uses immutable database intent. An existing entry retains its hold.
+func (s *Store) RejectJob(ctx context.Context, j *queue.Job, cause error) error {
+	return s.rejectJob(ctx, j, "payload_invalid")
+}
+func (s *Store) rejectJob(ctx context.Context, j *queue.Job, diagnostic string) error {
+	if s == nil || s.state == nil || ctx == nil || j == nil || !j.Lease().Valid() {
+		return ErrInvalid
+	}
+	tx, e := s.state.deps.Pool.Begin(ctx)
+	if e != nil {
+		return e
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	var kind, status, corr string
+	var token *uuid.UUID
+	var payload []byte
+	var locked *time.Time
+	e = tx.QueryRow(ctx, "SELECT job_type,status,lease_token,correlation_id,payload,locked_at FROM job_queue WHERE id=$1 FOR UPDATE", j.ID).Scan(&kind, &status, &token, &corr, &payload, &locked)
+	if e != nil {
+		return e
+	}
+	if kind != "remediation" || status != "processing" || token == nil || *token != j.LeaseToken || locked == nil {
+		return queue.ErrLeaseLost
+	}
+	if diagnostic == "recording_unknown" && time.Now().Before(locked.Add(5*time.Minute)) {
+		return ErrInvalid
+	}
+	ctx = correlation.Set(ctx, corr)
+	var action, request uuid.UUID
+	e = tx.QueryRow(ctx, "SELECT id,request_id FROM mutation_actions WHERE job_id=$1", j.ID).Scan(&action, &request)
+	if errors.Is(e, pgx.ErrNoRows) {
+		reason := "legacy_untracked"
+		ev, e := rejectionAudit(ctx, uuid.NewSHA1(j.ID, []byte("rejected:"+token.String())), j.ID, corr, reason, time.Now().UTC())
+		if e != nil {
+			return e
+		}
+		if e = audit.InsertPreparedWith(ctx, tx, []audit.PreparedEvent{ev}); e != nil {
+			return e
+		}
+		if e = queue.FailLeased(ctx, tx, j.Lease(), reason); e != nil {
+			return e
+		}
+		return tx.Commit(ctx)
+	}
+	if e != nil {
+		return e
+	}
+	var row uuid.UUID
+	if e = tx.QueryRow(ctx, "SELECT id FROM remediation_requests WHERE id=$1 FOR UPDATE", request).Scan(&row); e != nil {
+		return e
+	}
+	p, in, e := readRejectedAction(ctx, tx, action)
+	if e != nil {
+		return e
+	}
+	if diagnostic == "recording_unknown" && in.Bounds.End != 0 && time.Now().UnixNano() < in.Bounds.End {
+		return ErrInvalid
+	}
+	var entered bool
+	if e = tx.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM mutation_entries WHERE action_id=$1)", action).Scan(&entered); e != nil {
+		return e
+	}
+	if entered {
+		id := uuid.NewSHA1(j.ID, []byte("integrity:"+token.String()))
+		var recorded bool
+		if e = tx.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM audit_events WHERE id=$1)", id).Scan(&recorded); e != nil {
+			return e
+		}
+		if !recorded {
+			ev, e := rejectionAudit(ctx, id, j.ID, corr, "entered_payload_integrity", time.Now().UTC())
+			if e != nil {
+				return e
+			}
+			if e = audit.InsertPreparedWith(ctx, tx, []audit.PreparedEvent{ev}); e != nil {
+				return e
+			}
+		}
+		return tx.Commit(ctx)
+	}
+	var claimID uuid.UUID
+	e = tx.QueryRow(ctx, "SELECT id FROM mutation_claims WHERE job_id=$1 AND lease_token=$2 FOR UPDATE", j.ID, *token).Scan(&claimID)
+	hash := sha256.Sum256(payload)
+	if errors.Is(e, pgx.ErrNoRows) {
+		claimID = uuid.New()
+		_, e = tx.Exec(ctx, "INSERT INTO mutation_claims(id,action_id,job_id,lease_token,correlation_id,verification,payload_sha256,claimed_at) VALUES($1,$2,$3,$4,$5,'rejected',$6,$7)", claimID, action, j.ID, *token, corr, hash[:], time.Now().UTC())
+	}
+	if e != nil {
+		return e
+	}
+	c := Claim{&claimState{verifiedState: verifiedState{store: s.state, payload: p, lease: j.Lease(), hash: hash, correlation: corr}, id: claimID, host: p.HostID}}
+	now := time.Now().UTC()
+	in.Version = 1
+	in.ActionID = action
+	in.RequestID = request
+	in.HostID = p.HostID
+	in.JobID = j.ID
+	in.ClaimID = claimID
+	in.LeaseToken = *token
+	in.Kind = p.Kind.String()
+	in.RuleID = p.RuleID
+	in.Completed = now.UnixNano()
+	if p.TargetTxnID != uuid.Nil {
+		target := p.TargetTxnID
+		in.TargetTxnID = &target
+	}
+	if in.Bounds.Start == 0 {
+		in.Bounds = canonicalBounds{Start: locked.UnixNano(), PreEntry: locked.Add(30 * time.Second).UnixNano(), Work: locked.Add(290 * time.Second).UnixNano(), End: locked.Add(300 * time.Second).UnixNano()}
+	}
+	in.Execution = mutationresult.ExecutionRecord{ResultState: "not_invoked", Failure: mutationresult.ErrorFacts{OuterPresent: true, PrimaryReason: diagnostic, Codes: []string{diagnostic}}, CompletedAt: now}
+	body, e := json.Marshal(in)
+	if e != nil {
+		return e
+	}
+	raw := append([]byte(inputPrefix), body...)
+	frozen := FrozenTerminal{&frozenState{store: s.state, claim: c.state, input: in, raw: raw, digest: sha256.Sum256(raw), recovery: diagnostic == "recording_unknown"}}
+	_, e = s.finalizeWith(ctx, tx, c, frozen)
+	return e
+}
+func readRejectedAction(ctx context.Context, tx pgx.Tx, id uuid.UUID) (mutationjob.Payload, terminalInput, error) {
+	var p mutationjob.Payload
+	var in terminalInput
+	var kind string
+	var actorID, target *uuid.UUID
+	var hash []byte
+	var start, pre, work, end *int64
+	e := tx.QueryRow(ctx, `SELECT id,request_id,host_record_id,rule_id,kind,target_txn_id,actor_type,actor_id,source_commit,source_pin,engine_pin,engine_version,engine_module_sum,variant_id,catalog_sha256,start_ns,preentry_ns,work_ns,end_ns FROM mutation_actions WHERE id=$1 FOR UPDATE`, id).Scan(&p.ActionID, &p.RequestID, &p.HostID, &p.RuleID, &kind, &target, &p.Actor.Type, &actorID, &in.Source.SourceCommit, &in.Source.SourcePin, &in.Source.EnginePin, &in.Source.EngineVersion, &in.Source.EngineModuleSum, &in.Source.Variant, &hash, &start, &pre, &work, &end)
+	if e != nil {
+		return p, in, e
+	}
+	if len(hash) != 32 {
+		return p, in, ErrTerminalConflict
+	}
+	copy(in.Source.SHA256[:], hash)
+	p.Kind = mutationjob.Apply
+	if kind == "rollback" {
+		p.Kind = mutationjob.Rollback
+	}
+	if target != nil {
+		p.TargetTxnID = *target
+	}
+	if actorID != nil {
+		p.Actor.ID = actorID.String()
+	}
+	if start != nil {
+		in.Bounds = canonicalBounds{*start, *pre, *work, *end}
+	}
+	return p, in, nil
+}

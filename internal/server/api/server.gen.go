@@ -1466,6 +1466,129 @@ func (e ObservationStatusOriginStatus) Valid() bool {
 	}
 }
 
+// Defines values for ProtectedMutationSummaryDisposition.
+const (
+	ProtectedMutationSummaryDispositionCompleted        ProtectedMutationSummaryDisposition = "completed"
+	ProtectedMutationSummaryDispositionFailed           ProtectedMutationSummaryDisposition = "failed"
+	ProtectedMutationSummaryDispositionInProgress       ProtectedMutationSummaryDisposition = "in_progress"
+	ProtectedMutationSummaryDispositionNotRecorded      ProtectedMutationSummaryDisposition = "not_recorded"
+	ProtectedMutationSummaryDispositionNotStarted       ProtectedMutationSummaryDisposition = "not_started"
+	ProtectedMutationSummaryDispositionProgressUnknown  ProtectedMutationSummaryDisposition = "progress_unknown"
+	ProtectedMutationSummaryDispositionQueued           ProtectedMutationSummaryDisposition = "queued"
+	ProtectedMutationSummaryDispositionRecordingUnknown ProtectedMutationSummaryDisposition = "recording_unknown"
+	ProtectedMutationSummaryDispositionRestored         ProtectedMutationSummaryDisposition = "restored"
+	ProtectedMutationSummaryDispositionRollbackFailed   ProtectedMutationSummaryDisposition = "rollback_failed"
+	ProtectedMutationSummaryDispositionStaleOrigin      ProtectedMutationSummaryDisposition = "stale_origin"
+)
+
+// Valid indicates whether the value is a known member of the ProtectedMutationSummaryDisposition enum.
+func (e ProtectedMutationSummaryDisposition) Valid() bool {
+	switch e {
+	case ProtectedMutationSummaryDispositionCompleted:
+		return true
+	case ProtectedMutationSummaryDispositionFailed:
+		return true
+	case ProtectedMutationSummaryDispositionInProgress:
+		return true
+	case ProtectedMutationSummaryDispositionNotRecorded:
+		return true
+	case ProtectedMutationSummaryDispositionNotStarted:
+		return true
+	case ProtectedMutationSummaryDispositionProgressUnknown:
+		return true
+	case ProtectedMutationSummaryDispositionQueued:
+		return true
+	case ProtectedMutationSummaryDispositionRecordingUnknown:
+		return true
+	case ProtectedMutationSummaryDispositionRestored:
+		return true
+	case ProtectedMutationSummaryDispositionRollbackFailed:
+		return true
+	case ProtectedMutationSummaryDispositionStaleOrigin:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for ProtectedMutationSummaryKind.
+const (
+	Apply    ProtectedMutationSummaryKind = "apply"
+	Rollback ProtectedMutationSummaryKind = "rollback"
+)
+
+// Valid indicates whether the value is a known member of the ProtectedMutationSummaryKind enum.
+func (e ProtectedMutationSummaryKind) Valid() bool {
+	switch e {
+	case Apply:
+		return true
+	case Rollback:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for ProtectedMutationSummaryOriginDisposition.
+const (
+	ProtectedMutationSummaryOriginDispositionAccountChanged  ProtectedMutationSummaryOriginDisposition = "account_changed"
+	ProtectedMutationSummaryOriginDispositionCurrent         ProtectedMutationSummaryOriginDisposition = "current"
+	ProtectedMutationSummaryOriginDispositionEndpointChanged ProtectedMutationSummaryOriginDisposition = "endpoint_changed"
+	ProtectedMutationSummaryOriginDispositionNotApplicable   ProtectedMutationSummaryOriginDisposition = "not_applicable"
+)
+
+// Valid indicates whether the value is a known member of the ProtectedMutationSummaryOriginDisposition enum.
+func (e ProtectedMutationSummaryOriginDisposition) Valid() bool {
+	switch e {
+	case ProtectedMutationSummaryOriginDispositionAccountChanged:
+		return true
+	case ProtectedMutationSummaryOriginDispositionCurrent:
+		return true
+	case ProtectedMutationSummaryOriginDispositionEndpointChanged:
+		return true
+	case ProtectedMutationSummaryOriginDispositionNotApplicable:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for ProtectedMutationSummaryProgress.
+const (
+	NotStarted ProtectedMutationSummaryProgress = "not_started"
+	Reported   ProtectedMutationSummaryProgress = "reported"
+	Unknown    ProtectedMutationSummaryProgress = "unknown"
+)
+
+// Valid indicates whether the value is a known member of the ProtectedMutationSummaryProgress enum.
+func (e ProtectedMutationSummaryProgress) Valid() bool {
+	switch e {
+	case NotStarted:
+		return true
+	case Reported:
+		return true
+	case Unknown:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for ProtectedMutationSummaryVersion.
+const (
+	ProtectedMutationSummaryVersionN1 ProtectedMutationSummaryVersion = 1
+)
+
+// Valid indicates whether the value is a known member of the ProtectedMutationSummaryVersion enum.
+func (e ProtectedMutationSummaryVersion) Valid() bool {
+	switch e {
+	case ProtectedMutationSummaryVersionN1:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for ProtectedScanReadCoverage.
 const (
 	ProtectedScanReadCoverageComplete    ProtectedScanReadCoverage = "complete"
@@ -1486,13 +1609,13 @@ func (e ProtectedScanReadCoverage) Valid() bool {
 
 // Defines values for ProtectedScanReadVersion.
 const (
-	N1 ProtectedScanReadVersion = 1
+	ProtectedScanReadVersionN1 ProtectedScanReadVersion = 1
 )
 
 // Valid indicates whether the value is a known member of the ProtectedScanReadVersion enum.
 func (e ProtectedScanReadVersion) Valid() bool {
 	switch e {
-	case N1:
+	case ProtectedScanReadVersionN1:
 		return true
 	default:
 		return false
@@ -1723,22 +1846,22 @@ func (e ScoreEnvelopeCorpusIdentityStatus) Valid() bool {
 
 // Defines values for ScoreEnvelopeEngineIdentityStatus.
 const (
-	Identified          ScoreEnvelopeEngineIdentityStatus = "identified"
-	Mixed               ScoreEnvelopeEngineIdentityStatus = "mixed"
-	PartiallyIdentified ScoreEnvelopeEngineIdentityStatus = "partially_identified"
-	Unavailable         ScoreEnvelopeEngineIdentityStatus = "unavailable"
+	ScoreEnvelopeEngineIdentityStatusIdentified          ScoreEnvelopeEngineIdentityStatus = "identified"
+	ScoreEnvelopeEngineIdentityStatusMixed               ScoreEnvelopeEngineIdentityStatus = "mixed"
+	ScoreEnvelopeEngineIdentityStatusPartiallyIdentified ScoreEnvelopeEngineIdentityStatus = "partially_identified"
+	ScoreEnvelopeEngineIdentityStatusUnavailable         ScoreEnvelopeEngineIdentityStatus = "unavailable"
 )
 
 // Valid indicates whether the value is a known member of the ScoreEnvelopeEngineIdentityStatus enum.
 func (e ScoreEnvelopeEngineIdentityStatus) Valid() bool {
 	switch e {
-	case Identified:
+	case ScoreEnvelopeEngineIdentityStatusIdentified:
 		return true
-	case Mixed:
+	case ScoreEnvelopeEngineIdentityStatusMixed:
 		return true
-	case PartiallyIdentified:
+	case ScoreEnvelopeEngineIdentityStatusPartiallyIdentified:
 		return true
-	case Unavailable:
+	case ScoreEnvelopeEngineIdentityStatusUnavailable:
 		return true
 	default:
 		return false
@@ -3907,6 +4030,32 @@ type ProjectedLift struct {
 	Stig *float64 `json:"stig,omitempty"`
 }
 
+// ProtectedMutationSummary defines model for ProtectedMutationSummary.
+type ProtectedMutationSummary struct {
+	Disposition       ProtectedMutationSummaryDisposition       `json:"disposition"`
+	Kind              ProtectedMutationSummaryKind              `json:"kind"`
+	OriginDisposition ProtectedMutationSummaryOriginDisposition `json:"origin_disposition"`
+	Progress          ProtectedMutationSummaryProgress          `json:"progress"`
+	Reason            string                                    `json:"reason"`
+	Unresolved        bool                                      `json:"unresolved"`
+	Version           ProtectedMutationSummaryVersion           `json:"version"`
+}
+
+// ProtectedMutationSummaryDisposition defines model for ProtectedMutationSummary.Disposition.
+type ProtectedMutationSummaryDisposition string
+
+// ProtectedMutationSummaryKind defines model for ProtectedMutationSummary.Kind.
+type ProtectedMutationSummaryKind string
+
+// ProtectedMutationSummaryOriginDisposition defines model for ProtectedMutationSummary.OriginDisposition.
+type ProtectedMutationSummaryOriginDisposition string
+
+// ProtectedMutationSummaryProgress defines model for ProtectedMutationSummary.Progress.
+type ProtectedMutationSummaryProgress string
+
+// ProtectedMutationSummaryVersion defines model for ProtectedMutationSummary.Version.
+type ProtectedMutationSummaryVersion int
+
 // ProtectedScanRead Safe stored read summary. Absent means legacy unknown. Counts describe attempted work, not compliance outcomes.
 type ProtectedScanRead struct {
 	Attempts       int64                     `json:"attempts"`
@@ -4044,17 +4193,18 @@ type RemediationRequest struct {
 	Mechanism *string `json:"mechanism,omitempty"`
 
 	// ProjectedLift Estimated per-framework compliance-score delta (percentage points) if the rule flips to pass. Best-effort; a field is null when that framework's data is unavailable for the host.
-	ProjectedLift  *ProjectedLift           `json:"projected_lift,omitempty"`
-	RebootRequired *bool                    `json:"reboot_required,omitempty"`
-	RequestedAt    time.Time                `json:"requested_at"`
-	RequestedBy    openapi_types.UUID       `json:"requested_by"`
-	ReviewNote     *string                  `json:"review_note,omitempty"`
-	ReviewedAt     *time.Time               `json:"reviewed_at,omitempty"`
-	ReviewedBy     *openapi_types.UUID      `json:"reviewed_by,omitempty"`
-	RuleId         string                   `json:"rule_id"`
-	ScanRunId      *openapi_types.UUID      `json:"scan_run_id,omitempty"`
-	Status         RemediationRequestStatus `json:"status"`
-	Transactional  *bool                    `json:"transactional,omitempty"`
+	ProjectedLift     *ProjectedLift            `json:"projected_lift,omitempty"`
+	ProtectedMutation *ProtectedMutationSummary `json:"protected_mutation,omitempty"`
+	RebootRequired    *bool                     `json:"reboot_required,omitempty"`
+	RequestedAt       time.Time                 `json:"requested_at"`
+	RequestedBy       openapi_types.UUID        `json:"requested_by"`
+	ReviewNote        *string                   `json:"review_note,omitempty"`
+	ReviewedAt        *time.Time                `json:"reviewed_at,omitempty"`
+	ReviewedBy        *openapi_types.UUID       `json:"reviewed_by,omitempty"`
+	RuleId            string                    `json:"rule_id"`
+	ScanRunId         *openapi_types.UUID       `json:"scan_run_id,omitempty"`
+	Status            RemediationRequestStatus  `json:"status"`
+	Transactional     *bool                     `json:"transactional,omitempty"`
 }
 
 // RemediationRequestStatus defines model for RemediationRequest.Status.

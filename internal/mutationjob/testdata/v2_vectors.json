@@ -1,0 +1,66 @@
+[
+  {
+    "envelope": {
+      "version": 2,
+      "action_id": "00112233-4455-6677-8899-aabbccddeeff",
+      "request_id": "10213243-5465-7687-98a9-bacbdcedfe0f",
+      "host_id": "ffeeddcc-bbaa-9988-7766-554433221100",
+      "target_txn_id": "00000000-0000-0000-0000-000000000000",
+      "kind": 1,
+      "rule_id": "rule-fixture",
+      "actor_type": "system",
+      "actor_id": "00000000-0000-0000-0000-000000000000",
+      "hmac": "c78fe071d34cf7d7f8998990a69ff6ecba1d21affc9f296f107cfa4b7656fc4e"
+    },
+    "bytes_hex": "6f70656e77617463682d72656d6564696174696f6e2d76320000112233445566778899aabbccddeeff102132435465768798a9bacbdcedfe0fffeeddccbbaa9988776655443322110000000000000000000000000000000000010000000c72756c652d666978747572650000000673797374656d00000000000000000000000000000000",
+    "sha256": "33ab8623d8a97f8c6e80399d351a5cbffdacedacbac0c3ed603640bfe8193ff5"
+  },
+  {
+    "envelope": {
+      "version": 2,
+      "action_id": "00112233-4455-6677-8899-aabbccddeeff",
+      "request_id": "10213243-5465-7687-98a9-bacbdcedfe0f",
+      "host_id": "ffeeddcc-bbaa-9988-7766-554433221100",
+      "target_txn_id": "00000000-0000-0000-0000-000000000000",
+      "kind": 1,
+      "rule_id": "rule/with spaces",
+      "actor_type": "user",
+      "actor_id": "abcdef01-2345-6789-abcd-ef0123456789",
+      "hmac": "5507474a7adf581204dead9fdc84e1f2c48afc2ea593a44d191ee12982609a17"
+    },
+    "bytes_hex": "6f70656e77617463682d72656d6564696174696f6e2d76320000112233445566778899aabbccddeeff102132435465768798a9bacbdcedfe0fffeeddccbbaa9988776655443322110000000000000000000000000000000000010000001072756c652f77697468207370616365730000000475736572abcdef0123456789abcdef0123456789",
+    "sha256": "c14de7ee412f357bd4f90fcfbaaf2af16ab4bb02986f665c657af7c7eaa4a0d3"
+  },
+  {
+    "envelope": {
+      "version": 2,
+      "action_id": "00112233-4455-6677-8899-aabbccddeeff",
+      "request_id": "10213243-5465-7687-98a9-bacbdcedfe0f",
+      "host_id": "ffeeddcc-bbaa-9988-7766-554433221100",
+      "target_txn_id": "01234567-89ab-cdef-0123-456789abcdef",
+      "kind": 2,
+      "rule_id": "rule-é",
+      "actor_type": "api_key",
+      "actor_id": "abcdef01-2345-6789-abcd-ef0123456789",
+      "hmac": "d7b140a91dee5579359862e3c4282e757836e46c4a3da0d766a8766cba2444cb"
+    },
+    "bytes_hex": "6f70656e77617463682d72656d6564696174696f6e2d76320000112233445566778899aabbccddeeff102132435465768798a9bacbdcedfe0fffeeddccbbaa998877665544332211000123456789abcdef0123456789abcdef020000000772756c652dc3a9000000076170695f6b6579abcdef0123456789abcdef0123456789",
+    "sha256": "4f1dee1f81588c29275b1bcc10f94babdc42db6ff2edb21c6e1c9589e20cb5ae"
+  },
+  {
+    "envelope": {
+      "version": 2,
+      "action_id": "00112233-4455-6677-8899-aabbccddeeff",
+      "request_id": "10213243-5465-7687-98a9-bacbdcedfe0f",
+      "host_id": "ffeeddcc-bbaa-9988-7766-554433221100",
+      "target_txn_id": "01234567-89ab-cdef-0123-456789abcdef",
+      "kind": 2,
+      "rule_id": "rule-rollback",
+      "actor_type": "system",
+      "actor_id": "00000000-0000-0000-0000-000000000000",
+      "hmac": "62e7c9a7ea07c9b395d0d9d2129c469337a85acc8cba5130df8c7699ae6fb7b0"
+    },
+    "bytes_hex": "6f70656e77617463682d72656d6564696174696f6e2d76320000112233445566778899aabbccddeeff102132435465768798a9bacbdcedfe0fffeeddccbbaa998877665544332211000123456789abcdef0123456789abcdef020000000d72756c652d726f6c6c6261636b0000000673797374656d00000000000000000000000000000000",
+    "sha256": "f667c425485332b691fcb19073adcd7096f656ed7d3f674bce1b5c1f84b45143"
+  }
+]

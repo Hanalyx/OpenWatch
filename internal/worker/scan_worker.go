@@ -223,7 +223,7 @@ func NewScanWorker(cfg Config) *ScanWorker {
 // timeout), its result is applied, then Run returns.
 func (w *ScanWorker) Run(ctx context.Context) error {
 	var supervisor *ReadSupervisor
-	if w.reads != nil {
+	if w.reads != nil || w.remProc.UsesProtectedMutation() {
 		var err error
 		supervisor, err = NewReadSupervisor(ctx, 30*time.Second)
 		if err != nil {
@@ -253,6 +253,11 @@ func (w *ScanWorker) Run(ctx context.Context) error {
 		if w.terminal != nil {
 			if _, err := w.terminal.RetireOne(ctx); err != nil && ctx.Err() == nil {
 				slog.WarnContext(ctx, "abandoned scan retirement incomplete", "error", err)
+			}
+		}
+		if w.remProc.UsesProtectedMutation() {
+			if _, err := w.remProc.mutationStore.ReconcileUnknown(ctx, 10); err != nil && ctx.Err() == nil {
+				slog.WarnContext(ctx, "abandoned mutation recording incomplete")
 			}
 		}
 		// Dequeue with parent ctx — SIGTERM cancels new claims here.
@@ -288,12 +293,21 @@ func (w *ScanWorker) Run(ctx context.Context) error {
 				return err
 			}
 		}
+		if job.JobType == RemediationJobType && supervisor != nil && w.remProc.UsesProtectedMutation() {
+			scope, err = supervisor.ClaimMutation(jobCtx, job, w.remProc.ProtectedMutationCeiling())
+			if err != nil {
+				return err
+			}
+		}
 		w.claimedCount.Add(1)
 		w.inFlightCount.Add(1)
 		// processJob uses jobCtx (fresh, decoupled from parent ctx)
 		// so SIGTERM does NOT abort the in-flight scan. The executor's
 		// per-scan timeout is the bound on how long this takes.
-		if scope != nil {
+		if scope != nil && scope.MutationBudget() != nil {
+			w.remProc.ProcessMutation(scope, job)
+			w.completedCount.Add(1)
+		} else if scope != nil {
 			w.ProcessScan(scope, job)
 		} else {
 			w.ProcessJob(jobCtx, job)

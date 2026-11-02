@@ -1,7 +1,7 @@
 spec:
   id: system-job-queue
   title: PostgreSQL job queue with correlation propagation
-  version: "1.2.0"
+  version: "1.3.0"
   status: approved
   tier: 1
 
@@ -96,6 +96,11 @@ spec:
       type: technical
       enforcement: error
 
+    - id: C-09
+      description: "Pre-entry contention defers the same row under exact lease and same original bounds. Entered job cannot become pending or lose its token via blanket retirement. New/old lease races refuse the old claimant."
+      type: technical
+      enforcement: error
+
   acceptance_criteria:
     - id: AC-01
       description: Enqueue(ctx, jobType, payload) persists a job_queue row with status=pending, correlation_id from ctx, attempts=0, payload as JSONB.
@@ -183,3 +188,7 @@ spec:
         recent claims and other job types untouched.
       priority: high
       references_constraints: [C-08]
+    - id: AC-18
+      description: "Pre-entry contention defers the same row under exact lease and same original bounds. Entered job cannot become pending or lose its token via blanket retirement. New/old lease races refuse the old claimant."
+      priority: critical
+      references_constraints: [C-09]

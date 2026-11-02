@@ -424,6 +424,7 @@ func TestSudoAdmissionLegacyRelabelRefusal(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer func() { _ = tx.Rollback(ctx) }()
+		restoreMutation := fixtureEmptyMutationMigration(t, ctx, tx)
 		if _, err := tx.Exec(ctx, down); err != nil {
 			t.Fatal("legacy fixture rollback", err)
 		}
@@ -431,6 +432,7 @@ func TestSudoAdmissionLegacyRelabelRefusal(t *testing.T) {
 		if _, err := tx.Exec(ctx, up); err != nil {
 			t.Fatal("legacy fixture upgrade", err)
 		}
+		restoreMutation()
 		if err := tx.Commit(ctx); err != nil {
 			t.Fatal(err)
 		}

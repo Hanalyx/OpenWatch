@@ -9,7 +9,7 @@ import (
 	"github.com/Hanalyx/openwatch/internal/queue"
 )
 
-// ReadSupervisor links detached scan scopes to one runner's stop/drain lifetime.
+// ReadSupervisor links detached scan and mutation scopes to one shared drain.
 // The runner must stop and join its dequeue producers before calling Join.
 type ReadSupervisor struct {
 	mu                 sync.Mutex
@@ -27,11 +27,13 @@ type ReadSupervisor struct {
 
 // JobReadScope owns one original read budget and its cancel function.
 type JobReadScope struct {
-	owner  *ReadSupervisor
-	lease  queue.Lease
-	budget *credprotect.ReadBudget
-	cancel context.CancelFunc
-	once   sync.Once
+	ctx            context.Context
+	owner          *ReadSupervisor
+	lease          queue.Lease
+	budget         *credprotect.ReadBudget
+	mutationBudget *credprotect.MutationBudget
+	cancel         context.CancelFunc
+	once           sync.Once
 }
 
 // NewReadSupervisor starts a watcher independent of the blocking claim loop.
@@ -63,7 +65,15 @@ func (s *ReadSupervisor) DequeueContext() context.Context { return s.dequeue }
 // Claim registers a dequeued job before parsing, host-lock wait or capture.
 // A claim racing Stop is record-only. It cannot gain a fresh work window.
 func (s *ReadSupervisor) Claim(jobCtx context.Context, job *queue.Job, ceiling time.Duration) (*JobReadScope, error) {
-	if s == nil || jobCtx == nil || job == nil || job.JobType != ScanJobType || !job.Lease().Valid() {
+	return s.claim(jobCtx, job, ceiling, false)
+}
+
+// ClaimMutation registers before parsing and uses the same absolute drain cutoff.
+func (s *ReadSupervisor) ClaimMutation(jobCtx context.Context, job *queue.Job, ceiling time.Duration) (*JobReadScope, error) {
+	return s.claim(jobCtx, job, ceiling, true)
+}
+func (s *ReadSupervisor) claim(jobCtx context.Context, job *queue.Job, ceiling time.Duration, mutation bool) (*JobReadScope, error) {
+	if s == nil || jobCtx == nil || job == nil || (!mutation && job.JobType != ScanJobType || mutation && job.JobType != RemediationJobType) || !job.Lease().Valid() {
 		return nil, credprotect.ErrInvalid
 	}
 	s.mu.Lock()
@@ -75,12 +85,19 @@ func (s *ReadSupervisor) Claim(jobCtx context.Context, job *queue.Job, ceiling t
 	if s.stopping || s.dequeue.Err() != nil {
 		cancel()
 	}
-	budget, err := credprotect.NewReadBudget(ctx, ceiling)
+	var budget *credprotect.ReadBudget
+	var mutationBudget *credprotect.MutationBudget
+	var err error
+	if mutation {
+		mutationBudget, err = credprotect.NewMutationBudget(ctx, ceiling)
+	} else {
+		budget, err = credprotect.NewReadBudget(ctx, ceiling)
+	}
 	if err != nil {
 		cancel()
 		return nil, err
 	}
-	scope := &JobReadScope{owner: s, lease: job.Lease(), budget: budget, cancel: cancel}
+	scope := &JobReadScope{ctx: ctx, owner: s, lease: job.Lease(), budget: budget, mutationBudget: mutationBudget, cancel: cancel}
 	s.scopes[scope.lease] = scope
 	return scope, nil
 }
@@ -131,7 +148,12 @@ func (s *JobReadScope) Done() {
 		return
 	}
 	s.once.Do(func() {
-		s.budget.Close()
+		if s.budget != nil {
+			s.budget.Close()
+		}
+		if s.mutationBudget != nil {
+			s.mutationBudget.Close()
+		}
 		s.cancel()
 		s.owner.mu.Lock()
 		delete(s.owner.scopes, s.lease)
@@ -157,4 +179,12 @@ func (s *ReadSupervisor) drainScopes() {
 			scope.cancel()
 		}
 	}
+}
+
+// MutationBudget returns only the original mutation pointer, never a read window.
+func (s *JobReadScope) MutationBudget() *credprotect.MutationBudget {
+	if s == nil {
+		return nil
+	}
+	return s.mutationBudget
 }

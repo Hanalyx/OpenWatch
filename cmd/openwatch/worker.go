@@ -21,9 +21,7 @@ import (
 
 	"github.com/Hanalyx/openwatch/internal/audit"
 	"github.com/Hanalyx/openwatch/internal/config"
-	"github.com/Hanalyx/openwatch/internal/connprofile"
 	"github.com/Hanalyx/openwatch/internal/correlation"
-	"github.com/Hanalyx/openwatch/internal/credential"
 	"github.com/Hanalyx/openwatch/internal/db"
 	"github.com/Hanalyx/openwatch/internal/drift"
 	"github.com/Hanalyx/openwatch/internal/identity"
@@ -32,6 +30,7 @@ import (
 	"github.com/Hanalyx/openwatch/internal/license"
 	openlog "github.com/Hanalyx/openwatch/internal/log"
 	"github.com/Hanalyx/openwatch/internal/notifyfeed"
+	"github.com/Hanalyx/openwatch/internal/protectedmutation"
 	"github.com/Hanalyx/openwatch/internal/remediation"
 	"github.com/Hanalyx/openwatch/internal/scanresult"
 	"github.com/Hanalyx/openwatch/internal/scanterminal"
@@ -216,7 +215,6 @@ func cmdWorker(cfg *config.Config, args []string, stdout, stderr *os.File) int {
 	// OpenWatch RPM/DEB. OPENWATCH_KENSA_RULES_DIR is a DEVELOPMENT
 	// override only; using it is warned loudly so it cannot creep into
 	// a production runbook unnoticed.
-	credSvc := credential.NewService(pool)
 	rulesDir := os.Getenv("OPENWATCH_KENSA_RULES_DIR")
 	if rulesDir != "" {
 		slog.WarnContext(bootCtx, "OPENWATCH_KENSA_RULES_DIR override in use — DEVELOPMENT ONLY; production (especially air-gapped) installs the signed kensa-rules package and must not set this",
@@ -242,51 +240,31 @@ func cmdWorker(cfg *config.Config, args []string, stdout, stderr *os.File) int {
 	writer := transactionlog.NewWriter(pool, audit.Emit)
 	scanResultsWriter := scanresult.NewWriter(pool)
 
-	// Remediation execution wiring (Tier A free core): chain the apply-enabled
-	// Remediate/Rollback seams onto the same executor so a host's scan +
-	// remediate share one per-host inFlight guard. The apply-enabled Kensa
-	// needs a durable SQLite store for rollback pre-state.
-	remExecutor := executor
-	// The worker never serves the plan preview: that is a synchronous API
-	// read, so the closure is discarded here.
-	remFn, rbFn, _, remErr := kensa.NewProductionRemediateFunc(bootCtx, kensa.RemediateFuncDeps{
-		Pool:        pool,
-		Credentials: credSvc,
-		RulesDir:    rulesDir,
-		HostKeyMode: owssh.ModeTOFU,
-		KnownHosts:  knownhosts.NewStore(pool),
-		Variables: func(ctx context.Context) (map[string]string, error) {
-			vars, err := varStore.LoadScanVars(ctx)
-			return vars, err
-		},
-		Profiles: connprofile.NewStore(pool),
-		Policy: func(ctx context.Context) (bool, error) {
-			cfg, err := varStore.LoadSecurity(ctx)
-			return cfg.AllowCredentialSudoPassword, err
-		},
-		StorePath: kensaStorePath(bootCtx),
-	})
-	if remErr != nil {
-		slog.WarnContext(bootCtx, "kensa remediation wiring unavailable — remediation jobs claimed by this worker will fail",
-			slog.String("error", remErr.Error()))
-	} else {
-		remExecutor = remExecutor.WithRemediateFunc(remFn, rbFn)
-	}
-	// One in-app feed store, shared by the remediation-failure governance
-	// notifier and the scan worker's regression projector.
+	// Mutations use the same protected process and Executor as scans.
 	notifFeedStore := notifyfeed.NewStore(pool)
-
-	remediationWorker := worker.NewRemediationWorker(worker.RemediationConfig{
-		Pool:       pool,
-		Executor:   remExecutor,
-		Service:    remediation.NewService(pool, audit.Emit),
-		Writer:     writer,
-		QueueKey:   queueKey,
-		Emit:       audit.Emit,
-		Governance: notifyfeed.NewGovernanceProjector(notifFeedStore),
-		// Bus nil: the dedicated worker has no SSE subscribers (cross-process
-		// delivery is a known non-goal, same as scan.completed).
-	})
+	remediationSvc := remediation.NewService(pool, audit.Emit)
+	binding, _, err := protectedmutation.ProductionCatalog()
+	if err != nil {
+		slog.ErrorContext(bootCtx, "mutation source binding unavailable")
+		return 1
+	}
+	mutationStore, err := protectedmutation.New(protectedmutation.Dependencies{Pool: pool, QueueKey: queueKey, Observations: protection.process.Observations(), Journal: remediationSvc, Current: writer, Feed: notifyfeed.NewGovernanceProjector(notifFeedStore), Catalog: binding})
+	if err != nil {
+		slog.ErrorContext(bootCtx, "mutation terminal composition unavailable")
+		return 1
+	}
+	mutationCoordinator, err := protectedmutation.NewCoordinator(bootCtx, protectedmutation.MutationDependencies{Store: mutationStore, Process: protection.process, KnownHosts: knownhosts.NewStore(pool), HostKeyMode: owssh.ModeTOFU, Policy: varStore, RulesDir: rulesDir, NativeStorePath: kensaStorePath(bootCtx), Variables: func(ctx context.Context) (map[string]string, error) { return varStore.LoadScanVars(ctx) }})
+	if err != nil {
+		slog.ErrorContext(bootCtx, "protected mutation composition unavailable")
+		return 1
+	}
+	defer func() { _ = mutationCoordinator.Close() }()
+	executor = executor.WithMutationCoordinator(mutationCoordinator)
+	remediationWorker, err := worker.NewProtectedRemediationWorker(worker.RemediationConfig{Pool: pool, Executor: executor, Service: remediationSvc, Writer: writer, QueueKey: queueKey, Emit: audit.Emit}, mutationCoordinator, mutationStore)
+	if err != nil {
+		slog.ErrorContext(bootCtx, "protected mutation worker unavailable")
+		return 1
+	}
 
 	// Post-scan schedule updates run here too: the dedicated worker
 	// classifies each completed scan into a compliance state so
@@ -320,6 +298,7 @@ func cmdWorker(cfg *config.Config, args []string, stdout, stderr *os.File) int {
 	)
 
 	runErr := scanWorker.Run(ctx)
+	_ = mutationCoordinator.Close()
 	protection.Close()
 
 	_ = audit.EmitSync(bootCtx, audit.SystemShutdown, audit.Event{

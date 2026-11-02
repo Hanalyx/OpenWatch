@@ -45,7 +45,16 @@ func (c *ProtectedClient) RunPlain(ctx context.Context, selection ManifestSelect
 	if e != nil {
 		return result, ownedError(e)
 	}
-	execution, cancel := context.WithTimeout(work, timeout)
+	mutation := false
+	switch c.budget.(type) {
+	case mutationOwnedBudget, *credprotect.MutationBudget:
+		mutation = true
+	}
+	execution, cancel := context.WithCancel(work)
+	if !mutation {
+		cancel()
+		execution, cancel = context.WithTimeout(work, timeout)
+	}
 	defer cancel()
 	if e = w.CheckStart(execution); e != nil {
 		return result, ownedError(e)
@@ -62,6 +71,16 @@ func (c *ProtectedClient) RunPlain(ctx context.Context, selection ManifestSelect
 	stderr := sudoCapture{limit: int(limits.StderrBytes)}
 	session.Stdout = &stdout
 	session.Stderr = &stderr
+	if mutation {
+		timed, stopTimer := context.WithTimeout(execution, timeout)
+		execution = timed
+		defer stopTimer()
+		closeTimed := context.AfterFunc(execution, func() { _ = c.Close() })
+		defer closeTimed()
+	}
+	if e = w.CheckStart(execution); e != nil {
+		return result, ownedError(e)
+	}
 	// Nil stdin is EOF. There is no API for secret-bearing caller input.
 	result.Execution = ExecutionNotEstablished
 	if e = session.Start(entry.command); e != nil {

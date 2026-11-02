@@ -25,11 +25,16 @@ func (c *ProtectedConnector) ConnectInventory(ctx context.Context, r InventoryCo
 	if r.Use == Liveness && consumer != credprotect.ObservationScheduled || r.Use == General && consumer != credprotect.ObservationDiscovery && consumer != credprotect.ObservationCollector && consumer != credprotect.ObservationKensaScan && consumer != credprotect.ObservationKensaPreview || r.Use != General && r.Use != Liveness {
 		return nil, report, ownedError(credprotect.ErrInvalid)
 	}
-	a, e := c.deps.Store.ObservationAccount(r.Origin)
+	w, e := b.Window()
 	if e != nil {
 		return nil, report, ownedError(e)
 	}
-	w, e := b.Window()
+	return c.connectOrigin(ctx, r, b, w)
+}
+
+func (c *ProtectedConnector) connectOrigin(ctx context.Context, r InventoryConnectRequest, b ownedBudget, w credprotect.AdmissionWindow) (*ProtectedClient, ConnectReport, error) {
+	var report ConnectReport
+	a, e := c.deps.Store.ObservationAccount(r.Origin)
 	if e != nil {
 		return nil, report, ownedError(e)
 	}

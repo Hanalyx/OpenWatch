@@ -89,6 +89,13 @@ func (p Policy) Eligible() bool { return p.State == StateSwept }
 // Ordered swept, never, deferred, undecided, so the three tables that
 // actually lose rows are readable off the top of the list.
 var registry = []Policy{
+	{Table: "mutation_host_heads", State: StateNever, Reason: "Keep mutation holds and logical host identity; no reset can authorize replay."},
+	{Table: "mutation_actions", State: StateUndecided, Reason: reasonUndecided},
+	{Table: "mutation_claims", State: StateUndecided, Reason: reasonUndecided},
+	{Table: "mutation_entries", State: StateUndecided, Reason: reasonUndecided},
+	{Table: "mutation_receipts", State: StateUndecided, Reason: reasonUndecided},
+	{Table: "mutation_submission_links", State: StateUndecided, Reason: reasonUndecided},
+
 	{Table: "host_observation_heads", State: StateNever,
 		Reason: "Retained per-host generations prevent old observations replacing newer facts after history pruning or restart. Ordering must never reset."},
 	// ---- swept ----------------------------------------------------

@@ -1,7 +1,7 @@
 spec:
   id: system-notifications
   title: Notification channels — encrypted store + SSRF-guarded delivery
-  version: "1.12.0"
+  version: "1.13.0"
   status: approved
   tier: 2
 
@@ -175,6 +175,11 @@ spec:
       enforcement: error
     - id: C-11
       description: "ProjectScanWith stages grouped scan feed and recipient writes in the terminal transaction. Failure rolls back the entire bundle. Replay or refusal cannot resurface notifications or increase unread counts. Only a durable one-shot claim permits a post-commit best-effort bus signal; signal loss is possible, duplicate state application is forbidden."
+      type: technical
+      enforcement: error
+
+    - id: C-12
+      description: "Failure feed/group/recipients are atomic with the receipt under existing remediation grants. Failure injection rolls all back. Signal claim is one-way; lost claim reply may lose a signal but cannot duplicate effects."
       type: technical
       enforcement: error
 
@@ -365,3 +370,7 @@ spec:
       description: "Include grouped feed and recipient writes in the callback. Failure rolls back all rows. Receipt replay cannot resurface a notification or increase unread counts twice."
       priority: critical
       references_constraints: [C-11]
+    - id: AC-26
+      description: "Failure feed/group/recipients are atomic with the receipt under existing remediation grants. Failure injection rolls all back. Signal claim is one-way; lost claim reply may lose a signal but cannot duplicate effects."
+      priority: critical
+      references_constraints: [C-12]

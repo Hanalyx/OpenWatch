@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/Hanalyx/openwatch/internal/audit"
+	"github.com/Hanalyx/openwatch/internal/protectedmutation"
 )
 
 // Executor is the live Kensa-scan wrapper. Constructed once at boot
@@ -52,8 +53,9 @@ type Executor struct {
 	// Remediate/Rollback then return a not-wired error. They resolve
 	// credentials through the apply-enabled TransportFactory themselves,
 	// so the executor's CredentialBridge is not consulted on these paths.
-	remediateFunc RemediateFunc
-	rollbackFunc  RollbackFunc
+	remediateFunc       RemediateFunc
+	rollbackFunc        RollbackFunc
+	mutationCoordinator *protectedmutation.Coordinator
 }
 
 // LegacyScanFunc is the per-Run scan-invocation closure. Production wires
@@ -122,7 +124,7 @@ func (e *Executor) WithLegacyScanFunc(fn LegacyScanFunc) *Executor {
 		scanFunc:      fn,
 		readScanFunc:  e.readScanFunc,
 		remediateFunc: e.remediateFunc,
-		rollbackFunc:  e.rollbackFunc,
+		rollbackFunc:  e.rollbackFunc, mutationCoordinator: e.mutationCoordinator,
 	}
 }
 
@@ -138,7 +140,7 @@ func (e *Executor) WithRemediateFunc(rf RemediateFunc, rbf RollbackFunc) *Execut
 		scanFunc:      e.scanFunc,
 		readScanFunc:  e.readScanFunc,
 		remediateFunc: rf,
-		rollbackFunc:  rbf,
+		rollbackFunc:  rbf, mutationCoordinator: e.mutationCoordinator,
 	}
 }
 
@@ -158,9 +160,9 @@ func (e *Executor) Remediate(ctx context.Context, hostID uuid.UUID, ruleID strin
 	res, reason, err := e.remediateFunc(ctx, hostID, ruleID)
 	if err != nil {
 		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-			return nil, err
+			return res, err
 		}
-		return nil, mapReasonToErr(reason, err)
+		return res, errors.Join(mapReasonToErr(reason, err), err)
 	}
 	return res, nil
 }
@@ -178,9 +180,9 @@ func (e *Executor) Rollback(ctx context.Context, hostID uuid.UUID, txnID uuid.UU
 	res, reason, err := e.rollbackFunc(ctx, hostID, txnID)
 	if err != nil {
 		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-			return nil, err
+			return res, err
 		}
-		return nil, mapReasonToErr(reason, err)
+		return res, errors.Join(mapReasonToErr(reason, err), err)
 	}
 	return res, nil
 }

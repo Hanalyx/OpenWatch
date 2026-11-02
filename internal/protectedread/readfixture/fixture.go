@@ -44,11 +44,20 @@ type Fixture struct {
 
 // New seeds an owned test database and connects real Store, process and adapter.
 func New(t *testing.T, handler func(gossh.Session)) *Fixture {
-	return NewWithAuthBarrier(t, handler, nil)
+	return newFixture(t, handler, nil, false)
 }
 
 // NewWithAuthBarrier pauses the real server's authentication callback for race tests.
 func NewWithAuthBarrier(t *testing.T, handler func(gossh.Session), barrier func(gossh.Context)) *Fixture {
+	return newFixture(t, handler, barrier, false)
+}
+
+// NewStreaming lets a prompt fixture read its own counted stdin. It changes no
+// connector, process, policy or database behavior.
+func NewStreaming(t *testing.T, handler func(gossh.Session)) *Fixture {
+	return newFixture(t, handler, nil, true)
+}
+func newFixture(t *testing.T, handler func(gossh.Session), barrier func(gossh.Context), streaming bool) *Fixture {
 	t.Helper()
 	pool := dbtest.FreshPool(t)
 	if err := secretkey.SetEphemeral(); err != nil {
@@ -75,16 +84,22 @@ func NewWithAuthBarrier(t *testing.T, handler func(gossh.Session), barrier func(
 			t.Fatal(err)
 		}
 	}
-	return attach(t, pool, host, credential, handler, barrier)
+	return attach(t, pool, host, credential, handler, barrier, streaming)
 }
 
 // Attach changes only a test host's endpoint and starts a joined SSH fixture.
 // The selected credential must use the active test key; a random nonsecret fixture
 // password is encrypted before the protected connector reads it from the Store.
 func Attach(t *testing.T, pool *pgxpool.Pool, host, credential uuid.UUID, handler func(gossh.Session)) *Fixture {
-	return attach(t, pool, host, credential, handler, nil)
+	return attach(t, pool, host, credential, handler, nil, false)
 }
-func attach(t *testing.T, pool *pgxpool.Pool, host, credential uuid.UUID, handler func(gossh.Session), barrier func(gossh.Context)) *Fixture {
+
+// AttachWithAuthBarrier adds a joined authentication barrier to the existing
+// owned SSH fixture. It changes no reservation, fence or settlement behavior.
+func AttachWithAuthBarrier(t *testing.T, pool *pgxpool.Pool, host, credential uuid.UUID, handler func(gossh.Session), barrier func(gossh.Context)) *Fixture {
+	return attach(t, pool, host, credential, handler, barrier, false)
+}
+func attach(t *testing.T, pool *pgxpool.Pool, host, credential uuid.UUID, handler func(gossh.Session), barrier func(gossh.Context), streaming bool) *Fixture {
 	t.Helper()
 	key, err := secretkey.Active()
 	if err != nil {
@@ -121,6 +136,10 @@ func attach(t *testing.T, pool *pgxpool.Pool, host, credential uuid.UUID, handle
 			_ = s.Exit(255)
 			return
 		}
+		if streaming {
+			handler(&countedSession{Session: s, bytes: &f.StdinBytes})
+			return
+		}
 		raw, _ := io.ReadAll(s)
 		f.StdinBytes.Add(int64(len(raw)))
 		handler(s)
@@ -141,4 +160,16 @@ func attach(t *testing.T, pool *pgxpool.Pool, host, credential uuid.UUID, handle
 		t.Fatal(err)
 	}
 	return f
+}
+
+// countedSession changes only accounting at the fixture's input boundary.
+type countedSession struct {
+	gossh.Session
+	bytes *atomic.Int64
+}
+
+func (s *countedSession) Read(p []byte) (int, error) {
+	n, e := s.Session.Read(p)
+	s.bytes.Add(int64(n))
+	return n, e
 }

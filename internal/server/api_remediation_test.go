@@ -197,30 +197,15 @@ func TestAPI_Remediation_ExecuteFreeCore(t *testing.T) {
 			t.Fatalf("execute-before-approve status = %d, want 409", pre.StatusCode)
 		}
 
-		// The free-core request is already approved (auto). Execute it directly
-		// -> 202 Accepted, a remediation job enqueued.
+		// Grants remain free core. Production has no admitted mutation variant;
+		// the tagged positive test preserves enqueue/actor/duplicate assertions.
 		ex := doReq(t, asRole(t, "POST", execURL, auth.RoleSecurityAdmin, map[string]any{}))
-		var acc struct {
-			RequestID string `json:"request_id"`
-			JobID     string `json:"job_id"`
-			Status    string `json:"status"`
-		}
-		_ = json.NewDecoder(ex.Body).Decode(&acc)
 		ex.Body.Close()
-		if ex.StatusCode != http.StatusAccepted {
-			t.Fatalf("execute status = %d, want 202", ex.StatusCode)
+		if ex.StatusCode != http.StatusServiceUnavailable {
+			t.Fatalf("unavailable execute = %d, want 503", ex.StatusCode)
 		}
-		if acc.Status != "queued" || acc.JobID == "" {
-			t.Errorf("execute body = %+v, want queued + job_id", acc)
-		}
-		if n := countRemediationJobs(t, pool); n != 1 {
-			t.Errorf("enqueued remediation jobs = %d, want 1", n)
-		}
-		// api-remediation/AC-17: the job carries the caller, signed, so the
-		// worker's terminal audit event names the same user as the intent.
-		if got := queuedRemediationActor(t, pool); got != roleUserIDs[auth.RoleSecurityAdmin].String() {
-			t.Errorf("queued job actor_id = %q, want the executing user %s",
-				got, roleUserIDs[auth.RoleSecurityAdmin])
+		if n := countRemediationJobs(t, pool); n != 0 {
+			t.Errorf("unsupported mutation enqueued %d jobs", n)
 		}
 
 		// rollback on a not-executed request -> 409 (still approved/executing).
@@ -261,10 +246,8 @@ func TestAPI_Remediation_RollbackAcceptsStaged(t *testing.T) {
 		rb := doReq(t, asRole(t, "POST", base+"/"+stagedID.String()+":rollback",
 			auth.RoleSecurityAdmin, map[string]any{}))
 		rb.Body.Close()
-		if rb.StatusCode != http.StatusAccepted {
-			t.Errorf("rollback of a staged request = %d, want 202; the handler "+
-				"must use Status.RollbackEligible, not a literal StatusExecuted "+
-				"comparison", rb.StatusCode)
+		if rb.StatusCode != http.StatusServiceUnavailable {
+			t.Errorf("staged precondition must reach support gate: got %d want 503; a literal executed comparison incorrectly returns 409", rb.StatusCode)
 		}
 
 		// The negative direction still holds: an outcome that mutated nothing

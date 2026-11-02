@@ -120,6 +120,14 @@ func (s *Service) transitionFrom(ctx context.Context, id uuid.UUID, eligible fun
 // finalStatus is computed from the transactions; the caller does not pass it.
 // Returns the updated Request.
 func (s *Service) RecordExecution(ctx context.Context, id uuid.UUID, ruleID string, txns []ExecTxn) (Request, error) {
+	return s.recordExecution(ctx, id, ruleID, txns, false)
+}
+
+// RecordExecutionFailure preserves available progress without promoting an engine failure.
+func (s *Service) RecordExecutionFailure(ctx context.Context, id uuid.UUID, ruleID string, txns []ExecTxn) (Request, error) {
+	return s.recordExecution(ctx, id, ruleID, txns, true)
+}
+func (s *Service) recordExecution(ctx context.Context, id uuid.UUID, ruleID string, txns []ExecTxn, failed bool) (Request, error) {
 	// Envelope bytes must belong to the transaction they are journaled
 	// under; check every one before writing anything
 	// (system-remediation-evidence C-06).
@@ -129,6 +137,12 @@ func (s *Service) RecordExecution(ctx context.Context, id uuid.UUID, ruleID stri
 		}
 	}
 	final, failReason := rollUpOutcome(ctx, txns)
+	if failed {
+		if final != StatusPartiallyApplied {
+			final = StatusFailed
+		}
+		failReason = "Remediation stopped after an engine failure. Host changes may have occurred."
+	}
 
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {

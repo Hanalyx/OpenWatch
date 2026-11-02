@@ -32,6 +32,7 @@ func TestSudoPreexistingProjection(t *testing.T) {
 					t.Fatal(err)
 				}
 				defer func() { _ = tx.Rollback(ctx) }()
+				restoreMutation := fixtureEmptyMutationMigration(t, ctx, tx)
 				if _, err = tx.Exec(ctx, down); err != nil {
 					t.Fatal(err)
 				}
@@ -49,6 +50,7 @@ func TestSudoPreexistingProjection(t *testing.T) {
 				if _, err = tx.Exec(ctx, up); err != nil {
 					t.Fatal(err)
 				}
+				restoreMutation()
 				store := New(tx, WithClock(sf.f.clock))
 				store.sudoSources = sf.f.StoreBase().sudoSources
 				issuer, err := NewSudoEvidenceIssuer(store, SudoEvidenceSource{sf.issuer.source})

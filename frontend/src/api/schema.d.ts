@@ -4077,6 +4077,7 @@ export interface components {
             nist?: number | null;
         };
         RemediationRequest: {
+            protected_mutation?: components["schemas"]["ProtectedMutationSummary"];
             /** Format: uuid */
             id: string;
             /** Format: uuid */
@@ -4150,6 +4151,20 @@ export interface components {
              *     order.
              */
             pre_state?: components["schemas"]["RemediationPreState"][];
+        };
+        ProtectedMutationSummary: {
+            /** @enum {integer} */
+            version: 1;
+            /** @enum {string} */
+            kind: "apply" | "rollback";
+            /** @enum {string} */
+            disposition: "queued" | "in_progress" | "completed" | "not_started" | "failed" | "progress_unknown" | "recording_unknown" | "not_recorded" | "restored" | "rollback_failed" | "stale_origin";
+            reason: string;
+            /** @enum {string} */
+            origin_disposition: "not_applicable" | "current" | "account_changed" | "endpoint_changed";
+            /** @enum {string} */
+            progress: "not_started" | "reported" | "unknown";
+            unresolved: boolean;
         };
         /**
          * @description What remediating one rule on one host would do. Produced by Kensa

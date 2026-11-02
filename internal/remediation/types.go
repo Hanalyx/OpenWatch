@@ -107,8 +107,9 @@ type ProjectedLift struct {
 
 // Request is one remediation_requests row.
 type Request struct {
-	ID     uuid.UUID
-	HostID uuid.UUID
+	ProtectedMutation *MutationSummary
+	ID                uuid.UUID
+	HostID            uuid.UUID
 	// HostName is populated by the list query via a join; the single-row
 	// lifecycle ops leave it empty (the UI re-fetches the list after a mutation).
 	HostName       string

@@ -147,3 +147,15 @@ func (AdmissionWindow) MarshalJSON() ([]byte, error) { return nil, ErrInvalid }
 
 // UnmarshalJSON clears the receiver and refuses a caller-created window.
 func (w *AdmissionWindow) UnmarshalJSON([]byte) error { *w = AdmissionWindow{}; return ErrInvalid }
+
+// contentionWindowExpired reports a local wait ending at its original bound.
+// It is diagnostic only and cannot authorize reservation or transmission.
+func (w AdmissionWindow) contentionWindowExpired(ctx context.Context) bool {
+	if !w.valid() || ctx == nil || w.remaining() > 0 || w.value.parent.Err() != nil || errors.Is(ctx.Err(), context.Canceled) {
+		return false
+	}
+	if deadline, ok := ctx.Deadline(); ok && deadline.Before(w.value.admitBefore) {
+		return false
+	}
+	return ctx.Err() == nil || errors.Is(ctx.Err(), context.DeadlineExceeded)
+}

@@ -112,6 +112,7 @@ const (
 
 // SudoExecutionResult retains evidence without a compliance inference.
 type SudoExecutionResult struct {
+	InvocationDigest         [32]byte
 	Stdout, Stderr           []byte
 	ExitStatus               *int
 	Complete                 bool
@@ -122,6 +123,8 @@ type SudoExecutionResult struct {
 
 // SudoVerificationResult reports password evidence and actual settlement.
 type SudoVerificationResult struct {
+	InvocationDigest                   [32]byte
+	Execution                          ExecutionEvidence
 	Stdout, Stderr                     []byte
 	ExitStatus                         *int
 	Complete, PromptSeen, PasswordSent bool

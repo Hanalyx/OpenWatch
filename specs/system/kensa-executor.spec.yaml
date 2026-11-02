@@ -1,7 +1,7 @@
 spec:
   id: system-kensa-executor
   title: Kensa executor wrapper
-  version: "2.12.0"
+  version: "2.13.0"
   status: approved
   tier: 1
 
@@ -25,8 +25,8 @@ spec:
       It bridges OpenWatch's credential store to Kensa's SSH session,
       captures the structured per-rule result, and hands it to the
       transaction log writer. Credentials are loaded once into memory;
-      no SSH key file is written to disk. The wrapper is the only place
-      in OpenWatch that imports Kensa packages.
+      no SSH key file is written to disk. The protected mutation owner also imports Kensa for its private engine
+      bridge. Neither package exposes engine connection authority to consumers.
 
       Version 2.0.0 breaking change (from 1.0.0):
         - Run signature: was Run(ctx, hostID, framework, policyVersion);
@@ -200,6 +200,31 @@ spec:
       type: technical
       enforcement: error
 
+    - id: C-24
+      description: "Partial plus sentinel/cancel/deadline through makeRemediate/makeRollback, protected bridge, Executor and worker preserves every returned field and errors.Is. Nil stays unknown. Nil/nil refuses. Seal engine result/error before return; mutate display status/nested bytes, drop error or substitute a foreign view and retain original evidence/failure."
+      type: technical
+      enforcement: error
+    - id: C-25
+      description: "First command succeeds; second contends with another host sharing the account. It waits once, runs once or refuses within Work. First command and engine entry never repeat. SlotBusy retains blocking details and never becomes pre-entry ErrHostBusy."
+      type: technical
+      enforcement: error
+    - id: C-26
+      description: "First authenticated dequeue fixes total, pre-entry, work and recording bounds. Setup, deferred claims and waits consume the original time. Shorter caller/engine deadlines win; equality refuses. Five-minute default is recorded, never restarted."
+      type: technical
+      enforcement: error
+    - id: C-27
+      description: "Only an exact reviewed whole-operation artifact can enter. Wrong rule, source, purpose, mode, limits or bytes refuse. All unsupported production variants remain unavailable. Same bytes in two phases have no invented phase proof."
+      type: technical
+      enforcement: error
+    - id: C-28
+      description: "Serve and dedicated paths bind the shared process, same-store origin and protected constructor. Raw resolver, Dial, sudo probe, progress factory, Put/Get, service alias and current-op global cannot bypass it. Fixtures stay out of production builds. Freeze takes only a bound sealed Outcome; foreign Outcome and FreezeUnstarted after operation registration refuse."
+      type: technical
+      enforcement: error
+    - id: C-29
+      description: "Validation failure can compensate only within original authority. Account change, hard refusal, lost status or deadline prevents later compensation/recapture. Detached context never extends work. Deadman-dependent whole variants refuse before entry."
+      type: technical
+      enforcement: error
+
   acceptance_criteria:
     - id: AC-01
       description: executor.Run(ctx, hostID, policyVersion) returns a non-nil *Result on success with one entry per rule that Kensa scanned (rules whose `when:` capability gate didn't match the host are absent — by Kensa's design). Each entry carries rule_id, status, severity, evidence, and framework_refs as framework_id -> list of control ids (all controls preserved when one framework maps the rule more than once).
@@ -328,3 +353,27 @@ spec:
       description: "Serve and worker production paths use the shared process and new read constructor. Raw Dial, resolver, legacy sudo, aliases or wrapper escapes fail the source guard. Active reads drain before retry/database closure; Kensa ignoring Close cannot hide failure."
       priority: critical
       references_constraints: [C-23]
+    - id: AC-33
+      description: "Partial plus sentinel/cancel/deadline through makeRemediate/makeRollback, protected bridge, Executor and worker preserves every returned field and errors.Is. Nil stays unknown. Nil/nil refuses. Seal engine result/error before return; mutate display status/nested bytes, drop error or substitute a foreign view and retain original evidence/failure."
+      priority: critical
+      references_constraints: [C-24]
+    - id: AC-34
+      description: "First command succeeds; second contends with another host sharing the account. It waits once, runs once or refuses within Work. First command and engine entry never repeat. SlotBusy retains blocking details and never becomes pre-entry ErrHostBusy."
+      priority: critical
+      references_constraints: [C-25]
+    - id: AC-35
+      description: "First authenticated dequeue fixes total, pre-entry, work and recording bounds. Setup, deferred claims and waits consume the original time. Shorter caller/engine deadlines win; equality refuses. Five-minute default is recorded, never restarted."
+      priority: critical
+      references_constraints: [C-26]
+    - id: AC-36
+      description: "Only an exact reviewed whole-operation artifact can enter. Wrong rule, source, purpose, mode, limits or bytes refuse. All unsupported production variants remain unavailable. Same bytes in two phases have no invented phase proof."
+      priority: critical
+      references_constraints: [C-27]
+    - id: AC-37
+      description: "Serve and dedicated paths bind the shared process, same-store origin and protected constructor. Raw resolver, Dial, sudo probe, progress factory, Put/Get, service alias and current-op global cannot bypass it. Fixtures stay out of production builds. Freeze takes only a bound sealed Outcome; foreign Outcome and FreezeUnstarted after operation registration refuse."
+      priority: critical
+      references_constraints: [C-28]
+    - id: AC-38
+      description: "Validation failure can compensate only within original authority. Account change, hard refusal, lost status or deadline prevents later compensation/recapture. Detached context never extends work. Deadman-dependent whole variants refuse before entry."
+      priority: critical
+      references_constraints: [C-29]

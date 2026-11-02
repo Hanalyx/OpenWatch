@@ -30,12 +30,14 @@ func TestAccountUpgradeCompatibility(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer func() { _ = tx.Rollback(ctx) }()
+		restoreMutation := fixtureEmptyMutationMigration(t, ctx, tx)
 		if _, err := tx.Exec(ctx, down); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := tx.Exec(ctx, up); err != nil {
 			t.Fatal(err)
 		}
+		restoreMutation()
 		var legacy bool
 		var tracking string
 		if err := tx.QueryRow(ctx, `SELECT binding_version IS NULL,fence_tracking FROM credprotect_submissions WHERE id=$1`, held.ID).Scan(&legacy, &tracking); err != nil || !legacy || tracking != "unpassed" {

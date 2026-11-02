@@ -29,10 +29,10 @@ import (
 	"github.com/Hanalyx/openwatch/internal/credprotect"
 	"github.com/Hanalyx/openwatch/internal/host"
 	"github.com/Hanalyx/openwatch/internal/kensa"
-	"github.com/Hanalyx/openwatch/internal/queue"
+	"github.com/Hanalyx/openwatch/internal/mutationjob"
+	"github.com/Hanalyx/openwatch/internal/protectedmutation"
 	"github.com/Hanalyx/openwatch/internal/remediation"
 	"github.com/Hanalyx/openwatch/internal/server/api"
-	"github.com/Hanalyx/openwatch/internal/worker"
 )
 
 // toAPIRemediation maps a service request to the wire shape.
@@ -49,6 +49,9 @@ func toAPIRemediation(rq remediation.Request) api.RemediationRequest {
 		ReviewedAt:     rq.ReviewedAt,
 		RebootRequired: &rebootReq,
 		Transactional:  &txnal,
+	}
+	if m := rq.ProtectedMutation; m != nil {
+		out.ProtectedMutation = &api.ProtectedMutationSummary{Version: api.ProtectedMutationSummaryVersion(m.Version), Kind: api.ProtectedMutationSummaryKind(m.Kind), Disposition: api.ProtectedMutationSummaryDisposition(m.Disposition), Reason: m.Reason, OriginDisposition: api.ProtectedMutationSummaryOriginDisposition(m.OriginDisposition), Progress: api.ProtectedMutationSummaryProgress(m.Progress), Unresolved: m.Unresolved}
 	}
 	if rq.ReviewedBy != nil {
 		rb := openapitypes.UUID(*rq.ReviewedBy)
@@ -366,22 +369,7 @@ func (h *handlers) ExecuteRemediation(w http.ResponseWriter, r *http.Request, ri
 		return
 	}
 
-	body := worker.MarshalRemediationJob(h.scanQueueKey, worker.RemediationPayload{
-		RequestID: rq.ID,
-		HostID:    rq.HostID,
-		RuleID:    rq.RuleID,
-		Action:    worker.RemediationActionExecute,
-		ActorID:   actorUUID(r),
-		ActorType: auth.FromContext(r.Context()).AuditActor().Type,
-	})
-	jobID, err := queue.Enqueue(ctx, h.pool, worker.RemediationJobType, body)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "server.error", "server",
-			"enqueue failed", true)
-		return
-	}
-	h.emitRemediationActQueued(ctx, r, rq, worker.RemediationActionExecute, jobID)
-	h.writeRemediationAccepted(w, rq, jobID)
+	h.enqueueProtectedMutation(w, r, rq, mutationjob.Apply)
 }
 
 // RollbackRemediation implements api.ServerInterface (FREE core, Tier A).
@@ -416,22 +404,7 @@ func (h *handlers) RollbackRemediation(w http.ResponseWriter, r *http.Request, r
 		return
 	}
 
-	body := worker.MarshalRemediationJob(h.scanQueueKey, worker.RemediationPayload{
-		RequestID: rq.ID,
-		HostID:    rq.HostID,
-		RuleID:    rq.RuleID,
-		Action:    worker.RemediationActionRollback,
-		ActorID:   actorUUID(r),
-		ActorType: auth.FromContext(r.Context()).AuditActor().Type,
-	})
-	jobID, err := queue.Enqueue(ctx, h.pool, worker.RemediationJobType, body)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "server.error", "server",
-			"enqueue failed", true)
-		return
-	}
-	h.emitRemediationActQueued(ctx, r, rq, worker.RemediationActionRollback, jobID)
-	h.writeRemediationAccepted(w, rq, jobID)
+	h.enqueueProtectedMutation(w, r, rq, mutationjob.Rollback)
 }
 
 // writeRemediationAccepted writes the 202 envelope for a queued act. The body
@@ -458,31 +431,28 @@ func actorUUID(r *http.Request) uuid.UUID {
 	return id
 }
 
-// emitRemediationActQueued records who asked for an execute/rollback, from
-// where. The terminal remediation.executed / remediation.rolled_back audit
-// follows from the worker once the job completes.
-func (h *handlers) emitRemediationActQueued(ctx context.Context, r *http.Request,
-	rq remediation.Request, action string, jobID uuid.UUID) {
-	ident := auth.FromContext(r.Context())
-	detail, _ := json.Marshal(map[string]string{
-		"request_id": rq.ID.String(),
-		"host_id":    rq.HostID.String(),
-		"rule_id":    rq.RuleID,
-		"action":     action,
-		"job_id":     jobID.String(),
-		"outcome":    "queued",
-	})
-	code := audit.RemediationExecuted
-	if action == worker.RemediationActionRollback {
-		code = audit.RemediationRolledBack
+// enqueueProtectedMutation records the action, v2 job and intent audit in one
+// transaction. Errors expose only closed operational categories.
+func (h *handlers) enqueueProtectedMutation(w http.ResponseWriter, r *http.Request, rq remediation.Request, kind mutationjob.Kind) {
+	if h.mutationStore == nil || !h.mutationStore.UsesPool(h.pool) {
+		writeError(w, http.StatusServiceUnavailable, "remediation.unavailable", "server", "protected mutation unavailable", true)
+		return
 	}
-	queued := audit.Event{
-		ResourceType: "remediation_request",
-		ResourceID:   rq.ID.String(),
-		Detail:       detail,
+	actor := auth.FromContext(r.Context()).AuditActor()
+	if actorUUID(r) == uuid.Nil {
+		actor = audit.SystemActor()
 	}
-	ident.AuditActor().Set(&queued) // a token is api_key, not user; bugs/OW-100
-	audit.Emit(ctx, code, queued)
+	result, err := h.mutationStore.Enqueue(r.Context(), protectedmutation.EnqueueRequest{RequestID: rq.ID, Kind: kind, Actor: actor})
+	switch {
+	case err == nil:
+		h.writeRemediationAccepted(w, rq, result.JobID)
+	case errors.Is(err, protectedmutation.ErrCatalogUnavailable) || errors.Is(err, protectedmutation.ErrDependencyUnavailable):
+		writeError(w, http.StatusServiceUnavailable, "remediation.unavailable", "server", "reviewed mutation support unavailable", true)
+	case errors.Is(err, protectedmutation.ErrHostHeld) || errors.Is(err, protectedmutation.ErrTerminalConflict) || errors.Is(err, remediation.ErrWrongState):
+		writeError(w, http.StatusConflict, "remediation.conflict", "client", "mutation conflicts with retained state", false)
+	default:
+		writeError(w, http.StatusInternalServerError, "server.error", "server", "mutation enqueue failed", true)
+	}
 }
 
 // GetRemediationPlan previews what a request's fix would do, without changing

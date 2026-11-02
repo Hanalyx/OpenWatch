@@ -19,6 +19,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"syscall"
 	"time"
 
@@ -28,9 +29,7 @@ import (
 	"github.com/Hanalyx/openwatch/internal/alerts"
 	"github.com/Hanalyx/openwatch/internal/audit"
 	"github.com/Hanalyx/openwatch/internal/config"
-	"github.com/Hanalyx/openwatch/internal/connprofile"
 	"github.com/Hanalyx/openwatch/internal/correlation"
-	"github.com/Hanalyx/openwatch/internal/credential"
 	"github.com/Hanalyx/openwatch/internal/cron"
 	"github.com/Hanalyx/openwatch/internal/knownhosts"
 	"github.com/google/uuid"
@@ -54,6 +53,7 @@ import (
 	"github.com/Hanalyx/openwatch/internal/notification"
 	"github.com/Hanalyx/openwatch/internal/notifyfeed"
 	"github.com/Hanalyx/openwatch/internal/posture"
+	"github.com/Hanalyx/openwatch/internal/protectedmutation"
 	"github.com/Hanalyx/openwatch/internal/remediation"
 	"github.com/Hanalyx/openwatch/internal/report"
 	"github.com/Hanalyx/openwatch/internal/reportschedule"
@@ -440,15 +440,6 @@ func cmdServe(cfg *config.Config, _ []string, stdout, stderr *os.File) int {
 		defer func() { _ = pinger.Close() }()
 	}
 
-	credSvc := credential.NewService(pool)
-
-	// Per-host SSH connection memory shared by every path that talks to
-	// a managed host: the liveness privilege probe, OS discovery, OS
-	// intelligence collection, and the compliance scan all lead the dial
-	// with this host's last known-good auth method and record what
-	// authenticated. Spec system-connection-profile.
-	connStore := connprofile.NewStore(pool)
-
 	inventory, inventoryErr := buildProtectedInventory(pool, protection.process, cfgStore, bus, pinger)
 	if inventoryErr != nil {
 		slog.ErrorContext(bootCtx, "protected inventory unavailable; authenticated reads refused")
@@ -633,44 +624,30 @@ func cmdServe(cfg *config.Config, _ []string, stdout, stderr *os.File) int {
 	remediationSvc := remediation.NewService(pool, audit.Emit)
 	remTxWriter := transactionlog.NewWriter(pool, audit.Emit)
 
-	// Remediation execution executor: shares the scan executor's per-host
-	// inFlight guard by chaining WithRemediateFunc onto it (so a host is never
-	// scanned + remediated at the same instant). The apply-enabled Kensa needs
-	// a durable SQLite store for rollback pre-state — derive a path from the
-	// kensa store env (dev default under the working dir).
-	remExecutor := scanExecutor
-	if remFn, rbFn, _, remErr := kensa.NewProductionRemediateFunc(bootCtx, kensa.RemediateFuncDeps{
-		Pool:        pool,
-		Credentials: credSvc,
-		RulesDir:    scanRulesDir,
-		HostKeyMode: owssh.ModeTOFU,
-		KnownHosts:  knownhosts.NewStore(pool),
-		Variables: func(ctx context.Context) (map[string]string, error) {
-			vars, err := cfgStore.LoadScanVars(ctx)
-			return vars, err
-		},
-		Profiles: connStore,
-		Policy: func(ctx context.Context) (bool, error) {
-			cfg, err := cfgStore.LoadSecurity(ctx)
-			return cfg.AllowCredentialSudoPassword, err
-		},
-		StorePath: kensaStorePath(bootCtx),
-	}); remErr != nil {
-		slog.WarnContext(bootCtx, "kensa remediation wiring unavailable — remediation execute/rollback will fail until the kensa-rules package is installed (or OPENWATCH_KENSA_RULES_DIR set)",
-			slog.String("error", remErr.Error()))
-	} else {
-		remExecutor = remExecutor.WithRemediateFunc(remFn, rbFn)
+	// Mutations share the protected process and scan Executor. The reviewed
+	// production catalog and dependency gates stay closed at this source pin.
+	binding, _, err := protectedmutation.ProductionCatalog()
+	if err != nil {
+		slog.ErrorContext(bootCtx, "mutation source binding unavailable")
+		return 1
 	}
-	remediationWorker := worker.NewRemediationWorker(worker.RemediationConfig{
-		Pool:       pool,
-		Executor:   remExecutor,
-		Service:    remediationSvc,
-		Writer:     remTxWriter,
-		QueueKey:   scanQueueKey,
-		Bus:        bus,
-		Emit:       audit.Emit,
-		Governance: govProjector,
-	})
+	mutationStore, err := protectedmutation.New(protectedmutation.Dependencies{Pool: pool, QueueKey: scanQueueKey, Observations: protection.process.Observations(), Journal: remediationSvc, Current: remTxWriter, Feed: govProjector, Catalog: binding})
+	if err != nil {
+		slog.ErrorContext(bootCtx, "mutation terminal composition unavailable")
+		return 1
+	}
+	mutationCoordinator, err := protectedmutation.NewCoordinator(bootCtx, protectedmutation.MutationDependencies{Store: mutationStore, Process: protection.process, KnownHosts: knownhosts.NewStore(pool), HostKeyMode: owssh.ModeTOFU, Policy: cfgStore, RulesDir: scanRulesDir, NativeStorePath: kensaStorePath(bootCtx), Variables: func(ctx context.Context) (map[string]string, error) { return cfgStore.LoadScanVars(ctx) }})
+	if err != nil {
+		slog.ErrorContext(bootCtx, "protected mutation composition unavailable")
+		return 1
+	}
+	defer func() { _ = mutationCoordinator.Close() }()
+	scanExecutor = scanExecutor.WithMutationCoordinator(mutationCoordinator)
+	remediationWorker, err := worker.NewProtectedRemediationWorker(worker.RemediationConfig{Pool: pool, Executor: scanExecutor, Service: remediationSvc, Writer: remTxWriter, QueueKey: scanQueueKey, Bus: bus, Emit: audit.Emit, Governance: govProjector}, mutationCoordinator, mutationStore)
+	if err != nil {
+		slog.ErrorContext(bootCtx, "protected mutation worker unavailable")
+		return 1
+	}
 
 	terminalStore, err := scanterminal.New(scanterminal.Dependencies{Pool: pool, QueueKey: scanQueueKey, Observations: protection.process.Observations(), History: scanresult.NewWriter(pool), Current: remTxWriter, Schedule: complianceSched, Drift: driftSvc, Feed: notifyfeed.NewProjector(notifFeedStore)})
 	if err != nil {
@@ -740,6 +717,7 @@ func cmdServe(cfg *config.Config, _ []string, stdout, stderr *os.File) int {
 		WithVariableCatalog(varCatalog).
 		WithExceptions(exceptionSvc).
 		WithRemediation(remediationSvc).
+		WithProtectedMutations(mutationStore).
 		WithProtectedRemediationPlan(readCoordinator, remediationPlanFn).
 		WithGroups(group.NewService(pool)).
 		WithReports(reportSvc).
@@ -749,6 +727,7 @@ func cmdServe(cfg *config.Config, _ []string, stdout, stderr *os.File) int {
 		WithNotifications(notifSvc).
 		WithNotifyFeed(notifFeedStore)
 	runErr := srv.Run(ctx)
+	_ = mutationCoordinator.Close()
 	protection.Close()
 
 	// Shutdown order REVERSE of boot (C-02). liveness.Run + alertrouter
@@ -796,13 +775,19 @@ func (r intelRunner) RunCycle(ctx context.Context, hostID uuid.UUID) ([]any, err
 // The pre-state log MUST survive restarts for rollback to work, so production
 // installs set the env to a persistent location.
 func kensaStorePath(ctx context.Context) string {
-	if p := os.Getenv("OPENWATCH_KENSA_STORE_PATH"); p != "" {
-		return p
+	path := os.Getenv("OPENWATCH_KENSA_STORE_PATH")
+	if path == "" {
+		path = filepath.Join(".kensa", "remediation.db")
+		slog.WarnContext(ctx, "OPENWATCH_KENSA_STORE_PATH unset; using working directory rollback store; production must set a durable path", slog.String("store_path", path))
 	}
-	def := filepath.Join(".kensa", "remediation.db")
-	slog.WarnContext(ctx, "OPENWATCH_KENSA_STORE_PATH unset — using working-dir default for kensa rollback pre-state; production must set a durable path",
-		slog.String("store_path", def))
-	return def
+	if path == ":memory:" || strings.ContainsAny(path, "?\x00") {
+		return ""
+	}
+	absolute, err := filepath.Abs(path)
+	if err != nil {
+		return ""
+	}
+	return absolute
 }
 
 // parseLogLevel maps the config string to a slog.Level. Unknown values

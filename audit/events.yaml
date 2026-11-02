@@ -914,8 +914,10 @@ events:
         rule_id: {type: string}
         action: {type: string}
         job_id: {type: string}
-        outcome: {type: string, enum: [queued, executed, staged, reverted, not_applied, partially_applied, failed]}
+        outcome: {type: string, enum: [queued, executed, staged, reverted, not_applied, partially_applied, failed, completed, not_started, progress_unknown, not_recorded, stale_origin]}
         status: {type: string}
+        reason: {type: string}
+        origin_disposition: {type: string}
 
   - code: remediation.rolled_back
     severity: warning
@@ -929,6 +931,8 @@ events:
         job_id: {type: string}
         outcome: {type: string}
         status: {type: string}
+        reason: {type: string}
+        origin_disposition: {type: string}
 
   # =========================================================================
   # reports — generation + scheduled delivery

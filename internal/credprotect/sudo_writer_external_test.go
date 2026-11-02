@@ -580,6 +580,7 @@ func writerSeedBeforePolicy(t *testing.T, w *actualWriter, state bool) []byte {
 		t.Fatal(err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	restoreMutation := cp.EmptyMutationMigrationForAdapter(t, ctx, tx)
 	if _, err := tx.Exec(ctx, down); err != nil {
 		t.Fatal(err)
 	}
@@ -600,6 +601,7 @@ func writerSeedBeforePolicy(t *testing.T, w *actualWriter, state bool) []byte {
 	if _, err := tx.Exec(ctx, up); err != nil {
 		t.Fatal(err)
 	}
+	restoreMutation()
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}

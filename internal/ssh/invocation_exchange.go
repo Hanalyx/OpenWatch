@@ -16,6 +16,9 @@ func invocationExec(ctx context.Context, client *cryptossh.Client, d invocationD
 }
 
 func invocationExecWithStart(ctx context.Context, client *cryptossh.Client, d invocationData, password, verify bool, window *credprotect.AdmissionWindow, secret func() (string, error)) (*sudoExchange, error) {
+	return invocationExecWithSecretContext(ctx, client, d, password, verify, window, func(context.Context) (string, error) { return secret() })
+}
+func invocationExecWithSecretContext(ctx context.Context, client *cryptossh.Client, d invocationData, password, verify bool, window *credprotect.AdmissionWindow, secret func(context.Context) (string, error)) (*sudoExchange, error) {
 	x := &sudoExchange{out: sudoCapture{limit: int(d.limits.StdoutBytes)}, exit: -1, verifiedOnly: verify}
 	x.prompt.capture.limit = int(d.limits.StderrBytes)
 	nonce := ""
@@ -76,7 +79,7 @@ func invocationExecWithStart(ctx context.Context, client *cryptossh.Client, d in
 	}
 	defer func() { _ = stdin.Close() }()
 	x.prompt.stdin = stdin
-	x.prompt.secret = secret
+	x.prompt.secret = func() (string, error) { return secret(ctx) }
 	x.prompt.abort = func() { _ = client.Close() }
 	stdout, err := session.StdoutPipe()
 	if err != nil {
@@ -85,6 +88,22 @@ func invocationExecWithStart(ctx context.Context, client *cryptossh.Client, d in
 	stderr, err := session.StderrPipe()
 	if err != nil {
 		return x, err
+	}
+	if mutationLaunchClock(ctx) {
+		timeout, e := executionTimeout(d.limits.TimeoutMillis)
+		if e != nil {
+			return x, e
+		}
+		bounded, cancel := context.WithTimeout(ctx, timeout)
+		ctx = bounded
+		defer cancel()
+		stopExecution := context.AfterFunc(ctx, func() { _ = client.Close() })
+		defer stopExecution()
+	}
+	if window != nil {
+		if e := window.CheckStart(ctx); e != nil {
+			return x, e
+		}
 	}
 	x.invoked = true
 	if err = session.Start(sudoArgv(args...)); err != nil {

@@ -28,7 +28,7 @@ spec:
   # slice 2), entered as never with the same shared reason: the fingerprint
   # keys identify every password in the protection history, so deleting one
   # would make its records unmatchable. The undecided list is unchanged.
-  version: "1.7.0"
+  version: "1.8.0"
   status: approved
   tier: 1
 
@@ -347,6 +347,19 @@ spec:
       type: technical
       enforcement: error
 
+    - id: C-17
+      description: "Populated upgrade preserves old requests, journal, proofs, profiles, scan/observation heads. New diagnostic is NULL. Legacy active/queued work gets no entry authority. Any populated new state refuses downgrade before removal."
+      type: technical
+      enforcement: error
+    - id: C-18
+      description: "Real sweeper, direct parent deletes, cascade attempts and TRUNCATE cannot remove new evidence, host hold, linked journal, jobs or protection references. StateNever/Undecided have no TTL/grace. Empty-only down control passes."
+      type: technical
+      enforcement: error
+    - id: C-19
+      description: "Direct SQL violates every declared shape, uniqueness, link, immutability, budget, entry/head/receipt/queue and diagnostic rule. All reject without side effects. Multi-row and deferred-constraint cases are included."
+      type: technical
+      enforcement: error
+
   acceptance_criteria:
     - id: AC-01
       description: >
@@ -563,3 +576,15 @@ spec:
       description: "Real sweep preserves live claims, referenced receipts and StateNever scan heads. Parents, claims and receipts remain StateUndecided with no TTL. Direct deletes of referenced records refuse; hypothetical missing receipts cannot authorize replay. Populated downgrade and raw SQL immutable/order violations refuse."
       priority: critical
       references_constraints: [C-16]
+    - id: AC-20
+      description: "Populated upgrade preserves old requests, journal, proofs, profiles, scan/observation heads. New diagnostic is NULL. Legacy active/queued work gets no entry authority. Any populated new state refuses downgrade before removal."
+      priority: critical
+      references_constraints: [C-17]
+    - id: AC-21
+      description: "Real sweeper, direct parent deletes, cascade attempts and TRUNCATE cannot remove new evidence, host hold, linked journal, jobs or protection references. StateNever/Undecided have no TTL/grace. Empty-only down control passes."
+      priority: critical
+      references_constraints: [C-18]
+    - id: AC-22
+      description: "Direct SQL violates every declared shape, uniqueness, link, immutability, budget, entry/head/receipt/queue and diagnostic rule. All reject without side effects. Multi-row and deferred-constraint cases are included."
+      priority: critical
+      references_constraints: [C-19]

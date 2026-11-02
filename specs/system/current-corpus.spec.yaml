@@ -10,7 +10,7 @@ spec:
   # because it amends the transaction-log write path (itself tier 1) and
   # because one of the reads it corrects decides whether an operator is
   # offered a remediation that touches a host.
-  version: "2.0.0"
+  version: "2.1.0"
   status: approved
   tier: 1
 
@@ -415,6 +415,11 @@ spec:
       type: technical
       enforcement: error
 
+    - id: C-20
+      description: "A valid one-rule apply changes that rule while preserving last real scan, corpus membership, severity, refs and denominator. Rollback, staged, partial, refusal and unknown do not invent a pass or new scan publication."
+      type: technical
+      enforcement: error
+
   acceptance_criteria:
     - id: AC-01
       description: >
@@ -713,3 +718,7 @@ spec:
       description: "Sequence wins over reversed/tied timestamps for view, score, denominator, API label, posture and new attestation. Failed attempts preserve the pointer; legacy anchors, missing pointers, deletion refusal and one-snapshot API reads follow the contract."
       priority: critical
       references_constraints: [C-19]
+    - id: AC-26
+      description: "A valid one-rule apply changes that rule while preserving last real scan, corpus membership, severity, refs and denominator. Rollback, staged, partial, refusal and unknown do not invent a pass or new scan publication."
+      priority: critical
+      references_constraints: [C-20]

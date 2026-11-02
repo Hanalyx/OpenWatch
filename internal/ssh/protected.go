@@ -168,6 +168,7 @@ func protectedDialProtocol(ctx context.Context, auth credprotect.PreparedAuthent
 	}
 	res.Reserved, res.Submission, res.Kind = true, sub.ID, sub.Kind
 	g.sub = sub.ID
+	g.deadline = sub.Deadline
 
 	client, herr := g.dial(ctx, host, int(port))
 
@@ -242,16 +243,17 @@ func (o ProtectedOptions) complete() (ProtectedOptions, error) {
 // methods from the goroutine running the handshake, one at a time, and
 // the dial reads it only after the handshake has returned.
 type gate struct {
-	window *credprotect.AdmissionWindow
-	opts   ProtectedOptions
-	ctx    context.Context
-	sub    uuid.UUID
-	cred   *credential.Credential // only the secret being sent
-	signer ssh.Signer
-	auth   credprotect.PreparedAuthentication
-	kind   string
-	rec    *authRecorder
-	obs    *authObserver
+	window   *credprotect.AdmissionWindow
+	opts     ProtectedOptions
+	ctx      context.Context
+	sub      uuid.UUID
+	deadline time.Time
+	cred     *credential.Credential // only the secret being sent
+	signer   ssh.Signer
+	auth     credprotect.PreparedAuthentication
+	kind     string
+	rec      *authRecorder
+	obs      *authObserver
 
 	offered  bool   // the one method was handed to crypto/ssh
 	method   string // that method
@@ -264,6 +266,14 @@ type gate struct {
 func (g *gate) dial(ctx context.Context, host string, port int) (*ssh.Client, error) {
 	dctx, cancel := context.WithTimeout(ctx, g.opts.Timeout)
 	defer cancel()
+	if g.window != nil && mutationLaunchClock(ctx) && !g.deadline.IsZero() {
+		if !time.Now().Before(g.deadline) {
+			return nil, errors.Join(credprotect.ErrAdmissionWindowExpired, context.DeadlineExceeded)
+		}
+		reserved, done := context.WithDeadline(dctx, g.deadline)
+		defer done()
+		dctx = reserved
+	}
 	g.ctx = dctx
 	addr := net.JoinHostPort(host, strconv.Itoa(port))
 	if g.window != nil {

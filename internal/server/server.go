@@ -31,6 +31,7 @@ import (
 	"github.com/Hanalyx/openwatch/internal/license"
 	"github.com/Hanalyx/openwatch/internal/notification"
 	"github.com/Hanalyx/openwatch/internal/notifyfeed"
+	"github.com/Hanalyx/openwatch/internal/protectedmutation"
 	"github.com/Hanalyx/openwatch/internal/remediation"
 	"github.com/Hanalyx/openwatch/internal/report"
 	"github.com/Hanalyx/openwatch/internal/reportschedule"
@@ -156,6 +157,17 @@ func (s *Server) WithExceptions(e *exception.Service) *Server {
 // Spec api-remediation.
 func (s *Server) WithRemediation(rm *remediation.Service) *Server {
 	s.handlers.remediationSvc = rm
+	return s
+}
+
+// WithProtectedMutations binds atomic mutation admission. A missing or foreign
+// Store refuses transmission instead of selecting a legacy queue path.
+func (s *Server) WithProtectedMutations(store *protectedmutation.Store) *Server {
+	if store != nil && store.UsesPool(s.handlers.pool) {
+		s.handlers.mutationStore = store
+	} else {
+		s.handlers.mutationStore = nil
+	}
 	return s
 }
 

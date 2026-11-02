@@ -1,7 +1,7 @@
 spec:
   id: system-worker-subcommand
   title: openwatch worker — scan job claimer and dispatcher
-  version: "1.4.0"
+  version: "1.5.0"
   status: approved
   tier: 1
 
@@ -179,6 +179,15 @@ spec:
       type: technical
       enforcement: error
 
+    - id: C-16
+      description: "Actual dedicated Run/Dequeue and serve Start/drain register mutation jobs before detached setup. Stop/claim races, TCP, handshake, command wait and recording cancellation join before service/process/database close."
+      type: technical
+      enforcement: error
+    - id: C-17
+      description: "Expired allowance, process death and native-store/DB disagreement remain unknown. Maintenance takes try guard and original lease/claim; it has no network authority. Delayed conflicting success cannot replace a committed unknown."
+      type: technical
+      enforcement: error
+
   acceptance_criteria:
     - id: AC-01
       description: Two concurrent Worker.Run goroutines against 10 pending jobs (10 distinct host_ids, one job each) claim disjoint subsets — no double-claim observed. queue.Dequeue's SELECT FOR UPDATE SKIP LOCKED is the only mechanism in play.
@@ -294,3 +303,11 @@ spec:
       description: "Use actual Run/Dequeue and serve Worker.Start/drainOnce. Begin with detached job contexts; end the drain period and prove supervisor cancellation and join before retry/DB close. Exercise the shutdown matrix below."
       priority: critical
       references_constraints: [C-15]
+    - id: AC-24
+      description: "Actual dedicated Run/Dequeue and serve Start/drain register mutation jobs before detached setup. Stop/claim races, TCP, handshake, command wait and recording cancellation join before service/process/database close."
+      priority: critical
+      references_constraints: [C-16]
+    - id: AC-25
+      description: "Expired allowance, process death and native-store/DB disagreement remain unknown. Maintenance takes try guard and original lease/claim; it has no network authority. Delayed conflicting success cannot replace a committed unknown."
+      priority: critical
+      references_constraints: [C-17]

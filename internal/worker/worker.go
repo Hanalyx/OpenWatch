@@ -153,7 +153,7 @@ func (w *Worker) WithReportProcessor(rp ReportRenderer) *Worker {
 // immediately. Safe to call once per Worker. Each loop claims jobs
 // independently (SKIP LOCKED), so up to w.concurrency jobs run at once.
 func (w *Worker) Start(ctx context.Context) {
-	if w.scanProc != nil && w.scanProc.reads != nil {
+	if (w.scanProc != nil && w.scanProc.reads != nil) || w.remProc.UsesProtectedMutation() {
 		var err error
 		w.readSupervisor, err = NewReadSupervisor(ctx, 30*time.Second)
 		if err != nil {
@@ -208,7 +208,7 @@ func (w *Worker) loop(parentCtx context.Context) {
 // onto a fresh worker context; the caller-loop ctx is not used as
 // parent (per system-job-queue AC-04 / C-02).
 func (w *Worker) drainOnce(parentCtx context.Context) {
-	if w.scanProc != nil && w.scanProc.reads != nil && w.readSupervisor == nil {
+	if ((w.scanProc != nil && w.scanProc.reads != nil) || w.remProc.UsesProtectedMutation()) && w.readSupervisor == nil {
 		return
 	}
 	for {
@@ -217,9 +217,14 @@ func (w *Worker) drainOnce(parentCtx context.Context) {
 			return
 		default:
 		}
-		if w.readSupervisor != nil {
+		if w.readSupervisor != nil && w.scanProc != nil && w.scanProc.terminal != nil {
 			if _, err := w.scanProc.terminal.RetireOne(parentCtx); err != nil && parentCtx.Err() == nil {
 				slog.WarnContext(parentCtx, "abandoned scan retirement incomplete", "error", err)
+			}
+		}
+		if w.remProc.UsesProtectedMutation() {
+			if _, err := w.remProc.mutationStore.ReconcileUnknown(parentCtx, 10); err != nil && parentCtx.Err() == nil {
+				slog.WarnContext(parentCtx, "abandoned mutation recording incomplete")
 			}
 		}
 		// parentCtx is used only for cancellation propagation on the
@@ -240,6 +245,13 @@ func (w *Worker) drainOnce(parentCtx context.Context) {
 				return
 			}
 			w.scanProc.ProcessScan(scope, job)
+		} else if job.JobType == RemediationJobType && w.readSupervisor != nil && w.remProc.UsesProtectedMutation() {
+			scope, e := w.readSupervisor.ClaimMutation(workerCtx, job, w.remProc.ProtectedMutationCeiling())
+			if e != nil {
+				slog.ErrorContext(parentCtx, "mutation scope registration failed")
+				return
+			}
+			w.remProc.ProcessMutation(scope, job)
 		} else {
 			w.process(workerCtx, job)
 		}
