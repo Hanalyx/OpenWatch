@@ -50,10 +50,10 @@ service container:
   - `make lint` (golangci-lint, built from source to match the runner toolchain)
   - `make vuln` (govulncheck)
   - `make license-bundle` and the Specter gate
-  - `go test -race -json` for every package except `internal/server`, under a
+  - `go test -tags=openwatch_adapter_fixture -race -json` for every package except `internal/server`, under a
     900 s per-package budget
   - frontend `vitest` (JUnit), and the generated frontend API types checked
-- **Race tests (internal/server)**: `go test -race -json` for `internal/server`
+- **Race tests (internal/server)**: `go test -tags=openwatch_adapter_fixture -race -json` for `internal/server`
   alone, under its own 1800 s budget.
 
 Every package runs exactly once, and the database-heavy server suite does not
