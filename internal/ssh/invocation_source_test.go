@@ -52,6 +52,21 @@ func TestInvocationSourceLock(t *testing.T) {
 			for _, f := range source.Files {
 				files[f.Path] = true
 			}
+			if source.Kind == "openwatch" {
+				// Mutation entry, recovery and terminal recording share this pin.
+				for _, path := range []string{
+					"internal/protectedmutation/operation.go", "internal/protectedmutation/store.go",
+					"internal/protectedmutation/catalog.go", "internal/credprotect/mutation_budget.go",
+					"internal/credprotect/database_owner.go", "internal/mutationjob/payload.go",
+					"internal/ssh/mutation_connector.go", "internal/kensa/mutation_protected.go",
+					"internal/worker/mutation_worker.go", "internal/server/remediation_handlers.go",
+					"internal/db/migrations/0077_mutation_ownership.sql",
+				} {
+					if !files[path] {
+						t.Fatal("missing pinned mutation authority", path)
+					}
+				}
+			}
 			if source.Kind == "kensa" {
 				count := 0
 				err := filepath.WalkDir(filepath.Join(root, "rules"), func(path string, d os.DirEntry, err error) error {
@@ -82,7 +97,35 @@ func TestInvocationSourceLock(t *testing.T) {
 						t.Fatal("missing pinned read renderer", path)
 					}
 				}
-				if len(files) != count+len(renderers) {
+				// Include handlers and the complete engine path, not only reads.
+				engineFiles := 0
+				for _, dir := range []string{"api", "internal", "pkg"} {
+					err := filepath.WalkDir(filepath.Join(root, dir), func(path string, d os.DirEntry, err error) error {
+						if err != nil {
+							return err
+						}
+						if !d.IsDir() && strings.HasSuffix(path, ".go") && !strings.HasSuffix(path, "_test.go") {
+							rel, err := filepath.Rel(root, path)
+							if err != nil {
+								return err
+							}
+							if !files[filepath.ToSlash(rel)] {
+								t.Fatal("missing pinned engine source", rel)
+							}
+							engineFiles++
+						}
+						return nil
+					})
+					if err != nil {
+						t.Fatal(err)
+					}
+				}
+				for _, path := range []string{"internal/varsub/embedded/defaults.yml", "internal/coverage/embedded/nist_800_171_r2.json"} {
+					if !files[path] {
+						t.Fatal("missing pinned engine data", path)
+					}
+				}
+				if len(files) != count+engineFiles+2 {
 					t.Fatal("unexpected pinned source set")
 				}
 
