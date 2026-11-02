@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/Hanalyx/openwatch/internal/correlation"
+	"github.com/Hanalyx/openwatch/internal/db/dbtest"
 	"github.com/Hanalyx/openwatch/internal/eventbus"
 	"github.com/Hanalyx/openwatch/internal/queue"
 )
@@ -45,16 +46,10 @@ func faceStatuses(t *testing.T, pool *pgxpool.Pool, snapshotID uuid.UUID) map[st
 // @ac AC-22
 func TestRenderProcessor_AsyncAttestation(t *testing.T) {
 	t.Run("api-reports/AC-22", func(t *testing.T) {
-		pool := freshPool(t)
+		pool := dbtest.FreshPool(t)
 		// queue.Enqueue requires a correlation id on the context (the HTTP
 		// middleware sets one in production); set one for the test.
 		ctx := correlation.Set(context.Background(), correlation.Generate(correlation.PrefixRequest))
-		// job_queue is not part of freshPool's truncation set; clear it so a
-		// stale job from another test isn't dequeued first.
-		if _, err := pool.Exec(ctx, "TRUNCATE TABLE job_queue"); err != nil {
-			t.Fatalf("truncate job_queue: %v", err)
-		}
-
 		signer, _ := NewSigner("")
 		svc := NewService(pool).WithSigner(signer).WithAsyncRender()
 		owner := seedUser(t, pool)

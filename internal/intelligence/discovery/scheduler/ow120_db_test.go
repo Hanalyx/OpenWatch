@@ -37,11 +37,7 @@ import (
 
 func ow120Pool(t *testing.T) *pgxpool.Pool {
 	t.Helper()
-	pool := freshPool(t)
-	if _, err := pool.Exec(context.Background(), "TRUNCATE TABLE job_queue"); err != nil {
-		t.Fatalf("truncate job_queue: %v", err)
-	}
-	return pool
+	return freshPool(t)
 }
 
 func reqCtx() context.Context {
