@@ -2,7 +2,9 @@
 //
 // Checks on the CI gate plumbing and the GitHub Actions workflow shape. The
 // Makefile gate targets (AC-01 to AC-06) are exercised by running make in
-// ci_gates_make_targets_test.go.
+// ci_gates_make_targets_test.go. The workflow's triggers, database service
+// and failing steps (AC-07, AC-08, AC-10) are in
+// ci_gates_workflow_shape_test.go.
 
 package packaging_test
 
@@ -35,63 +37,6 @@ func readAppFile(t *testing.T, relpath string) string {
 		t.Fatalf("read %s: %v", relpath, err)
 	}
 	return string(raw)
-}
-
-// @ac AC-07
-// AC-07: go-ci.yml triggers on every PR/push to main without a paths
-// filter, references the Go source paths (cmd/, internal/, ...) in a
-// path-detection step, and gates the heavy gate steps on that step so
-// non-Go PRs short-circuit to success while still producing the
-// "Quality + security gates" required check.
-func TestCIGates_WorkflowExistsAndScoped(t *testing.T) {
-	t.Run("release-ci-gates/AC-07", func(t *testing.T) {
-		wf := readAppFile(t, ".github/workflows/go-ci.yml")
-
-		// Triggers must NOT have a paths filter — that would make the
-		// required check structurally missing on non-Go PRs and block
-		// every doc/packaging/backend/frontend merge.
-		triggerPathsFilter := regexp.MustCompile(`(?m)^\s+(pull_request|push):\s*\n(\s+[^p].*\n)*\s+paths:\s*$`)
-		if triggerPathsFilter.MatchString(wf) {
-			t.Error("go-ci.yml has a paths filter on its trigger block — the required check would be missing for non-Go PRs")
-		}
-
-		// The path-detection step references the Go source paths so the
-		// heavy pipeline runs for Go-relevant changes (the tree lives at
-		// the repo root since the app/ promotion).
-		if !strings.Contains(wf, "^(cmd/") &&
-			!strings.Contains(wf, "internal/") {
-			t.Error("go-ci.yml must reference the Go source paths (cmd/, internal/, ...) in its path-detection step")
-		}
-
-		// The gates steps must be gated on the path-detection output.
-		if !strings.Contains(wf, "steps.paths.outputs.go") {
-			t.Error("go-ci.yml must gate heavy steps on steps.paths.outputs.go (path-detection step output)")
-		}
-
-		// Path-detect step is present.
-		if !regexp.MustCompile(`(?m)id:\s*paths\b`).MatchString(wf) {
-			t.Error("go-ci.yml must include a step with id: paths that detects Go-relevant changes")
-		}
-	})
-}
-
-// @ac AC-08
-// AC-08: workflow defines a Postgres service container the tests can use.
-func TestCIGates_WorkflowHasPostgresService(t *testing.T) {
-	t.Run("release-ci-gates/AC-08", func(t *testing.T) {
-		wf := readAppFile(t, ".github/workflows/go-ci.yml")
-		// Service block must reference postgres and expose POSTGRES_USER /
-		// POSTGRES_DB env so the test DSN can connect.
-		if !regexp.MustCompile(`(?m)^\s*services:\s*$`).MatchString(wf) {
-			t.Error("workflow lacks a services: block")
-		}
-		if !strings.Contains(wf, "image: postgres:") {
-			t.Error("workflow services block lacks a postgres: image")
-		}
-		if !strings.Contains(wf, "POSTGRES_USER") || !strings.Contains(wf, "POSTGRES_DB") {
-			t.Error("postgres service must set POSTGRES_USER and POSTGRES_DB")
-		}
-	})
 }
 
 // @ac AC-09
@@ -137,23 +82,6 @@ func TestCIGates_WorkflowRunsAllGates(t *testing.T) {
 			if !strings.Contains(wf, want) {
 				t.Errorf("workflow missing %q: both JSON streams must be ingested and uploaded, and the job budget must be explicit", want)
 			}
-		}
-	})
-}
-
-// @ac AC-10
-// AC-10: workflow runs on push to main + pull_request targeting main.
-func TestCIGates_WorkflowTriggers(t *testing.T) {
-	t.Run("release-ci-gates/AC-10", func(t *testing.T) {
-		wf := readAppFile(t, ".github/workflows/go-ci.yml")
-		if !regexp.MustCompile(`(?m)^\s*push:\s*$`).MatchString(wf) {
-			t.Error("workflow lacks a push: trigger")
-		}
-		if !regexp.MustCompile(`(?m)^\s*pull_request:\s*$`).MatchString(wf) {
-			t.Error("workflow lacks a pull_request: trigger")
-		}
-		if !regexp.MustCompile(`branches:\s*\[\s*main\s*\]|- main`).MatchString(wf) {
-			t.Error("workflow triggers must scope to main branch")
 		}
 	})
 }

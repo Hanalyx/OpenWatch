@@ -1,7 +1,7 @@
 spec:
   id: release-ci-gates
   title: CI quality + security gates
-  version: "1.38.0"
+  version: "1.39.0"
   status: approved
   tier: 1
 
@@ -864,14 +864,47 @@ spec:
         exit_code: 0
         targets_listed_with_a_description: [vet, lint, vuln, test-race, check]
         gate_commands_run: 0
+    # v1.39.0. AC-07 and AC-10 each held several outcomes. AC-07 keeps the
+    # missing path filter, and AC-59 takes the code roots. AC-10 keeps the two
+    # triggers, and AC-60 takes the failing step. The jobs that read the path
+    # verdict, and the required check that always reports, are AC-25.
     - id: AC-07
-      description: .github/workflows/go-ci.yml exists, triggers on every PR/push to main without a paths filter, references the Go source paths (cmd/, internal/, ...) in a path-detection step, and gates the heavy work (Go setup, lint, vuln, the race+coverage test runs, specter) on that step so non-Go PRs short-circuit to success while still reporting the required "Quality + security gates" status check. Since v1.19.0 the step lives in a `changes` job whose output the test jobs read (C-16).
+      description: >-
+        Neither the push trigger nor the pull_request trigger of
+        .github/workflows/go-ci.yml carries a path filter. A filter there
+        stops the workflow before any job runs, so the required "Quality +
+        security gates" check would be missing for the changes it drops.
       priority: critical
       references_constraints: [C-06]
+      inputs:
+        file: .github/workflows/go-ci.yml
+        triggers: [push, pull_request]
+      expected_output:
+        push_path_filter_keys: []
+        pull_request_path_filter_keys: []
     - id: AC-08
-      description: The workflow defines a Postgres service container with the same credentials and DB name the test suite expects.
+      description: >-
+        Each job that starts a PostgreSQL service gives the tests a DSN for
+        that same service: its user, password, database and published port.
+        The two test jobs do this, and no step replaces the DSN.
       priority: critical
       references_constraints: [C-06]
+      inputs:
+        file: .github/workflows/go-ci.yml
+        service: postgres
+        dsn_variable: OPENWATCH_TEST_DSN
+      expected_output:
+        jobs_with_service: [checks, server-tests]
+        jobs_with_dsn: [checks, server-tests]
+        service_image: postgres:16-alpine
+        dsn_scheme: postgres
+        dsn_user: openwatch
+        dsn_password_source: services.postgres.env.POSTGRES_PASSWORD
+        dsn_database: openwatch_go_test
+        dsn_host: 127.0.0.1
+        dsn_port: 5432
+        service_ports: ["5432:5432"]
+        step_level_dsn_overrides: 0
     - id: AC-09
       description: >
         The workflow executes (in order) make vet, make lint, make vuln, the
@@ -895,8 +928,16 @@ spec:
       priority: critical
       references_constraints: [C-06]
     - id: AC-10
-      description: The workflow runs on both push to main and pull_request targeting main; uses `set -e` semantics so any step's non-zero exit fails the job.
+      description: >-
+        go-ci.yml runs for a push to main and for a pull request that targets
+        main. Tag pushes are AC-33.
       priority: high
+      references_constraints: [C-06]
+      inputs:
+        file: .github/workflows/go-ci.yml
+      expected_output:
+        push_branches: [main]
+        pull_request_branches: [main]
     - id: AC-11
       description: >-
         One shared gate enforces the Specter contract, and `make spec-check` and the workflow both invoke it,
@@ -2234,3 +2275,70 @@ spec:
           - govulncheck ./...
           - go test -race -p 1 ./...
         prints_all_gates_passed: false
+    # v1.39.0. Split out of AC-07 and AC-10, one outcome each.
+    - id: AC-59
+      description: >-
+        v1.39.0. A pull request that changes one file under any code root
+        selects the full pipeline. The workflow's own detection script runs
+        against a real repository, once per path. Two documentation-only
+        control runs must give go=false first, because the script also
+        answers go=true on any error.
+      priority: critical
+      references_constraints: [C-06, C-18]
+      inputs:
+        event: pull_request
+        changed_path_one_per_run:
+          - cmd/openwatch/main.go
+          - internal/server/server.go
+          - api/openapi.yaml
+          - frontend/src/App.tsx
+          - specs/release/ci-gates.spec.yaml
+          - configs/openwatch.yaml
+          - audit/audit.go
+          - auth/auth.go
+          - license/license.go
+          - packaging/version.env
+          - scripts/ci-strict.py
+          - release/gates.toml
+          - go.mod
+          - go.sum
+          - Makefile
+          - specter.yaml
+          - sqlc.yaml
+          - .golangci.yml
+          - .specter-version
+          - .doc-style-version
+          - THIRD-PARTY-NOTICES.md
+          - .github/workflows/go-ci.yml
+          - .github/scripts/install.sh
+          - .github/actions/setup/action.yml
+      expected_output:
+        exit_code: 0
+        github_output: go=true
+    - id: AC-60
+      description: >-
+        v1.39.0. No step of go-ci.yml can fail without failing its job. No
+        job or step sets continue-on-error, none runs under a shell other
+        than bash, and no command's failure is discarded with `|| true`.
+        Four steps turn errexit off to keep their result file. The three go
+        test steps end by testing the captured status. The vitest step
+        records its status, and a later step exits with it. The example is
+        that later step after a vitest failure. The test also runs it for a
+        pass, for another status and for a missing record, which counts as
+        a failure. GitHub's own shell defaults (`bash -e`, and `bash -eo
+        pipefail` for `shell: bash`) are assumed, not tested.
+      priority: high
+      inputs:
+        file: .github/workflows/go-ci.yml
+        step: Enforce frontend tests passed
+        recorded_vitest_status: 1
+      expected_output:
+        exit_code: 1
+        continue_on_error_settings: 0
+        shells_other_than_bash: 0
+        discarded_failures: 0
+        steps_that_turn_errexit_off:
+          - checks / frontend vitest (junit) for specter ingest
+          - checks / go test (race + json), every package except internal/server
+          - docs-tests / go test (race + json), packaging/tests, documentation path
+          - server-tests / go test (race + json), internal/server
