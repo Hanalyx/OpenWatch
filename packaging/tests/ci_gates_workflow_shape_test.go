@@ -42,6 +42,9 @@ type shapeService struct {
 type shapeStep struct {
 	ID       string            `yaml:"id"`
 	Name     string            `yaml:"name"`
+	If       string            `yaml:"if"`
+	Uses     string            `yaml:"uses"`
+	With     map[string]string `yaml:"with"`
 	Run      string            `yaml:"run"`
 	Shell    string            `yaml:"shell"`
 	Env      map[string]string `yaml:"env"`
@@ -50,6 +53,7 @@ type shapeStep struct {
 
 type shapeJob struct {
 	Name     string                  `yaml:"name"`
+	Timeout  int                     `yaml:"timeout-minutes"`
 	Defaults shapeDefaults           `yaml:"defaults"`
 	Env      map[string]string       `yaml:"env"`
 	Services map[string]shapeService `yaml:"services"`

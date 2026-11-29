@@ -4,7 +4,8 @@
 // Makefile gate targets (AC-01 to AC-06) are exercised by running make in
 // ci_gates_make_targets_test.go. The workflow's triggers, database service
 // and failing steps (AC-07, AC-08, AC-10) are in
-// ci_gates_workflow_shape_test.go.
+// ci_gates_workflow_shape_test.go. The hosted test steps (AC-09) are run in
+// ci_gates_test_jobs_test.go.
 
 package packaging_test
 
@@ -37,53 +38,6 @@ func readAppFile(t *testing.T, relpath string) string {
 		t.Fatalf("read %s: %v", relpath, err)
 	}
 	return string(raw)
-}
-
-// @ac AC-09
-// AC-09: workflow runs each gate as its own step (vet, lint, vuln, the
-// race+JSON test run, specter sync). Race detection and the specter-ingest
-// JSON are produced by a single `go test -race -json` step (replacing the
-// former separate `make test-race` + non-race json passes), so the gate is
-// the presence of `-race` AND `-json` on the test run, not `make test-race`.
-func TestCIGates_WorkflowRunsAllGates(t *testing.T) {
-	t.Run("release-ci-gates/AC-09", func(t *testing.T) {
-		wf := readAppFile(t, ".github/workflows/go-ci.yml")
-		gates := []string{
-			"make vet",
-			"make lint",
-			"make vuln",
-			"specter sync",
-		}
-		for _, g := range gates {
-			if !strings.Contains(wf, g) {
-				t.Errorf("workflow missing step that runs %q", g)
-			}
-		}
-		// The race+coverage run must still detect data races AND emit JSON
-		// for specter ingest.
-		if !strings.Contains(wf, "go test -race") || !strings.Contains(wf, "-json") {
-			t.Error("workflow missing the race+JSON test run (`go test -race ... -json`) — race detection must still gate")
-		}
-		// v1.18.1: two invocations, every package once. The first excludes
-		// internal/server, the second runs it alone with its own budget,
-		// both streams are ingested and uploaded, and the job budget is
-		// explicit rather than the platform default.
-		if !strings.Contains(wf, "grep -v '^github.com/Hanalyx/openwatch/internal/server$'") {
-			t.Error("first go test invocation must exclude internal/server so the package runs once, in its own phase")
-		}
-		if !regexp.MustCompile(`go test -race -json -timeout \d+s ./internal/server/`).MatchString(wf) {
-			t.Error("internal/server must run in its own go test invocation with its own -timeout")
-		}
-		for _, want := range []string{
-			"--go-test /tmp/go-test.json --go-test /tmp/go-test-server.json",
-			"/tmp/go-test-server.json\n",
-			"timeout-minutes:",
-		} {
-			if !strings.Contains(wf, want) {
-				t.Errorf("workflow missing %q: both JSON streams must be ingested and uploaded, and the job budget must be explicit", want)
-			}
-		}
-	})
 }
 
 // runGateWith runs the real gate against a fake `specter` on PATH.

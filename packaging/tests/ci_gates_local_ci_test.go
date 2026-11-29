@@ -13,7 +13,8 @@ import (
 // Truthful local CI (release-ci-gates C-20). The behavior lives in
 // scripts/ci-strict.py and its tests drive it with a fake machine; these
 // criteria run those tests and count the cases by name, so a deleted case is
-// noticed, and read the Makefile and guides for how it is wired.
+// noticed, and read the Makefile and guides for how it is wired. The verdict
+// criteria (AC-37, AC-67 to AC-72) are in ci_gates_test_jobs_test.go.
 
 // strictCases runs scripts/test_ci_strict.py once and returns, per test
 // class, how many cases passed.
@@ -54,17 +55,6 @@ func strictCase(t *testing.T, class, name string) bool {
 	return regexp.MustCompile(`(?m)^OK$`).Match(out)
 }
 
-// @ac AC-37
-// AC-37: the verdicts, the preflight, the local test split and the absence of
-// any "safe to push" claim.
-func TestCIGates_StrictLocalCIReportsWhatRan(t *testing.T) {
-	t.Run("release-ci-gates/AC-37", func(t *testing.T) {
-		if got := strictCases(t); got["Verdicts"] != 11 || got["Wiring"] != 3 {
-			t.Errorf("Verdicts %d of 11 and Wiring %d of 3 cases passed", got["Verdicts"], got["Wiring"])
-		}
-	})
-}
-
 // @ac AC-38
 // AC-38: one invocation at a time, isolated results, atomic writes, and a
 // result check that accepts nothing but a finished matching COMPLETE run.
@@ -80,6 +70,11 @@ func TestCIGates_StrictLocalCIResultsBelongToOneInvocation(t *testing.T) {
 // AC-39: the Makefile and the guides.
 func TestCIGates_StrictLocalCIIsWiredAndDocumented(t *testing.T) {
 	t.Run("release-ci-gates/AC-39", func(t *testing.T) {
+		// The runner's own check of the same wiring. AC-37 counted it until
+		// v1.40.0 split that criterion.
+		if !strictCase(t, "Wiring", "test_the_make_targets_delegate_to_the_script") {
+			t.Error("Wiring.test_the_make_targets_delegate_to_the_script did not pass")
+		}
 		mk := readAppFile(t, "Makefile")
 		if !regexp.MustCompile(`(?m)^ci-strict:\n\tpython3 -S scripts/ci-strict\.py`).MatchString(mk) {
 			t.Error("ci-strict does not run python3 -S scripts/ci-strict.py")

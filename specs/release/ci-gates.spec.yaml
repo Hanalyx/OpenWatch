@@ -1,7 +1,7 @@
 spec:
   id: release-ci-gates
   title: CI quality + security gates
-  version: "1.39.0"
+  version: "1.40.0"
   status: approved
   tier: 1
 
@@ -906,27 +906,29 @@ spec:
         service_ports: ["5432:5432"]
         step_level_dsn_overrides: 0
     - id: AC-09
-      description: >
-        The workflow executes (in order) make vet, make lint, make vuln, the
-        race-detector + JSON test run, and specter sync — each as its own step
-        so a failure pinpoints which gate broke. The test run is `go test -race
-        -json` (it both detects data races and feeds specter ingest, replacing
-        the former separate `make test-race` + non-race json passes). v1.18.1
-        (CP bugs/OW-066) — it is two invocations inside one step, not one, so
-        that every package is still tested exactly once under -race: the first
-        covers every package except internal/server under the shared per-package
-        budget; the second runs internal/server alone under its own, so the
-        database-heavy suite no longer competes with sibling packages for the
-        PostgreSQL service and a hang elsewhere still fails at the shared
-        budget. Both exit statuses are preserved (a later success never masks an
-        earlier failure), both JSON streams are kept and uploaded on every
-        outcome, specter ingests both, and the job declares an explicit timeout-
-        minutes that covers both phases plus the artifact upload. v1.19.0 (C-16):
-        the two invocations run in two parallel jobs instead of one step; each job
-        fails on its own exit status, declares its own timeout-minutes, and keeps
-        its JSON stream for the aggregate job, which ingests and uploads both.
+      description: >-
+        v1.40.0. In go-ci.yml, vet, lint, vuln and the Specter gate each run
+        as a step of their own in the checks job, in that order, before the
+        race tests. A failure then names the gate that broke. The job behind
+        the required check runs specter ingest over both test streams and
+        the vitest results, then specter sync. Until v1.40.0 this criterion
+        also held the test split and its failure handling. Those are AC-61
+        to AC-64.
       priority: critical
       references_constraints: [C-06]
+      inputs:
+        file: .github/workflows/go-ci.yml
+        jobs: [checks, gates]
+      expected_output:
+        checks_steps_in_order:
+          - make vet
+          - make lint
+          - make vuln
+          - python3 -S scripts/specter-gate.py
+          - go test (race + json), every package except internal/server
+        gates_steps_in_order:
+          - specter ingest --go-test /tmp/go-test.json --go-test /tmp/go-test-server.json --junit /tmp/vitest-junit.xml
+          - specter sync --tests '**/*'
     - id: AC-10
       description: >-
         go-ci.yml runs for a push to main and for a pull request that targets
@@ -1760,27 +1762,36 @@ spec:
       references_constraints: [C-15]
     - id: AC-25
       description: >-
-        go-ci.yml, parsed as YAML: a `changes` job exposes the paths step's verdict;
-        internal/server's `go test -race -json -timeout` invocation and the
-        every-other-package invocation run in two different jobs, neither needing
-        the other, each gated on that verdict, each with its own postgres service,
-        and the internal/server job does not enumerate every package. Exactly one
-        job is named "Quality + security gates". It needs `changes` and both test
-        jobs, runs under `if: always()`, sets no continue-on-error, and has a
-        verdict step, also under `always()`, whose env binds each needed job's
-        result and the path verdict. That step's script is executed: it passes
-        only for a Go change with both test jobs succeeded, or a non-Go change with
-        both skipped, and fails for any failed, cancelled or skipped test job on a
-        Go change, a test job that ran on a non-Go change, a failed path
-        detection, and a missing or unknown verdict.
-        AMENDED v1.22.0 (C-18): the aggregate also needs the documentation job and
-        its verdict step binds that job's result. It passes only for a Go change
-        with both test jobs succeeded and the documentation job skipped, or a
-        non-Go change with the documentation job succeeded and both test jobs
-        skipped; it fails when the documentation job failed, was cancelled, ran on
-        a Go change, or was skipped on a non-Go change.
+        go-ci.yml, parsed as YAML. A `changes` job exposes the paths step's
+        verdict. The internal/server race tests and the tests of every other
+        package run in two different jobs. Neither needs the other. Each is
+        gated on that verdict and has a postgres service of its own, and the
+        internal/server job does not list every package. Exactly one job is
+        named "Quality + security gates". It needs `changes`, both test jobs
+        and the documentation job, runs under `if: always()` and sets no
+        continue-on-error. Its verdict step also runs under `always()`, and
+        its env binds each needed job's result and the path verdict. Until
+        v1.40.0 this criterion also held what that step decides. That is
+        AC-65 and AC-66.
       priority: critical
       references_constraints: [C-06, C-16, C-18]
+      inputs:
+        file: .github/workflows/go-ci.yml
+      expected_output:
+        required_check_job_name: Quality + security gates
+        required_check_if: always()
+        required_check_needs: [changes, checks, server-tests, docs-tests]
+        test_jobs_if: needs.changes.outputs.go == 'true'
+        test_jobs_with_own_postgres_service: [checks, server-tests]
+        test_jobs_that_need_each_other: []
+        continue_on_error_settings: 0
+        verdict_step_if: always()
+        verdict_step_env:
+          CHANGES: ${{ needs.changes.result }}
+          GO: ${{ needs.changes.outputs.go }}
+          CHECKS: ${{ needs.checks.result }}
+          SERVER: ${{ needs.server-tests.result }}
+          DOCS: ${{ needs.docs-tests.result }}
     - id: AC-26
       description: >-
         scripts/check-test-streams.py passes on a complete set of result files and
@@ -1926,22 +1937,22 @@ spec:
       references_constraints: [C-19]
     - id: AC-37
       description: >-
-        scripts/ci-strict.py, driven with a fake machine, exits 0 for a complete run
-        whose only skipped test has a hosted-skip message; 1 for a failed gate, and
-        for a failed test even when go test exited 0; 3 for a test skipped with any
-        other message; 3 with no gate run when prerequisites are missing and not
-        accepted, reporting every missing prerequisite including a golangci-lint at
-        another version than the pin and a container runtime that is absent or
-        whose daemon does not answer, and counting as node_modules drift a version
-        mismatch, an absent required package or an installed package the lockfile
-        does not list, but not an absent optional package; 3 for a gap accepted with --allow-not-run, with
-        the other gates still run and the gap recorded; and never evaluates coverage
-        over incomplete results. Its Go tests run internal/server first and alone,
-        then the other packages with -p 1, both with OPENWATCH_PACKAGING_BUILD=1
-        and OPENWATCH_SSH_CONTAINER_TESTS=1. No output, script or Makefile text claims
-        a push is safe. Every hosted-skip message is a t.Skip literal in the tests.
+        scripts/ci-strict.py, driven with a fake machine, exits 0 for a
+        complete run: every required gate ran and passed, and the only test
+        left unrun is one hosted CI skips too. Every hosted-skip message is
+        a t.Skip literal in the tests. Until v1.40.0 this criterion also
+        held the other verdicts. Those are AC-67 to AC-72.
       priority: critical
       references_constraints: [C-20]
+      inputs:
+        command: python3 -S scripts/ci-strict.py
+        gates: all pass
+        tests_not_run: 1
+        skip_message: set OPENWATCH_ROLLBACK_IMAGE (for example postgres:16) to run the rollback blocks against PostgreSQL
+      expected_output:
+        exit_code: 0
+        verdict: complete
+        last_line_contains: LOCAL CI COMPLETE
     - id: AC-38
       description: >-
         A second invocation while a live owner holds the lock exits 4, runs nothing
@@ -2342,3 +2353,233 @@ spec:
           - checks / go test (race + json), every package except internal/server
           - docs-tests / go test (race + json), packaging/tests, documentation path
           - server-tests / go test (race + json), internal/server
+    # v1.40.0. Split out of AC-09, AC-25 and AC-37, one outcome each. The
+    # hosted steps are executed with a recording stand-in for `go`. Their
+    # fixed /tmp paths are pointed at a private folder first, because the
+    # hosted job that runs these tests writes its own results there.
+    - id: AC-61
+      description: >-
+        v1.40.0. When the tests pass, each hosted go test step exits 0. It
+        runs go test under the race detector with JSON output and a time
+        limit of its own, and leaves its result stream. Between them the two
+        steps test every package once: internal/server alone in the
+        server-tests job, every other package in the checks job. The example
+        is the checks step.
+      priority: critical
+      references_constraints: [C-06, C-16]
+      inputs:
+        job: checks
+        step: go test (race + json), every package except internal/server
+        go_list_packages:
+          - github.com/Hanalyx/openwatch/cmd/openwatch
+          - github.com/Hanalyx/openwatch/internal/server
+          - github.com/Hanalyx/openwatch/packaging/tests
+        go_test_exit_code: 0
+      expected_output:
+        exit_code: 0
+        go_test_command: >-
+          go test -race -json -timeout 900s -p 4
+          github.com/Hanalyx/openwatch/cmd/openwatch
+          github.com/Hanalyx/openwatch/packaging/tests
+        server_step_go_test_command: go test -race -json -timeout 1800s ./internal/server/
+        stream_written: /tmp/go-test.json
+        package_list_written: /tmp/go-packages.txt
+        failure_report_calls: 0
+    - id: AC-62
+      description: >-
+        v1.40.0. When go test fails, the hosted step exits 1, so its job
+        fails. The result stream of the failed run is still written, and the
+        failure report runs once on it. The example is the server-tests
+        step. The test drives both steps, with a test failure (exit 1) and a
+        build failure (exit 2).
+      priority: critical
+      references_constraints: [C-06, C-16]
+      inputs:
+        job: server-tests
+        step: go test (race + json), internal/server
+        go_test_exit_code: 1
+      expected_output:
+        exit_code: 1
+        go_test_ran: true
+        stream_written: /tmp/go-test-server.json
+        failure_report_calls: 1
+        failure_report_arguments: ["internal/server", /tmp/go-test-server.json]
+    - id: AC-63
+      description: >-
+        v1.40.0. The checks step tests nothing when internal/server is not
+        exactly one of the listed packages. A renamed package would
+        otherwise be tested in neither job.
+      priority: critical
+      references_constraints: [C-16]
+      inputs:
+        job: checks
+        step: go test (race + json), every package except internal/server
+        go_list_packages:
+          - github.com/Hanalyx/openwatch/cmd/openwatch
+          - github.com/Hanalyx/openwatch/internal/httpserver
+          - github.com/Hanalyx/openwatch/packaging/tests
+      expected_output:
+        exit_code: 1
+        go_test_ran: false
+        output_contains: "::error::package split does not close"
+    - id: AC-64
+      description: >-
+        v1.40.0. Each test job uploads its result stream on every outcome and
+        fails when a stream is missing. The job behind the required check
+        fetches both artifacts into /tmp on the full path. Each of the three
+        jobs sets timeout-minutes. GitHub applies these settings, so the
+        test reads them from the parsed workflow.
+      priority: critical
+      references_constraints: [C-06, C-16]
+      inputs:
+        file: .github/workflows/go-ci.yml
+      expected_output:
+        jobs_with_timeout_minutes: [checks, server-tests, gates]
+        upload_step_if: always()
+        upload_if_no_files_found: error
+        checks_artifact: go-ci-checks-results
+        checks_artifact_paths:
+          - /tmp/go-test.json
+          - /tmp/vitest-junit.xml
+          - /tmp/go-packages.txt
+        server_artifact: go-ci-server-results
+        server_artifact_paths: [/tmp/go-test-server.json]
+        gates_fetches_into_tmp: [go-ci-checks-results, go-ci-server-results]
+    - id: AC-65
+      description: >-
+        v1.40.0. The required check's verdict step, executed, passes for the
+        two results a change may have. The example is a Go-relevant change
+        with both test jobs succeeded and the documentation job skipped. The
+        other is a change outside the pattern, with the documentation job
+        succeeded and both test jobs skipped.
+      priority: critical
+      references_constraints: [C-06, C-16, C-18]
+      inputs:
+        CHANGES: success
+        GO: "true"
+        CHECKS: success
+        SERVER: success
+        DOCS: skipped
+      expected_output:
+        exit_code: 0
+    - id: AC-66
+      description: >-
+        v1.40.0. The verdict step fails for every other combination. The
+        example is a failed test job on a Go-relevant change. The test
+        drives 23 combinations: a failed, cancelled or skipped test job on a
+        Go-relevant change, a documentation job that ran on one, a test job
+        that ran on a change outside the pattern, a documentation job that
+        failed, was cancelled, was skipped or has no result there, a failed
+        or cancelled path detection, and a missing or unknown path verdict.
+      priority: critical
+      references_constraints: [C-06, C-16, C-18]
+      inputs:
+        CHANGES: success
+        GO: "true"
+        CHECKS: failure
+        SERVER: success
+        DOCS: skipped
+      expected_output:
+        exit_code: 1
+    - id: AC-67
+      description: >-
+        v1.40.0. scripts/ci-strict.py exits 1 when a gate fails or a test
+        fails. A failed test in the result stream counts even when go test
+        itself exited 0. Coverage is not evaluated over the results of a
+        failed test run. The example is a failed vet gate.
+      priority: critical
+      references_constraints: [C-20]
+      inputs:
+        command: python3 -S scripts/ci-strict.py
+        failing_gate: make vet
+        failing_gate_exit_code: 2
+      expected_output:
+        exit_code: 1
+    - id: AC-68
+      description: >-
+        v1.40.0. With a prerequisite missing and not accepted by name,
+        scripts/ci-strict.py exits 3 before any gate runs, and reports every
+        missing prerequisite at once. A golangci-lint at another version
+        than the pin is missing. So is a container runtime that is absent or
+        whose daemon does not answer. For node_modules, a version mismatch,
+        an absent required package and an installed package the lockfile
+        does not list are drift. An absent optional package is not.
+      priority: critical
+      references_constraints: [C-20]
+      inputs:
+        command: python3 -S scripts/ci-strict.py
+        test_database: unset
+        specter: not on PATH
+        golangci_lint_version: 2.12.2
+        golangci_lint_pin: 1.64.8
+      expected_output:
+        exit_code: 3
+        verdict: incomplete
+        gates_run: 0
+        unaccepted_missing: [golangci-lint, specter, test-database]
+        output_contains: golangci-lint 2.12.2, the pin is 1.64.8
+    - id: AC-69
+      description: >-
+        v1.40.0. A run in which something required did not run exits 3 and
+        never 0. The example is a gap accepted with --allow-not-run: the
+        linter is at another version than the pin, the other gates still
+        run, and the gap is recorded. A test skipped with a message hosted
+        CI does not share also exits 3.
+      priority: critical
+      references_constraints: [C-20]
+      inputs:
+        command: python3 -S scripts/ci-strict.py --allow-not-run lint
+        golangci_lint_version: 2.12.2
+        golangci_lint_pin: 1.64.8
+      expected_output:
+        exit_code: 3
+        accepted_gaps: [lint]
+        lint_gate_outcome: not run
+        make_vet_ran: true
+        make_lint_ran: false
+        output_contains: "[accepted gap]"
+    - id: AC-70
+      description: >-
+        v1.40.0. The strict runner's Go tests follow hosted CI's split, one
+        part after the other: internal/server first and alone, then every
+        other package with -p 1. Both run with OPENWATCH_PACKAGING_BUILD=1
+        and OPENWATCH_SSH_CONTAINER_TESTS=1.
+      priority: critical
+      references_constraints: [C-20]
+      inputs:
+        command: python3 -S scripts/ci-strict.py
+        gates: all pass
+      expected_output:
+        go_test_invocations: 2
+        first_invocation_package: ./internal/server/
+        second_invocation_p: 1
+        second_invocation_includes_internal_server: false
+        environment:
+          OPENWATCH_PACKAGING_BUILD: "1"
+          OPENWATCH_SSH_CONTAINER_TESTS: "1"
+    - id: AC-71
+      description: >-
+        v1.40.0. The output of a complete scripts/ci-strict.py run does not
+        say a push is safe. Neither does the text of the script or of the
+        Makefile. The guides are AC-39. The outputs of a failed run and of
+        an incomplete run are not checked.
+      priority: critical
+      references_constraints: [C-20]
+      inputs:
+        command: python3 -S scripts/ci-strict.py
+        gates: all pass
+        texts: [run output, scripts/ci-strict.py, Makefile]
+      expected_output:
+        occurrences_of_safe_to_push: 0
+    - id: AC-72
+      description: >-
+        v1.40.0. A name given to --allow-not-run that is neither a gate nor
+        a prerequisite is refused with exit 4, so a typo cannot accept a gap
+        by accident.
+      priority: high
+      references_constraints: [C-20]
+      inputs:
+        command: python3 -S scripts/ci-strict.py --allow-not-run nonsense
+      expected_output:
+        exit_code: 4
+        stderr_contains: unknown gate or prerequisite

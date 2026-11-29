@@ -200,8 +200,7 @@ func TestCIGates_ServerTestsRunInParallelBehindAnAggregateCheck(t *testing.T) {
 			}
 		}
 
-		// The verdict step: bound to every needed result, and executed here
-		// across the outcomes that matter.
+		// The verdict step: bound to every needed result.
 		var verdict *ciStep
 		for i, s := range gates.Steps {
 			if s.Env["CHECKS"] != "" || s.Env["SERVER"] != "" {
@@ -230,44 +229,8 @@ func TestCIGates_ServerTestsRunInParallelBehindAnAggregateCheck(t *testing.T) {
 			}
 		}
 
-		cases := []struct {
-			changes, gov, checks, server, docs string
-			pass                               bool
-		}{
-			{"success", "true", "success", "success", "skipped", true},
-			{"success", "false", "skipped", "skipped", "success", true},
-			{"success", "true", "failure", "success", "skipped", false},
-			{"success", "true", "success", "failure", "skipped", false},
-			{"success", "true", "cancelled", "success", "skipped", false},
-			{"success", "true", "success", "cancelled", "skipped", false},
-			{"success", "true", "skipped", "success", "skipped", false},
-			{"success", "true", "success", "skipped", "skipped", false},
-			{"success", "true", "success", "success", "success", false},
-			{"success", "true", "success", "success", "failure", false},
-			{"success", "false", "success", "skipped", "success", false},
-			{"success", "false", "skipped", "failure", "success", false},
-			{"success", "false", "success", "success", "success", false},
-			{"success", "false", "failure", "failure", "success", false},
-			{"success", "false", "skipped", "skipped", "failure", false},
-			{"success", "false", "skipped", "skipped", "cancelled", false},
-			{"success", "false", "skipped", "skipped", "skipped", false},
-			{"success", "false", "skipped", "skipped", "", false},
-			{"failure", "", "skipped", "skipped", "skipped", false},
-			{"failure", "false", "skipped", "skipped", "success", false},
-			{"cancelled", "true", "success", "success", "skipped", false},
-			{"success", "", "skipped", "skipped", "skipped", false},
-			{"success", "maybe", "success", "success", "skipped", false},
-		}
-		for _, c := range cases {
-			cmd := exec.Command("bash", "-c", verdict.Run)
-			cmd.Env = append(os.Environ(), "CHANGES="+c.changes, "GO="+c.gov, "CHECKS="+c.checks,
-				"SERVER="+c.server, "DOCS="+c.docs)
-			out, err := cmd.CombinedOutput()
-			if passed := err == nil; passed != c.pass {
-				t.Errorf("changes=%s go=%q checks=%s server=%s docs=%s: passed=%v, want %v\n%s",
-					c.changes, c.gov, c.checks, c.server, c.docs, passed, c.pass, out)
-			}
-		}
+		// The verdict step's script is executed in
+		// ci_gates_test_jobs_test.go (AC-65 passes, AC-66 fails).
 	})
 }
 
