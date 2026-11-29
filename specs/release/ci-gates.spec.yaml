@@ -1,7 +1,7 @@
 spec:
   id: release-ci-gates
   title: CI quality + security gates
-  version: "1.41.0"
+  version: "1.42.0"
   status: approved
   tier: 1
 
@@ -1726,39 +1726,73 @@ spec:
         first_guard_RELEASE_REF: ${{ github.event.inputs.version || github.ref_name }}
     - id: AC-19
       description: >-
-        The evaluator verifies a draft's bytes. A draft release is found through the
-        releases listing and its state is reported. With every asset downloaded and hashed,
-        matching bytes PASS; one changed byte FAILs naming the asset; a manifested asset
-        absent from the release FAILs; a package or SBOM on the release but absent from the
-        manifest FAILs; an unreadable manifest is ERROR; no release is MISSING. The
-        signature check reads gpg's machine status: GOODSIG by a key in `security/KEYS`
-        passes naming the signer; BADSIG, NO_PUBKEY, an expired or revoked key, and a zero
-        exit without GOODSIG each FAIL; a missing `SHA256SUMS.asc` FAILs before any
-        download. A real detached signature made with a throwaway key verifies against
-        that key's export and fails after the manifest is tampered.
+        The evaluator verifies a draft's bytes. With every asset of the draft
+        downloaded and hashed, bytes that match the manifest PASS. The
+        assets and the manifest are read from the draft itself. Until
+        v1.42.0 this criterion also held the release states, the failures
+        and the signature check. Those are AC-77 to AC-81.
       priority: critical
       references_constraints: [C-14]
+      inputs:
+        function: verify_asset_digests in scripts/release-status.py
+        tag: v0.8.0
+        release_state: draft
+        assets:
+          - openwatch-0.8.0-1.x86_64.rpm
+          - openwatch_0.8.0_amd64.deb
+          - openwatch-0.8.0-1.x86_64.rpm.cdx.json
+        asset_bytes: as listed in SHA256SUMS
+      expected_output:
+        status: PASS
+        note_contains: 3 assets hashed
     - id: AC-20
       description: >-
-        Publication is the flip and nothing else. With the evaluator's GitHub access
-        replaced by an in-memory release: no release, an already published release, and
-        a NO-GO verdict are each refused with nothing changed, `--yes` included; a dry run
-        flips nothing; GO with `--yes` issues exactly one request carrying only
-        `draft=false`, after which the same asset ids are public; an asset or manifest
-        replaced between the verdict and the flip is refused with the draft intact; a
-        change observed after the flip is reported as a distinct CHANGED outcome, not as
-        success; and no call the script makes uploads, deletes or dispatches a workflow.
+        Publication is the flip and nothing else. With the evaluator's GitHub
+        access replaced by an in-memory release, a GO verdict with `--yes`
+        issues exactly one request, which carries only `draft=false`. The
+        same asset ids are public afterwards. No call the script makes
+        uploads, deletes or dispatches a workflow. Until v1.42.0 this
+        criterion also held the refusals. Those are AC-82 to AC-85.
       priority: critical
       references_constraints: [C-14]
+      inputs:
+        command: scripts/release-publish.py --yes
+        release_state: draft
+        verdict: GO
+      expected_output:
+        exit_code: 0
+        requests_sent: 1
+        request_fields: ["draft=false"]
+        release_draft_after: false
+        asset_ids_changed: false
+        output_contains: unchanged from the verified draft
     - id: AC-21
       description: >-
-        Nothing is inherited. A release candidate's documentation review and fleet
-        attestations evaluate STALE against the GA tag, commit and digests; a GA
-        candidate's own review and attestations evaluate STALE against a replacement
-        candidate's commit and digests; and the evaluator's source carries no promotion
-        flag, inherited-verdict field or carry-forward function.
+        Nothing is inherited. Evidence gathered for one candidate evaluates
+        STALE against another. Each named case below is asserted. Until
+        v1.42.0 this criterion also held the check of the evaluator's
+        source. That is AC-86.
       priority: critical
       references_constraints: [C-14]
+      inputs:
+        cases:
+          rc_review_against_ga:
+            evidence: documentation review attesting tag v0.8.0-rc.1
+            evaluated_tag: v0.8.0
+          rc_fleet_attestation_against_ga:
+            evidence: fleet-scan attestation of a release candidate artifact
+            evaluated_digests: the GA candidate's
+          ga_review_against_replacement:
+            evidence: documentation review attesting the replaced GA commit
+            evaluated_commit: ffffffffffffffffffffffffffffffffffffffff
+          ga_fleet_attestation_against_replacement:
+            evidence: fleet-scan attestation of the replaced GA artifact
+            evaluated_digests: the replacement candidate's
+      expected_output:
+        status_in_every_case: STALE
+        note_contains:
+          rc_review_against_ga: attests tag v0.8.0-rc.1
+          ga_review_against_replacement: attests commit
     - id: AC-22
       description: >-
         Two builds of one tag cannot race. `release.yml`, parsed as YAML,
@@ -1779,17 +1813,27 @@ spec:
         second_guard_RELEASE_REF: ${{ github.event.inputs.version || github.ref_name }}
     - id: AC-23
       description: >-
-        A tag that changes after evaluation cannot be published. The evaluator resolves the
-        tag on origin through the API, dereferencing an annotated tag object; the
-        tag-identity gate passes on a matching commit, FAILs naming both commits when
-        origin names another, and is ERROR when the ref cannot be read. The publish script
-        records the commit the tag names on origin in its snapshot: a tag that names a
-        commit other than the verdict's is refused, a tag moved between the verdict and the
-        flip is refused with the draft intact and no request sent, and a tag moved after
-        the flip is reported as CHANGED. Dropping the commit from the snapshot, or making
-        the evaluator ignore the remote commit, fails.
+        The tag-identity gate passes when the tag on origin names the commit
+        the gates were evaluated against. The evaluator reads the tag
+        through the API. An annotated tag object is dereferenced to its
+        commit, and a lightweight tag resolves directly. Until v1.42.0 this
+        criterion also held the moved tag. That is AC-87 and AC-90 for the
+        evaluator and AC-88 for the publish script.
       priority: critical
       references_constraints: [C-14]
+      inputs:
+        function: verify_tag_identity and remote_tag_commit in scripts/release-status.py
+        tag: v0.8.0
+        evaluated_commit: dddddddddddddddddddddddddddddddddddddddd
+        cases:
+          annotated_tag:
+            tag_object_on_origin: annotated, naming dddddddddddddddddddddddddddddddddddddddd
+          lightweight_tag:
+            tag_object_on_origin: lightweight, naming dddddddddddddddddddddddddddddddddddddddd
+      expected_output:
+        status: PASS
+        commit_resolved_in_every_case: dddddddddddddddddddddddddddddddddddddddd
+        annotated_tag_reads_git_tags_endpoint: true
     - id: AC-24
       description: >-
         The "Export the signing subkey" block of
@@ -2696,3 +2740,288 @@ spec:
         output_contains: ABORT
         gh_calls: []
         export_files_left: 0
+    # v1.42.0. Split out of AC-19, AC-20, AC-21 and AC-23, one outcome each.
+    # The cases live in scripts/test_release_status.py and
+    # scripts/test_release_publish.py. Each Go test names the cases it needs.
+    - id: AC-77
+      description: >-
+        v1.42.0. A draft release is found through the releases listing, never
+        the tag endpoint, which does not return drafts. The state of a
+        release is reported as what it is. Each named case below is
+        asserted.
+      priority: critical
+      references_constraints: [C-14]
+      inputs:
+        function: release_info and release_state in scripts/release-status.py
+        cases:
+          draft:
+            tag: v0.8.0
+            releases_for_tag: 1
+            draft: true
+          published:
+            tag: v0.8.0
+            releases_for_tag: 1
+            draft: false
+            prerelease: false
+          pre_release:
+            tag: v0.8.0
+            releases_for_tag: 1
+            draft: false
+            prerelease: true
+          no_release:
+            tag: v9.9.9
+            releases_for_tag: 0
+          two_releases:
+            tag: v0.8.0
+            releases_for_tag: 2
+      expected_output:
+        state:
+          draft: draft
+          published: published
+          pre_release: pre-release
+          no_release: none
+          two_releases: ambiguous
+        draft_case_calls_to_releases_tags_endpoint: 0
+        two_releases_digests: none
+    - id: AC-78
+      description: >-
+        v1.42.0. A draft whose assets do not match its manifest FAILs, and
+        the note names the asset and the reason. Each named case below is
+        asserted.
+      priority: critical
+      references_constraints: [C-14]
+      inputs:
+        function: verify_asset_digests in scripts/release-status.py
+        tag: v0.8.0
+        cases:
+          changed_byte:
+            asset_with_other_bytes: openwatch_0.8.0_amd64.deb
+          manifested_asset_absent:
+            asset_removed_from_release: openwatch_0.8.0_amd64.deb
+          package_not_in_manifest:
+            asset_added_to_release: openwatch-0.8.0-1.aarch64.rpm
+          package_signature_not_in_manifest:
+            asset_added_to_release: openwatch_0.8.0_amd64.deb.asc
+      expected_output:
+        status_in_every_case: FAIL
+        note_contains:
+          changed_byte: [openwatch_0.8.0_amd64.deb, digest mismatch]
+          manifested_asset_absent: [openwatch_0.8.0_amd64.deb, not on the release]
+          package_not_in_manifest: [aarch64, not in SHA256SUMS]
+          package_signature_not_in_manifest: [openwatch_0.8.0_amd64.deb.asc, not in SHA256SUMS]
+    - id: AC-79
+      description: >-
+        v1.42.0. A manifest the evaluator cannot read is ERROR, never a
+        PASS.
+      priority: critical
+      references_constraints: [C-14]
+      inputs:
+        function: verify_asset_digests in scripts/release-status.py
+        tag: v0.8.0
+        release_state: draft
+        manifest_digests: unreadable
+      expected_output:
+        status: ERROR
+    - id: AC-80
+      description: >-
+        v1.42.0. The signature check reads gpg's machine status. GOODSIG by
+        a key in `security/KEYS`, with a zero exit, passes and names the
+        signer. A real detached signature made with a throwaway key verifies
+        against that key's export.
+      priority: critical
+      references_constraints: [C-14]
+      inputs:
+        function: interpret_gpg_status in scripts/release-status.py
+        gpg_exit_code: 0
+        gpg_status_line: "[GNUPG:] GOODSIG 4AA0538FE239E50C Hanalyx LLC (release signing) <ops@hanalyx.com>"
+      expected_output:
+        status: PASS
+        note_contains: Hanalyx LLC
+    - id: AC-81
+      description: >-
+        v1.42.0. Every signature result other than a good one FAILs, and the
+        note gives the reason the input warrants. An expired key and a
+        revoked key are reported by gpg with a zero exit, so the exit status
+        alone must not decide. Each named case below is asserted with its
+        own reason. Two more cases are not in the table: a missing
+        `SHA256SUMS.asc` FAILs before any download, and a real signature
+        over a manifest changed afterwards FAILs. Until v1.42.0 no test
+        covered the expired or the revoked key.
+      priority: critical
+      references_constraints: [C-14]
+      inputs:
+        function: interpret_gpg_status in scripts/release-status.py
+        cases:
+          expired_key:
+            gpg_exit_code: 0
+            gpg_status_line: "[GNUPG:] EXPKEYSIG 4AA0538FE239E50C Hanalyx LLC"
+          revoked_key:
+            gpg_exit_code: 0
+            gpg_status_line: "[GNUPG:] REVKEYSIG 4AA0538FE239E50C Hanalyx LLC"
+          bad_signature:
+            gpg_exit_code: 1
+            gpg_status_line: "[GNUPG:] BADSIG 4AA0538FE239E50C x"
+          unknown_key:
+            gpg_exit_code: 2
+            gpg_status_line: "[GNUPG:] NO_PUBKEY DEADBEEFDEADBEEF"
+          zero_exit_without_goodsig:
+            gpg_exit_code: 0
+            gpg_status_line: ""
+      expected_output:
+        status_in_every_case: FAIL
+        note_contains:
+          expired_key: expired
+          revoked_key: revoked
+          bad_signature: BAD signature
+          unknown_key: not in security/KEYS
+    - id: AC-82
+      description: >-
+        v1.42.0. Publication is refused with exit 2 and nothing changed when
+        its preconditions do not hold, `--yes` included. Each named case
+        below is asserted.
+      priority: critical
+      references_constraints: [C-14]
+      inputs:
+        command: scripts/release-publish.py --yes
+        cases:
+          no_release:
+            releases_for_tag: 0
+          already_published:
+            release_state: published
+          no_go:
+            release_state: draft
+            verdict: NO-GO
+      expected_output:
+        exit_code_in_every_case: 2
+        requests_sent_in_every_case: 0
+        output_contains:
+          no_release: no release exists
+          already_published: already published
+          no_go: NO-GO
+    - id: AC-83
+      description: >-
+        v1.42.0. Without `--yes` the publish script is a dry run. It exits 0
+        and flips nothing.
+      priority: critical
+      references_constraints: [C-14]
+      inputs:
+        command: scripts/release-publish.py
+        release_state: draft
+        verdict: GO
+      expected_output:
+        exit_code: 0
+        requests_sent: 0
+        release_draft_after: true
+        output_contains: Dry run
+    - id: AC-84
+      description: >-
+        v1.42.0. A draft that changed between the verdict and the flip is
+        refused with exit 2 and no request sent. Each named case below is
+        asserted.
+      priority: critical
+      references_constraints: [C-14]
+      inputs:
+        command: scripts/release-publish.py --yes
+        verdict: GO
+        cases:
+          asset_replaced:
+            changed_between_verdict_and_flip: the .deb asset, with a new id and new bytes
+          manifest_replaced:
+            changed_between_verdict_and_flip: the bytes of SHA256SUMS
+      expected_output:
+        exit_code_in_every_case: 2
+        requests_sent_in_every_case: 0
+        asset_replaced_release_draft_after: true
+        asset_replaced_output_contains: changed since it was verified
+    - id: AC-85
+      description: >-
+        v1.42.0. A change observed after the flip is reported as CHANGED,
+        exit 3, and never as success. Each named case below is asserted.
+      priority: critical
+      references_constraints: [C-14]
+      inputs:
+        command: scripts/release-publish.py --yes
+        verdict: GO
+        cases:
+          asset_changed:
+            changed_after_flip: the size of the .rpm asset
+          tag_moved:
+            changed_after_flip: the commit the tag names on origin
+      expected_output:
+        exit_code_in_every_case: 3
+        output_contains_in_every_case: PUBLISHED BUT CHANGED
+        asset_changed_output_contains: stale
+    - id: AC-86
+      description: >-
+        v1.42.0. The evaluator's source carries no promotion flag, no
+        inherited-verdict field and no carry-forward function. This governs
+        the file's contents, so the test reads the file.
+      priority: critical
+      references_constraints: [C-14]
+      inputs:
+        file: scripts/release-status.py
+        tokens: ["--promotes", promotes, basis_docs_sha256, carried_from]
+      expected_output:
+        occurrences_of_any_token: 0
+        promotes_in_DOC_SCALARS: false
+    - id: AC-87
+      description: >-
+        v1.42.0. The tag-identity gate FAILs and names both commits when
+        origin names another commit than the evaluated one.
+      priority: critical
+      references_constraints: [C-14]
+      inputs:
+        function: verify_tag_identity in scripts/release-status.py
+        tag: v0.8.0
+        evaluated_commit: dddddddddddddddddddddddddddddddddddddddd
+        commit_on_origin: eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee
+      expected_output:
+        status: FAIL
+        note_contains: [eeeeeeeeeeee, dddddddddddd, different candidate]
+    - id: AC-88
+      description: >-
+        v1.42.0. The publish script refuses a tag that does not name the
+        verdict's commit, with exit 2 and no request sent. Each named case
+        below is asserted.
+      priority: critical
+      references_constraints: [C-14]
+      inputs:
+        command: scripts/release-publish.py --yes
+        verdict: GO
+        cases:
+          tag_moved_before_flip:
+            changed_between_verdict_and_flip: the commit the tag names on origin
+          tag_never_matched:
+            commit_on_origin: another commit than the verdict's, from the start
+      expected_output:
+        exit_code_in_every_case: 2
+        requests_sent_in_every_case: 0
+        tag_moved_before_flip_release_draft_after: true
+        output_contains:
+          tag_moved_before_flip: tag changed
+          tag_never_matched: moved or the local tag is stale
+    - id: AC-89
+      description: >-
+        v1.42.0. When no release exists for the tag, the byte check is
+        MISSING, never a PASS.
+      priority: critical
+      references_constraints: [C-14]
+      inputs:
+        function: verify_asset_digests in scripts/release-status.py
+        release_exists: false
+      expected_output:
+        status: MISSING
+    - id: AC-90
+      description: >-
+        v1.42.0. The tag-identity gate is ERROR when the tag cannot be read
+        on origin, never a PASS.
+      priority: critical
+      references_constraints: [C-14]
+      inputs:
+        function: verify_tag_identity in scripts/release-status.py
+        tag: v0.8.0
+        evaluated_commit: dddddddddddddddddddddddddddddddddddddddd
+        tag_on_origin: unreadable
+      expected_output:
+        status: ERROR
+        note_contains: origin

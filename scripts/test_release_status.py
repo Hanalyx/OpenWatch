@@ -1922,6 +1922,20 @@ class ChecksumSignatureIsVerified(unittest.TestCase):
         self.assertEqual(status, rs.FAIL)
         self.assertIn("not in security/KEYS", note)
 
+    def test_an_expired_or_revoked_key_fails_even_when_gpg_exits_0(self):
+        # gpg reports a signature that checks out but was made by an expired
+        # or a revoked key on a status line of its own, in place of GOODSIG.
+        # The note must give the reason the input warrants: "did not verify"
+        # would send the captain to look for a corrupted file. Each case
+        # checks its own reason, so a note that names only the right one
+        # still passes.
+        for token, reason in (("EXPKEYSIG", "expired"), ("REVKEYSIG", "revoked")):
+            with self.subTest(token=token):
+                status, note = rs.interpret_gpg_status(
+                    0, f"[GNUPG:] NEWSIG\n[GNUPG:] {token} 4AA0538FE239E50C Hanalyx LLC\n")
+                self.assertEqual(status, rs.FAIL)
+                self.assertIn(reason, note)
+
     def test_exit_zero_without_goodsig_is_not_a_pass(self):
         status, _ = rs.interpret_gpg_status(0, "")
         self.assertEqual(status, rs.FAIL)

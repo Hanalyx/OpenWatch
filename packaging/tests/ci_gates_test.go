@@ -7,6 +7,8 @@
 // ci_gates_workflow_shape_test.go. The hosted test steps (AC-09) are run in
 // ci_gates_test_jobs_test.go. The release build's guards and the signing-key
 // export block (AC-18, AC-22, AC-24) are in ci_gates_release_build_test.go.
+// The release evaluator and the publish script (AC-19 to AC-21, AC-23) are in
+// ci_gates_release_evaluator_test.go.
 
 package packaging_test
 
@@ -1763,52 +1765,5 @@ func TestCIGates_PinChangeSelectsTheValidatingPath(t *testing.T) {
 				t.Errorf("filter selects Go suite for %q = %v, want %v: %s", tc.path, got, tc.want, tc.why)
 			}
 		}
-	})
-}
-
-// @ac AC-19
-// AC-19: the evaluator verifies a draft's bytes and its manifest signature.
-// The behavior and its tests live in Python; this runs them so a Go-only CI
-// leg cannot report green with the checker broken.
-func TestCIGates_EvaluatorVerifiesDraftBytes(t *testing.T) {
-	t.Run("release-ci-gates/AC-19", func(t *testing.T) {
-		runPythonSuite(t, "scripts/test_release_status.py")
-	})
-}
-
-// @ac AC-20
-// AC-20: publication is the flip and nothing else.
-func TestCIGates_PublicationIsOnlyTheFlip(t *testing.T) {
-	t.Run("release-ci-gates/AC-20", func(t *testing.T) {
-		runPythonSuite(t, "scripts/test_release_publish.py")
-	})
-}
-
-// @ac AC-21
-// AC-21: nothing is inherited from a candidate to GA or from a replaced
-// candidate to its replacement.
-func TestCIGates_NothingIsInherited(t *testing.T) {
-	t.Run("release-ci-gates/AC-21", func(t *testing.T) {
-		runPythonSuite(t, "scripts/test_release_status.py")
-	})
-}
-
-func runPythonSuite(t *testing.T, script string) {
-	t.Helper()
-	cmd := exec.Command("python3", "-S", script)
-	cmd.Dir = appDir(t)
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Errorf("%s failed: %v\n%s", script, err, tailOf(out, 40))
-	}
-}
-
-// @ac AC-23
-// AC-23: a tag that changes after evaluation cannot be published. The
-// evaluator's tag-identity gate and the publish script's snapshot live in
-// Python with their tests; this runs both suites.
-func TestCIGates_AMovedTagCannotBePublished(t *testing.T) {
-	t.Run("release-ci-gates/AC-23", func(t *testing.T) {
-		runPythonSuite(t, "scripts/test_release_status.py")
-		runPythonSuite(t, "scripts/test_release_publish.py")
 	})
 }
