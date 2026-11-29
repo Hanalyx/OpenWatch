@@ -1,7 +1,7 @@
 spec:
   id: release-ci-gates
   title: CI quality + security gates
-  version: "1.37.0"
+  version: "1.38.0"
   status: approved
   tier: 1
 
@@ -780,28 +780,90 @@ spec:
 
   acceptance_criteria:
     - id: AC-01
-      description: make vet target exists and runs `go vet ./...` against the full module.
+      description: >-
+        `make vet` runs `go vet ./...` once, at the module root, and exits 0
+        when go vet reports nothing.
       priority: critical
       references_constraints: [C-01]
+      inputs:
+        command: make vet
+        go_vet_exit_code: 0
+      expected_output:
+        exit_code: 0
+        commands_run: ["go vet ./..."]
+        working_directory: module root
     - id: AC-02
-      description: make lint target exists and runs golangci-lint; the lint config enables staticcheck, gosec, govet, errcheck, unused, ineffassign, revive, and forbidigo.
+      description: >-
+        `make lint` runs `golangci-lint run` at the module root when the
+        installed golangci-lint is the version the Makefile pins, and
+        `.golangci.yml` enables staticcheck, gosec, govet, errcheck, unused,
+        ineffassign, revive and forbidigo. The config is parsed, so a linter
+        named only in a comment does not count.
       priority: critical
       references_constraints: [C-02]
+      inputs:
+        command: make lint
+        installed_golangci_lint_matches_pin: true
+        lint_config: .golangci.yml
+      expected_output:
+        exit_code: 0
+        commands_run: ["golangci-lint run"]
+        working_directory: module root
+        linters_enabled: [staticcheck, gosec, govet, errcheck, unused, ineffassign, revive, forbidigo]
     - id: AC-03
-      description: make vuln target exists and runs govulncheck ./...; auto-installs govulncheck via `go install` if absent.
+      description: >-
+        With govulncheck absent from PATH, `make vuln` installs it with
+        `go install golang.org/x/vuln/cmd/govulncheck@latest` and then runs
+        `govulncheck ./...`.
       priority: critical
       references_constraints: [C-03]
+      inputs:
+        command: make vuln
+        govulncheck_on_path: false
+      expected_output:
+        exit_code: 0
+        commands_run:
+          - go install golang.org/x/vuln/cmd/govulncheck@latest
+          - govulncheck ./...
     - id: AC-04
-      description: make test-race target exists and runs `go test -race ./...`.
+      description: >-
+        `make test-race` runs `go test -race -p 1 ./...` and exits 0 when the
+        run passes. `-p 1` tests one package at a time, because the packages
+        share one test database.
       priority: critical
       references_constraints: [C-04]
+      inputs:
+        command: make test-race
+        go_test_exit_code: 0
+      expected_output:
+        exit_code: 0
+        commands_run: ["go test -race -p 1 ./..."]
     - id: AC-05
-      description: make check target chains vet, lint, vuln, test-race in that exact order; depends on each as prerequisites so any failure aborts the chain.
+      description: >-
+        `make check` runs vet, lint, vuln and test-race in that order, then
+        prints that all gates passed.
       priority: critical
       references_constraints: [C-05]
+      inputs:
+        command: make check
+        every_gate_exit_code: 0
+      expected_output:
+        exit_code: 0
+        commands_run:
+          - go vet ./...
+          - golangci-lint run
+          - govulncheck ./...
+          - go test -race -p 1 ./...
+        last_stdout_line: "make check: all gates passed"
     - id: AC-06
       description: make help lists every gate target (vet, lint, vuln, test-race, check) with one-line descriptions so contributors discover them without reading the Makefile.
       priority: high
+      inputs:
+        command: make help
+      expected_output:
+        exit_code: 0
+        targets_listed_with_a_description: [vet, lint, vuln, test-race, check]
+        gate_commands_run: 0
     - id: AC-07
       description: .github/workflows/go-ci.yml exists, triggers on every PR/push to main without a paths filter, references the Go source paths (cmd/, internal/, ...) in a path-detection step, and gates the heavy work (Go setup, lint, vuln, the race+coverage test runs, specter) on that step so non-Go PRs short-circuit to success while still reporting the required "Quality + security gates" status check. Since v1.19.0 the step lives in a `changes` job whose output the test jobs read (C-16).
       priority: critical
@@ -2102,3 +2164,73 @@ spec:
         rhel, and patch groups of RHEL and of Debian-family platforms.
       priority: critical
       references_constraints: [C-28]
+    # v1.38.0. One outcome per criterion: AC-01, AC-03, AC-04 and AC-05 describe
+    # the passing run, and AC-55 to AC-58 describe the failing run of the same
+    # target. An exit_code of 2 is the status GNU make returns to its caller
+    # when a recipe line fails.
+    - id: AC-55
+      description: >-
+        v1.38.0. `make vet` fails when go vet reports a finding in any package
+        of the module. The test runs the real go vet against a module whose
+        only finding sits two directories below the root, after a control run
+        shows the same module passes without it.
+      priority: critical
+      references_constraints: [C-01]
+      inputs:
+        command: make vet
+        module_packages: [".", "./nested/deep"]
+        finding_file: nested/deep/bad.go
+        finding: 'fmt.Sprintf("%d", "text")'
+      expected_output:
+        exit_code: 2
+        output_names_file: nested/deep/bad.go
+    - id: AC-56
+      description: >-
+        v1.38.0. `make vuln` fails when govulncheck exits non-zero, and does
+        not reinstall a govulncheck that is already on PATH. The stand-in
+        exits 3, the status govulncheck uses when it finds a vulnerability.
+        This shows the failure reaches the caller. It does not show that
+        govulncheck finds a given vulnerability.
+      priority: critical
+      references_constraints: [C-03]
+      inputs:
+        command: make vuln
+        govulncheck_on_path: true
+        govulncheck_exit_code: 3
+      expected_output:
+        exit_code: 2
+        commands_run: ["govulncheck ./..."]
+    - id: AC-57
+      description: >-
+        v1.38.0. `make test-race` fails when the race-detector run fails. The
+        stand-in exits 1, the status go test uses for a failed test and for a
+        detected data race. This shows the failure reaches the caller. It does
+        not show that the detector finds a given race.
+      priority: critical
+      references_constraints: [C-04]
+      inputs:
+        command: make test-race
+        go_test_exit_code: 1
+      expected_output:
+        exit_code: 2
+        commands_run: ["go test -race -p 1 ./..."]
+    - id: AC-58
+      description: >-
+        v1.38.0. The first failing gate ends `make check`. No later gate runs
+        and the success line is not printed. The example fails lint, the
+        second gate. The test drives each of the four positions.
+      priority: critical
+      references_constraints: [C-05]
+      inputs:
+        command: make check
+        failing_command: golangci-lint run
+        failing_exit_code: 1
+      expected_output:
+        exit_code: 2
+        commands_run:
+          - go vet ./...
+          - golangci-lint run
+        commands_not_run:
+          - govulncheck ./...
+          - go test -race -p 1 ./...
+        prints_all_gates_passed: false

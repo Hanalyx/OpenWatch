@@ -1,9 +1,8 @@
 // @spec release-ci-gates
 //
-// Static checks on the CI gate plumbing: Makefile targets, .golangci.yml
-// linter set, and GitHub Actions workflow shape. The tests inspect
-// configuration files rather than re-running gates against the codebase
-// — those gates already run on every PR.
+// Checks on the CI gate plumbing and the GitHub Actions workflow shape. The
+// Makefile gate targets (AC-01 to AC-06) are exercised by running make in
+// ci_gates_make_targets_test.go.
 
 package packaging_test
 
@@ -36,97 +35,6 @@ func readAppFile(t *testing.T, relpath string) string {
 		t.Fatalf("read %s: %v", relpath, err)
 	}
 	return string(raw)
-}
-
-// @ac AC-01
-// AC-01: make vet target exists and invokes `go vet ./...`.
-func TestCIGates_VetTarget(t *testing.T) {
-	t.Run("release-ci-gates/AC-01", func(t *testing.T) {
-		mf := readAppFile(t, "Makefile")
-		// The target body must contain "go vet ./...".
-		re := regexp.MustCompile(`(?ms)^\.PHONY: vet\nvet:[^\n]*\n.*?go vet \./\.\.\.`)
-		if !re.MatchString(mf) {
-			t.Error("Makefile missing `make vet` target running `go vet ./...`")
-		}
-	})
-}
-
-// @ac AC-02
-// AC-02: make lint target exists and the lint config enables the required
-// linter set.
-func TestCIGates_LintTargetAndLinters(t *testing.T) {
-	t.Run("release-ci-gates/AC-02", func(t *testing.T) {
-		mf := readAppFile(t, "Makefile")
-		if !strings.Contains(mf, "golangci-lint run") {
-			t.Error("Makefile lint target lacks `golangci-lint run` invocation")
-		}
-		lc := readAppFile(t, ".golangci.yml")
-		required := []string{
-			"govet", "staticcheck", "gosec", "errcheck",
-			"unused", "ineffassign", "revive", "forbidigo",
-		}
-		for _, l := range required {
-			pattern := regexp.MustCompile(`(?m)^\s+-\s+` + regexp.QuoteMeta(l) + `\b`)
-			if !pattern.MatchString(lc) {
-				t.Errorf(".golangci.yml does not enable linter %q in the linters.enable block", l)
-			}
-		}
-	})
-}
-
-// @ac AC-03
-// AC-03: make vuln target exists and invokes govulncheck.
-func TestCIGates_VulnTarget(t *testing.T) {
-	t.Run("release-ci-gates/AC-03", func(t *testing.T) {
-		mf := readAppFile(t, "Makefile")
-		re := regexp.MustCompile(`(?ms)^\.PHONY: vuln\nvuln:[^\n]*\n.*?govulncheck`)
-		if !re.MatchString(mf) {
-			t.Error("Makefile missing `make vuln` target invoking govulncheck")
-		}
-		if !strings.Contains(mf, "go install golang.org/x/vuln/cmd/govulncheck") {
-			t.Error("Makefile vuln target should auto-install govulncheck if absent")
-		}
-	})
-}
-
-// @ac AC-04
-// AC-04: make test-race target exists and runs `go test -race ./...`.
-func TestCIGates_TestRaceTarget(t *testing.T) {
-	t.Run("release-ci-gates/AC-04", func(t *testing.T) {
-		mf := readAppFile(t, "Makefile")
-		re := regexp.MustCompile(`(?ms)^\.PHONY: test-race\ntest-race:[^\n]*\n.*?go test -race`)
-		if !re.MatchString(mf) {
-			t.Error("Makefile missing `make test-race` target invoking `go test -race`")
-		}
-	})
-}
-
-// @ac AC-05
-// AC-05: make check chains vet → lint → vuln → test-race in that order
-// via make prerequisites.
-func TestCIGates_CheckChainsAllGates(t *testing.T) {
-	t.Run("release-ci-gates/AC-05", func(t *testing.T) {
-		mf := readAppFile(t, "Makefile")
-		re := regexp.MustCompile(`(?m)^check:\s+vet\s+lint\s+vuln\s+test-race\b`)
-		if !re.MatchString(mf) {
-			t.Error("Makefile missing `check: vet lint vuln test-race` prerequisite chain (in that exact order)")
-		}
-	})
-}
-
-// @ac AC-06
-// AC-06: make help lists every gate target.
-func TestCIGates_HelpListsGates(t *testing.T) {
-	t.Run("release-ci-gates/AC-06", func(t *testing.T) {
-		mf := readAppFile(t, "Makefile")
-		// Look in the help target for each gate name.
-		for _, g := range []string{"vet", "lint", "vuln", "test-race", "check"} {
-			pattern := regexp.MustCompile(`(?m)^\s+@echo\s+".*\b` + regexp.QuoteMeta(g) + `\b`)
-			if !pattern.MatchString(mf) {
-				t.Errorf("make help missing line for gate %q", g)
-			}
-		}
-	})
 }
 
 // @ac AC-07
