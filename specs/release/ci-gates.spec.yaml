@@ -1,7 +1,7 @@
 spec:
   id: release-ci-gates
   title: CI quality + security gates
-  version: "1.40.0"
+  version: "1.41.0"
   status: approved
   tier: 1
 
@@ -1670,6 +1670,20 @@ spec:
         file from the production filter MUST fail this criterion.
       priority: critical
       references_constraints: [C-12]
+      inputs:
+        file: .github/workflows/go-ci.yml
+        step: Detect Go-relevant changes
+        changed_path: .specter-version
+      expected_output:
+        pattern_matches:
+          .specter-version: true
+          .doc-style-version: true
+        pattern_matches_controls:
+          README.md: false
+          docs/guides/QUICKSTART.md: false
+          CHANGELOG.md: false
+        pattern_first_character: "^"
+        workflow_level_path_filters: 0
     - id: AC-17
       description: >-
         The fixture-isolation helper places its copy outside the repository. A copy made from the
@@ -1679,17 +1693,37 @@ spec:
         inside the tree would fail before any guard depended on it.
       priority: high
       references_constraints: [C-13]
+      inputs:
+        helper: internal/isotree Copy
+        repository_root: the checkout
+        directories: [internal/isotree]
+        planted_file: internal/isotree/zz_planted.go
+      expected_output:
+        copy_is_beneath_repository_root: false
+        files_in_copy:
+          - go.mod
+          - internal/isotree/isotree.go
+        planted_file_in_checkout: false
     - id: AC-18
       description: >-
-        `release.yml` drafts a GA candidate, publishes a pre-release at once, and refuses to
-        rebuild. The publish step's `draft` input is true exactly when the tag carries no
-        pre-release hyphen and `prerelease` is true exactly when it does. A step that runs
-        `packaging/check-no-existing-release.sh` precedes the package build. Run with a
-        stubbed `gh`, that script exits 0 when no release names the tag or the release
-        carries no assets, exits non-zero when a draft or a published release already
-        carries assets, and exits non-zero when the release list cannot be read.
+        `release.yml`, parsed as YAML. The publish step drafts a tag with no
+        pre-release hyphen and publishes a tag with one as a pre-release.
+        Both expressions test the tag the step publishes. A step that runs
+        `packaging/check-no-existing-release.sh` for that tag comes before
+        the package build. GitHub evaluates the expressions, so the test
+        reads them. Until v1.41.0 this criterion also held what the guard
+        script decides. That is AC-73 to AC-75.
       priority: critical
       references_constraints: [C-14]
+      inputs:
+        file: .github/workflows/release.yml
+        job: release
+      expected_output:
+        publish_tag_name: ${{ github.event.inputs.version || github.ref_name }}
+        publish_draft: ${{ !contains(github.event.inputs.version || github.ref_name, '-') }}
+        publish_prerelease: ${{ contains(github.event.inputs.version || github.ref_name, '-') }}
+        first_guard_step_before_build_step: true
+        first_guard_RELEASE_REF: ${{ github.event.inputs.version || github.ref_name }}
     - id: AC-19
       description: >-
         The evaluator verifies a draft's bytes. A draft release is found through the
@@ -1727,13 +1761,22 @@ spec:
       references_constraints: [C-14]
     - id: AC-22
       description: >-
-        Two builds of one tag cannot race. `release.yml` carries a workflow-level
-        concurrency group whose key includes the tag and sets `cancel-in-progress: false`,
-        and runs `packaging/check-no-existing-release.sh` a second time between the
-        package build and the upload. Setting cancel-in-progress to true, removing the
-        second guard, and removing the concurrency block each fail.
+        Two builds of one tag cannot race. `release.yml`, parsed as YAML,
+        carries a workflow-level concurrency group keyed on the tag, with
+        `cancel-in-progress: false`. Exactly two steps run
+        `packaging/check-no-existing-release.sh`: one before the package
+        build, and one between the build and the upload.
       priority: critical
       references_constraints: [C-14]
+      inputs:
+        file: .github/workflows/release.yml
+        job: release
+      expected_output:
+        concurrency_group: release-${{ github.event.inputs.version || github.ref_name }}
+        cancel_in_progress: false
+        guard_steps: 2
+        step_order: [guard, make packages, guard, publish]
+        second_guard_RELEASE_REF: ${{ github.event.inputs.version || github.ref_name }}
     - id: AC-23
       description: >-
         A tag that changes after evaluation cannot be published. The evaluator resolves the
@@ -1749,17 +1792,24 @@ spec:
       references_constraints: [C-14]
     - id: AC-24
       description: >-
-        A failed signing-key safety gate prevents the upload. The Stage "Configuring
-        the signing keys" export block in `docs/runbooks/RELEASING.md` is extracted and
-        executed with a plain `bash -c`, with `gpg` stubbed to report a stubbed master
-        (`gnu-dummy`) or a real one, and `gh` stubbed to record its invocations. With a
-        stubbed master the block exits 0 and `gh secret set` is recorded for the two GPG
-        secrets. With a real master the block exits non-zero, prints ABORT, and no `gh`
-        invocation is recorded. In both cases the exported file no longer exists after
-        the block. A block that prints ABORT and continues, or that leaves the export on
-        disk, fails.
+        The "Export the signing subkey" block of
+        `docs/runbooks/RELEASING.md` is extracted and run with a plain
+        `bash -c`, with `gpg` and `gh` replaced. When the export holds only
+        a stubbed master key (`gnu-dummy`), the block exits 0, uploads the
+        two GPG secrets in order, and leaves no export on disk. Until
+        v1.41.0 this criterion also held the failed gate. That is AC-76.
       priority: critical
       references_constraints: [C-15]
+      inputs:
+        file: docs/runbooks/RELEASING.md
+        block: Export the signing subkey
+        gpg_list_packets_reports: gnu-dummy
+      expected_output:
+        exit_code: 0
+        gh_calls:
+          - secret set GPG_PRIVATE_KEY
+          - secret set GPG_PASSPHRASE
+        export_files_left: 0
     - id: AC-25
       description: >-
         go-ci.yml, parsed as YAML. A `changes` job exposes the paths step's
@@ -2583,3 +2633,66 @@ spec:
       expected_output:
         exit_code: 4
         stderr_contains: unknown gate or prerequisite
+    # v1.41.0. Split out of AC-18 and AC-24, one outcome each.
+    - id: AC-73
+      description: >-
+        v1.41.0. `packaging/check-no-existing-release.sh`, run with `gh`
+        replaced, exits 0 when no release names the tag. It also exits 0
+        when the release that names it carries no assets, draft or not.
+      priority: critical
+      references_constraints: [C-14]
+      inputs:
+        command: bash packaging/check-no-existing-release.sh
+        RELEASE_REF: v0.8.0
+        releases_for_tag: []
+      expected_output:
+        exit_code: 0
+        output_contains: OK, no release exists for v0.8.0
+    - id: AC-74
+      description: >-
+        v1.41.0. The guard exits 1 when a release for the tag already
+        carries assets. The example is a draft. A published release is
+        refused the same way, and so is a list in which any one release for
+        the tag carries assets.
+      priority: critical
+      references_constraints: [C-14]
+      inputs:
+        command: bash packaging/check-no-existing-release.sh
+        RELEASE_REF: v0.8.0
+        releases_for_tag:
+          - id: 7
+            draft: true
+            assets: 9
+      expected_output:
+        exit_code: 1
+        output_contains: v0.8.0 already has a draft release (id 7) carrying 9 assets
+    - id: AC-75
+      description: >-
+        v1.41.0. The guard exits 2 when it cannot read the release list. A
+        list it could not read is not an empty list.
+      priority: critical
+      references_constraints: [C-14]
+      inputs:
+        command: bash packaging/check-no-existing-release.sh
+        RELEASE_REF: v0.8.0
+        release_listing: fails
+      expected_output:
+        exit_code: 2
+        output_contains: refusing to build blind
+    - id: AC-76
+      description: >-
+        v1.41.0. When the export holds a real master key, the export block's
+        gate ends the block. It exits 1 and prints ABORT, `gh` is never
+        called, and no export is left on disk. The block once printed ABORT
+        and carried on to the upload (OW-047).
+      priority: critical
+      references_constraints: [C-15]
+      inputs:
+        file: docs/runbooks/RELEASING.md
+        block: Export the signing subkey
+        gpg_list_packets_reports: a real secret key
+      expected_output:
+        exit_code: 1
+        output_contains: ABORT
+        gh_calls: []
+        export_files_left: 0
