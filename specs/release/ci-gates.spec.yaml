@@ -1,7 +1,7 @@
 spec:
   id: release-ci-gates
   title: CI quality + security gates
-  version: "1.54.0"
+  version: "1.55.0"
   status: approved
   tier: 1
 
@@ -2193,16 +2193,24 @@ spec:
         last_line_contains: LOCAL CI COMPLETE
     - id: AC-38
       description: >-
-        A second invocation while a live owner holds the lock exits 4, runs nothing
-        and changes no state; a lock whose owner is gone is reclaimed and kept aside
-        and released at the end. Two invocations write two result directories and the
-        first result is unchanged; latest.json points to the newest. An interrupted
-        run leaves no result, keeps latest.json and releases the lock. A failed write
-        leaves the previous file whole. --check-result rejects a missing, malformed,
-        unfinished, incomplete, failed, other-invocation or other-tree result and
-        accepts a matching COMPLETE one.
+        `scripts/ci-strict.py`, driven with a fake machine, refuses a second
+        invocation while a live owner holds the lock: it exits 4, runs
+        nothing, changes no state, and leaves an earlier result as it was.
+        Until v1.55.0 this criterion also held the stale lock, the result
+        files and the result check. Those are AC-127 to AC-131. The cases
+        live in scripts/test_ci_strict.py, class ConcurrencyAndResults.
       priority: critical
       references_constraints: [C-20]
+      inputs:
+        command: python3 -S scripts/ci-strict.py
+        lock: held by a live invocation
+        earlier_result: '{"id": "first"}'
+      expected_output:
+        exit_code: 4
+        commands_run: 0
+        state_changed: false
+        output_first_line_contains: REFUSED
+        earlier_result_after: '{"id": "first"}'
     - id: AC-39
       description: >-
         The Makefile's ci-strict target runs `python3 -S scripts/ci-strict.py`,
@@ -3985,3 +3993,95 @@ spec:
           - "v0.8.3's GO was recorded by `scripts/release-status.py` and `release/gates.toml` at `79f18f78`, and that record stands."
           - that does not revise the decision
           - "An older tag cannot gain the evidence either: re-running its workflow runs the workflow file at that tag"
+    # v1.55.0. Split out of AC-38, one outcome each. The cases live in
+    # scripts/test_ci_strict.py, class ConcurrencyAndResults; each Go test
+    # names the one it needs.
+    - id: AC-127
+      description: >-
+        v1.55.0. A lock whose owner is gone is reclaimed: the run completes,
+        says it reclaimed the lock, keeps the old lock record aside as
+        `lock.stale-*`, and releases its own lock at the end.
+      priority: critical
+      references_constraints: [C-20]
+      inputs:
+        command: python3 -S scripts/ci-strict.py
+        lock: held by invocation "dead", whose process is gone
+      expected_output:
+        exit_code: 0
+        stderr_contains: reclaimed a stale lock from invocation dead
+        stale_lock_records_kept: 1
+        lock_after: absent
+    - id: AC-128
+      description: >-
+        v1.55.0. Two invocations write two result directories. The first
+        result is byte for byte as it was, and latest.json points to the
+        newer one.
+      priority: critical
+      references_constraints: [C-20]
+      inputs:
+        command: python3 -S scripts/ci-strict.py
+        invocations: 2
+      expected_output:
+        result_directories: 2
+        first_result_changed: false
+        latest_points_to: the second invocation's result.json
+    - id: AC-129
+      description: >-
+        v1.55.0. An interrupted run writes no result, leaves latest.json as it
+        was and releases the lock. Checking its result says the run did not
+        finish.
+      priority: critical
+      references_constraints: [C-20]
+      inputs:
+        command: python3 -S scripts/ci-strict.py
+        interrupted_at: make vet
+        earlier_complete_run: 1
+      expected_output:
+        raises: KeyboardInterrupt
+        interrupted_run_results: 0
+        latest_changed: false
+        lock_after: absent
+        check_result_message_contains: did not finish
+    - id: AC-130
+      description: >-
+        v1.55.0. A result write that fails leaves the previous file whole: the
+        new data goes to a temporary file in the same folder and replaces the
+        old file by rename. The example makes the rename fail.
+      priority: high
+      references_constraints: [C-20]
+      inputs:
+        function: write_atomic in scripts/ci-strict.py
+        previous_file: '{"v": 1}'
+        new_data: '{"v": 2}'
+        rename: raises OSError
+      expected_output:
+        raises: OSError
+        file_after: '{"v": 1}'
+    - id: AC-131
+      description: >-
+        v1.55.0. `--check-result` accepts a finished COMPLETE result for the
+        expected invocation and the current tree, and rejects every other
+        one. Each named case below is asserted.
+      priority: critical
+      references_constraints: [C-20]
+      inputs:
+        function: check_result in scripts/ci-strict.py
+        cases:
+          matching_complete: {result: a finished COMPLETE run, expected_invocation: its id}
+          other_invocation: {expected_invocation: someone-else}
+          missing: {result: no file}
+          malformed: {result: "{not json"}
+          unfinished: {result: without "finished"}
+          incomplete: {verdict: incomplete, exit: 3}
+          failed: {verdict: failed, exit: 1}
+          other_tree: {tree: "0000000000000000000000000000000000000000000000000000000000000000"}
+      expected_output:
+        accepted:
+          matching_complete: true
+          other_invocation: false
+          missing: false
+          malformed: false
+          unfinished: false
+          incomplete: false
+          failed: false
+          other_tree: false

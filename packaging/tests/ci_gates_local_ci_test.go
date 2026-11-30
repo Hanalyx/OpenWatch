@@ -16,27 +16,6 @@ import (
 // noticed, and read the Makefile and guides for how it is wired. The verdict
 // criteria (AC-37, AC-67 to AC-72) are in ci_gates_test_jobs_test.go.
 
-// strictCases runs scripts/test_ci_strict.py once and returns, per test
-// class, how many cases passed.
-func strictCases(t *testing.T) map[string]int {
-	t.Helper()
-	haveTool(t, "python3")
-	cmd := exec.Command("python3", "-S", filepath.Join("scripts", "test_ci_strict.py"))
-	cmd.Dir = appDir(t)
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		t.Fatalf("scripts/test_ci_strict.py: %v\n%s", err, out)
-	}
-	passed := map[string]int{}
-	line := regexp.MustCompile(`\(__main__\.(\w+)\.\w+\) \.\.\. ok$`)
-	for _, ln := range strings.Split(string(out), "\n") {
-		if m := line.FindStringSubmatch(strings.TrimSpace(ln)); m != nil {
-			passed[m[1]]++
-		}
-	}
-	return passed
-}
-
 // strictCase reports whether the named case of scripts/test_ci_strict.py
 // ran and passed. A skipped case does not count: unittest reports it as
 // "OK (skipped=1)", which is not a pass. Runs only that case; the readiness
@@ -55,14 +34,61 @@ func strictCase(t *testing.T, class, name string) bool {
 	return regexp.MustCompile(`(?m)^OK$`).Match(out)
 }
 
+const strictSuite = "scripts/test_ci_strict.py"
+
 // @ac AC-38
-// AC-38: one invocation at a time, isolated results, atomic writes, and a
-// result check that accepts nothing but a finished matching COMPLETE run.
-func TestCIGates_StrictLocalCIResultsBelongToOneInvocation(t *testing.T) {
+// AC-38: a second invocation while a live owner holds the lock exits 4,
+// runs nothing and changes no state, and an earlier result stays as it was.
+func TestCIGates_StrictLocalCIRefusesASecondInvocation(t *testing.T) {
 	t.Run("release-ci-gates/AC-38", func(t *testing.T) {
-		if got := strictCases(t)["ConcurrencyAndResults"]; got != 6 {
-			t.Errorf("ConcurrencyAndResults: %d of 6 cases passed", got)
-		}
+		strictExitCode(t, "EXIT_REFUSED", 4)
+		requireCases(t, strictSuite, "ConcurrencyAndResults", "test_a_second_invocation_is_refused_and_touches_nothing")
+	})
+}
+
+// @ac AC-127
+// AC-127: a lock whose owner is gone is reclaimed, kept aside and released at
+// the end, and the run completes.
+func TestCIGates_StrictLocalCIReclaimsAStaleLock(t *testing.T) {
+	t.Run("release-ci-gates/AC-127", func(t *testing.T) {
+		strictExitCode(t, "EXIT_COMPLETE", 0)
+		requireCases(t, strictSuite, "ConcurrencyAndResults", "test_a_stale_lock_is_reclaimed_and_kept_aside")
+	})
+}
+
+// @ac AC-128
+// AC-128: two invocations write two result directories, the first result is
+// unchanged, and latest.json points to the newer one.
+func TestCIGates_StrictLocalCIKeepsEachResult(t *testing.T) {
+	t.Run("release-ci-gates/AC-128", func(t *testing.T) {
+		requireCases(t, strictSuite, "ConcurrencyAndResults", "test_each_invocation_writes_only_its_own_directory")
+	})
+}
+
+// @ac AC-129
+// AC-129: an interrupted run writes no result, leaves latest.json as it was
+// and releases the lock, and checking its result says it did not finish.
+func TestCIGates_StrictLocalCIInterruptedRunLeavesNoResult(t *testing.T) {
+	t.Run("release-ci-gates/AC-129", func(t *testing.T) {
+		requireCases(t, strictSuite, "ConcurrencyAndResults", "test_an_interrupted_run_leaves_no_result_and_releases_the_lock")
+	})
+}
+
+// @ac AC-130
+// AC-130: a write that fails leaves the previous file whole.
+func TestCIGates_StrictLocalCIWritesAtomically(t *testing.T) {
+	t.Run("release-ci-gates/AC-130", func(t *testing.T) {
+		requireCases(t, strictSuite, "ConcurrencyAndResults", "test_writes_are_atomic")
+	})
+}
+
+// @ac AC-131
+// AC-131: --check-result accepts a finished COMPLETE result for the expected
+// invocation and the current tree, and rejects a missing, malformed,
+// unfinished, incomplete, failed, other-invocation or other-tree one.
+func TestCIGates_StrictLocalCICheckResultAcceptsOnlyAMatchingComplete(t *testing.T) {
+	t.Run("release-ci-gates/AC-131", func(t *testing.T) {
+		requireCases(t, strictSuite, "ConcurrencyAndResults", "test_check_result_accepts_only_a_finished_complete_matching_result")
 	})
 }
 
