@@ -386,66 +386,108 @@ print(json.dumps(list(m.PERMITTED)))`
 // Specter on the documentation path (AC-31, AC-113 to AC-116) is in
 // ci_gates_specter_partial_test.go.
 
+// pythonStepRun is one run of the job's Python test step in a scratch
+// directory.
+type pythonStepRun struct {
+	exit  int
+	out   string
+	calls []string // arguments of each python3 call, in order
+	dir   string
+}
+
+// pythonTestStep returns the one step of the job behind the required check
+// that runs scripts/test_*.py.
+func pythonTestStep(t *testing.T) ciStep {
+	t.Helper()
+	var found []ciStep
+	for _, s := range gatesJob(t, readGoCI(t)).Steps {
+		if strings.Contains(strings.Join(codeLines(s.Run), "\n"), "scripts/test_*.py") {
+			found = append(found, s)
+		}
+	}
+	if len(found) != 1 {
+		t.Fatalf("%d steps of %q run scripts/test_*.py, want 1", len(found), requiredCheck)
+	}
+	return found[0]
+}
+
+// runPythonTestStep runs the step against a scripts/ folder holding the given
+// files. A stand-in for python3, first on PATH, records each call and then
+// runs the real interpreter.
+func runPythonTestStep(t *testing.T, files map[string]string) pythonStepRun {
+	t.Helper()
+	haveTool(t, "bash")
+	real, err := exec.LookPath("python3")
+	if err != nil {
+		t.Skipf("python3 not available: %v", err)
+	}
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "bin")
+	for _, d := range []string{bin, filepath.Join(dir, "scripts")} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for name, body := range files {
+		if err := os.WriteFile(filepath.Join(dir, "scripts", name), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	log := filepath.Join(dir, "python3.log")
+	stub := "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"" + log + "\"\nexec \"" + real + "\" \"$@\"\n"
+	if err := os.WriteFile(filepath.Join(bin, "python3"), []byte(stub), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command("bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", pythonTestStep(t).Run)
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	out, err := cmd.CombinedOutput()
+	r := pythonStepRun{out: string(out), calls: linesOf(t, log), dir: dir}
+	if err != nil {
+		exit, ok := err.(*exec.ExitError)
+		if !ok {
+			t.Fatalf("run the Python test step: %v", err)
+		}
+		r.exit = exit.ExitCode()
+	}
+	return r
+}
+
+// markScript writes a file named ran-<name> when it runs.
+func markScript(name string) string {
+	return "import pathlib\npathlib.Path('ran-" + name + "').write_text('x')\n"
+}
+
 // @ac AC-32
-// AC-32: every scripts/test_*.py runs in the aggregate job on both paths;
-// none found, or any failing, fails it.
+// AC-32: the job behind the required check runs every scripts/test_*.py,
+// on both paths, in one step with no condition. Run against a folder with
+// two test scripts and a helper, the step runs each test script once with
+// `python3 -S`, does not run the helper, and exits 0. The scripts that test
+// the two documentation-path checkers exist and match the glob.
 func TestCIGates_EveryPythonTestScriptRuns(t *testing.T) {
 	t.Run("release-ci-gates/AC-32", func(t *testing.T) {
-		haveTool(t, "bash")
-		haveTool(t, "python3")
-		gates := gatesJob(t, readGoCI(t))
-		var step *ciStep
-		for i, s := range gates.Steps {
-			if strings.Contains(s.Run, "scripts/test_*.py") {
-				if step != nil {
-					t.Fatalf("two steps run scripts/test_*.py: %q and %q", step.Name, s.Name)
-				}
-				step = &gates.Steps[i]
-			}
-		}
-		if step == nil {
-			t.Fatal("the gates job has no step that runs scripts/test_*.py by glob")
-		}
+		step := pythonTestStep(t)
 		if step.If != "" {
 			t.Errorf("the Python test step runs under if %q; it must run on both paths", step.If)
 		}
 		if step.Continue != nil {
 			t.Error("the Python test step sets continue-on-error")
 		}
-
-		run := func(files map[string]string) (bool, string, string) {
-			dir := t.TempDir()
-			if err := os.MkdirAll(filepath.Join(dir, "scripts"), 0o755); err != nil {
-				t.Fatal(err)
+		r := runPythonTestStep(t, map[string]string{"test_a.py": markScript("a"), "test_b.py": markScript("b"), "helper.py": "raise SystemExit(1)\n"})
+		if r.exit != 0 {
+			t.Errorf("exit %d, want 0\n%s", r.exit, r.out)
+		}
+		if want := []string{"-S scripts/test_a.py", "-S scripts/test_b.py"}; !sameLines(r.calls, want) {
+			t.Errorf("python3 calls = %q, want %q", r.calls, want)
+		}
+		for _, m := range []string{"ran-a", "ran-b"} {
+			if _, err := os.Stat(filepath.Join(r.dir, m)); err != nil {
+				t.Errorf("%s was not written: %v", m, err)
 			}
-			for name, body := range files {
-				if err := os.WriteFile(filepath.Join(dir, "scripts", name), []byte(body), 0o644); err != nil {
-					t.Fatal(err)
-				}
-			}
-			cmd := exec.Command("bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", step.Run)
-			cmd.Dir = dir
-			out, err := cmd.CombinedOutput()
-			return err == nil, string(out), dir
 		}
-		mark := func(name string) string {
-			return "import pathlib\npathlib.Path('ran-" + name + "').write_text('x')\n"
+		if !strings.Contains(r.out, "ran 2 Python test scripts") {
+			t.Errorf("output lacks %q:\n%s", "ran 2 Python test scripts", r.out)
 		}
-
-		if ok, out, _ := run(nil); ok {
-			t.Errorf("no scripts/test_*.py found, and the step passed:\n%s", out)
-		}
-		if ok, out, _ := run(map[string]string{"test_a.py": mark("a"), "test_b.py": mark("b"), "helper.py": "raise SystemExit(1)\n"}); !ok {
-			t.Errorf("two passing scripts (and a non-test file), and the step failed:\n%s", out)
-		}
-		ok, out, dir := run(map[string]string{"test_a.py": "raise SystemExit(1)\n", "test_b.py": mark("b")})
-		if ok {
-			t.Errorf("a failing script, and the step passed:\n%s", out)
-		}
-		if _, err := os.Stat(filepath.Join(dir, "ran-b")); err != nil {
-			t.Error("a script after the failing one did not run; every script must run before the step reports")
-		}
-
 		for _, name := range []string{"test_check_doc_stream.py", "test_check_specter_partial.py"} {
 			if m, _ := filepath.Match("test_*.py", name); !m {
 				t.Errorf("%s does not match the glob", name)
@@ -453,6 +495,32 @@ func TestCIGates_EveryPythonTestScriptRuns(t *testing.T) {
 			if _, err := os.Stat(filepath.Join(appDir(t), "scripts", name)); err != nil {
 				t.Errorf("%s is missing: %v", name, err)
 			}
+		}
+	})
+}
+
+// @ac AC-117
+// AC-117: the Python test step fails with exit 1 when the glob finds no
+// script, and when any script fails. A failing script is named, and every
+// later script still runs before the step reports.
+func TestCIGates_PythonTestStepFails(t *testing.T) {
+	t.Run("release-ci-gates/AC-117", func(t *testing.T) {
+		r := runPythonTestStep(t, nil)
+		if r.exit != 1 || !strings.Contains(r.out, "::error::no scripts/test_*.py found") {
+			t.Errorf("no scripts: exit %d, want 1 with \"no scripts/test_*.py found\"\n%s", r.exit, r.out)
+		}
+		r = runPythonTestStep(t, map[string]string{"test_a.py": "raise SystemExit(1)\n", "test_b.py": markScript("b")})
+		if r.exit != 1 {
+			t.Errorf("a failing script: exit %d, want 1\n%s", r.exit, r.out)
+		}
+		if !strings.Contains(r.out, "::error::scripts/test_a.py failed") {
+			t.Errorf("a failing script: output does not name it:\n%s", r.out)
+		}
+		if want := []string{"-S scripts/test_a.py", "-S scripts/test_b.py"}; !sameLines(r.calls, want) {
+			t.Errorf("a failing script: python3 calls = %q, want %q; every script must run", r.calls, want)
+		}
+		if _, err := os.Stat(filepath.Join(r.dir, "ran-b")); err != nil {
+			t.Error("a failing script: the script after it did not run")
 		}
 	})
 }

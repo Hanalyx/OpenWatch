@@ -1,7 +1,7 @@
 spec:
   id: release-ci-gates
   title: CI quality + security gates
-  version: "1.50.0"
+  version: "1.51.0"
   status: approved
   tier: 1
 
@@ -2055,14 +2055,30 @@ spec:
         output_contains: "specter, PARTIAL results (documentation path): 1 criteria passed, 0 failed, 1 not run."
     - id: AC-32
       description: >-
-        The aggregate job runs every scripts/test_*.py by glob on both paths, with
-        no path condition. The step, executed against a directory of scripts,
-        fails when the glob finds none and when any one script fails, runs every
-        script even after one fails, and passes when all pass. The scripts that
-        test check-doc-stream.py and check-specter-partial.py exist and match the
-        glob.
-      priority: high
+        The job behind the required check runs every `scripts/test_*.py` by
+        glob, on both paths, in exactly one step with no condition and no
+        continue-on-error. The step is run against a scripts folder holding
+        two test scripts and a helper, with a stand-in for `python3` that
+        records each call and runs the real interpreter. It runs each test
+        script once with `python3 -S`, does not run the helper, says how many
+        it ran, and exits 0. The scripts that test check-doc-stream.py and
+        check-specter-partial.py exist and match the glob. Until v1.51.0 the
+        test did not record the calls, so dropping `-S` passed. The failing
+        runs are AC-117.
+      priority: critical
       references_constraints: [C-18]
+      inputs:
+        file: .github/workflows/go-ci.yml
+        step: Python test scripts
+        scripts_folder: [test_a.py, test_b.py, helper.py]
+        helper_exits: 1
+      expected_output:
+        steps_running_the_glob: 1
+        step_if: ""
+        exit_code: 0
+        python3_calls: ["-S scripts/test_a.py", "-S scripts/test_b.py"]
+        output_contains: ran 2 Python test scripts
+        scripts_that_exist: [scripts/test_check_doc_stream.py, scripts/test_check_specter_partial.py]
     - id: AC-33
       description: >-
         go-ci.yml, parsed as YAML, runs on push to main, on push of tags whose
@@ -3737,3 +3753,25 @@ spec:
         steps_running_specter_sync: 1
         sync_step_if: needs.changes.outputs.go == 'true'
         sync_after_the_full_ingest: true
+    # v1.51.0. Split out of AC-32.
+    - id: AC-117
+      description: >-
+        v1.51.0. The Python test step fails with exit 1 when the glob finds no
+        script, and when any script fails. A failing script is named in an
+        error line, and every later script still runs before the step
+        reports. Each named case below is asserted. Until v1.51.0 removing
+        the error line that names a failing script passed.
+      priority: critical
+      references_constraints: [C-18]
+      inputs:
+        file: .github/workflows/go-ci.yml
+        step: Python test scripts
+        cases:
+          no_scripts: {scripts_folder: []}
+          a_failing_script: {scripts_folder: [test_a.py, test_b.py], test_a_exits: 1}
+      expected_output:
+        exit_code_in_every_case: 1
+        output_contains:
+          no_scripts: "::error::no scripts/test_*.py found"
+          a_failing_script: "::error::scripts/test_a.py failed"
+        a_failing_script_python3_calls: ["-S scripts/test_a.py", "-S scripts/test_b.py"]
