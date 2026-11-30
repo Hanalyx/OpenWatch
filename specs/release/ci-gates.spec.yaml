@@ -1,7 +1,7 @@
 spec:
   id: release-ci-gates
   title: CI quality + security gates
-  version: "1.63.0"
+  version: "1.64.0"
   status: approved
   tier: 1
 
@@ -2424,13 +2424,20 @@ spec:
       description: >-
         v1.30.0. Every workflow under .github/workflows, parsed as YAML, uses
         in its run scripts only expressions from a fixed allowlist of values
-        the repository itself sets (matrix values, the repository name and
-        owner, the commit and run ids). A pull request title, an event field,
-        an input, a step output or a job output in a run script fails, with
-        the workflow, job, step and expression named. The checker itself is
-        shown to find each of those forms in a run script.
+        the repository itself sets: matrix values, the repository name and
+        owner, the commit, run, run number and attempt ids, the workspace and
+        runner values. Each expression that is not is reported with the
+        workflow, job, step and expression. Steps that run code other than a
+        run script, such as actions/github-script, are not checked; on this
+        tree their scripts hold no expressions. Until v1.64.0 this criterion
+        also held the checker's own behavior, which is AC-179.
       priority: critical
       references_constraints: [C-27]
+      inputs:
+        files: .github/workflows/*.yml and *.yaml
+        allowlist: "matrix.<name>, github.repository, github.repository_owner, github.sha, github.run_id, github.run_number, github.run_attempt, github.workspace, runner.<name>"
+      expected_output:
+        untrusted_expressions_in_run_scripts: 0
     - id: AC-51
       description: >-
         v1.30.0. The alert triage workflow's own step scripts, read from the
@@ -4993,3 +5000,31 @@ spec:
         unstopped_before_run: an entry left from an earlier run
       expected_output:
         lock_after_run: absent
+    # v1.64.0. Split out of AC-50.
+    - id: AC-179
+      description: >-
+        v1.64.0. The run-script checker, given a workflow whose job j has a
+        step s that echoes one expression, reports each untrusted form once
+        as "j / s: ${{ <expression> }}", with or without spaces inside the
+        braces, and reports none of the allowlisted values. Until v1.64.0 the
+        test counted the reports and tried no allowlisted value, so a report
+        without the step or job name, or an allowlist missing github.sha or
+        the runner values, passed.
+      priority: high
+      references_constraints: [C-27]
+      inputs:
+        untrusted:
+          - github.event.pull_request.title
+          - github.head_ref
+          - github.event.inputs.alert_id
+          - inputs.alert_id
+          - steps.fetch.outputs.count
+          - needs.risk-assessment.outputs.description
+          - env.TITLE
+          - github.actor
+          - "format('{0}', github.event.issue.title)"
+        allowlisted: [matrix.kind, github.repository, github.repository_owner, github.sha, github.run_id, github.run_number, github.run_attempt, github.workspace, runner.os]
+        brace_forms: ["${{ <expression> }}", "${{<expression>}}"]
+      expected_output:
+        untrusted_report: ["j / s: ${{ <expression> }}"]
+        allowlisted_reports: 0

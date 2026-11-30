@@ -84,10 +84,33 @@ func untrustedRunExprs(w ghWorkflow) []string {
 }
 
 // @ac AC-50
+// AC-50: every workflow under .github/workflows, parsed as YAML, uses in its
+// run scripts only expressions from the allowlist. Each one that is not is
+// reported with the workflow, job, step and expression.
 func TestCIGates_RunScriptsHoldNoUntrustedExpressions(t *testing.T) {
 	t.Run("release-ci-gates/AC-50", func(t *testing.T) {
-		// The checker finds each untrusted form, so a pass below means
-		// something.
+		files, err := filepath.Glob(filepath.Join(appDir(t), ".github", "workflows", "*.y*ml"))
+		if err != nil || len(files) == 0 {
+			t.Fatalf("no workflows found: %v", err)
+		}
+		for _, f := range files {
+			for _, bad := range untrustedRunExprs(readWorkflow(t, filepath.Base(f))) {
+				t.Errorf("%s: %s is substituted into the script before bash parses it; pass it through the step's env and quote it", filepath.Base(f), bad)
+			}
+		}
+	})
+}
+
+// @ac AC-179
+// AC-179: the run-script checker reports each untrusted form once, naming
+// the job, the step and the expression, with or without spaces inside the
+// braces, and reports none of the allowlisted values.
+func TestCIGates_RunScriptCheckerFindsEachUntrustedForm(t *testing.T) {
+	t.Run("release-ci-gates/AC-179", func(t *testing.T) {
+		script := func(expr string) []string {
+			src := "jobs:\n  j:\n    steps:\n      - name: s\n        run: |\n          echo start\n          echo \"" + expr + "\"\n"
+			return untrustedRunExprs(parseWorkflow(t, "synthetic", []byte(src)))
+		}
 		for _, e := range []string{
 			"github.event.pull_request.title",
 			"github.head_ref",
@@ -99,22 +122,20 @@ func TestCIGates_RunScriptsHoldNoUntrustedExpressions(t *testing.T) {
 			"github.actor",
 			"format('{0}', github.event.issue.title)",
 		} {
+			want := "j / s: ${{ " + e + " }}"
 			for _, form := range []string{"${{ %s }}", "${{%s}}"} {
 				expr := fmt.Sprintf(form, e)
-				src := "jobs:\n  j:\n    steps:\n      - name: s\n        run: |\n          echo start\n          echo \"" + expr + "\"\n"
-				if got := untrustedRunExprs(parseWorkflow(t, "synthetic", []byte(src))); len(got) != 1 {
-					t.Errorf("the checker did not find %s in a run script: %v", expr, got)
+				if got := script(expr); len(got) != 1 || got[0] != want {
+					t.Errorf("the checker reported %q for %s, want [%q]", got, expr, want)
 				}
 			}
 		}
-
-		files, err := filepath.Glob(filepath.Join(appDir(t), ".github", "workflows", "*.y*ml"))
-		if err != nil || len(files) == 0 {
-			t.Fatalf("no workflows found: %v", err)
-		}
-		for _, f := range files {
-			for _, bad := range untrustedRunExprs(readWorkflow(t, filepath.Base(f))) {
-				t.Errorf("%s: %s is substituted into the script before bash parses it; pass it through the step's env and quote it", filepath.Base(f), bad)
+		for _, e := range []string{
+			"matrix.kind", "github.repository", "github.repository_owner", "github.sha",
+			"github.run_id", "github.run_number", "github.run_attempt", "github.workspace", "runner.os",
+		} {
+			if got := script("${{ " + e + " }}"); len(got) != 0 {
+				t.Errorf("the checker reported the allowlisted %s: %q", e, got)
 			}
 		}
 	})
