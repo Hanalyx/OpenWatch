@@ -380,27 +380,60 @@ func TestCIGates_DifferingGateDefinitionsAreReported(t *testing.T) {
 	})
 }
 
+// stage3Text returns Stage 3 of the release runbook with every run of
+// white space folded to one space, so a statement survives a rewrap but not a
+// move to another stage.
+func stage3Text(t *testing.T) string {
+	t.Helper()
+	return strings.Join(strings.Fields(runbookStage(t, "Stage 3: Verification gate")), " ")
+}
+
 // @ac AC-36
-// AC-36: the runbook asks for full test evidence on the candidate's commit.
+// AC-36: Stage 3 of the release runbook states the full test evidence rule:
+// "Full test evidence" must have succeeded on the candidate's own commit, a
+// green "Quality + security gates" check is not enough, pushing the tag runs
+// the full pipeline on the tagged commit, and how the checker weighs several
+// runs of one commit. Nothing in the runbook accepts a green go-ci on main.
 func TestCIGates_RunbookRequiresFullTestEvidence(t *testing.T) {
 	t.Run("release-ci-gates/AC-36", func(t *testing.T) {
-		book := readAppFile(t, "docs/runbooks/RELEASING.md")
+		stage := stage3Text(t)
 		for _, want := range []string{
-			"`Full test evidence` succeeded on the candidate's own commit",
+			"`Full test evidence` succeeded on the candidate's own commit.",
+			"gates Q1 and S1 to S7 read it",
 			`A green "Quality + security gates" check is not enough`,
-			"Pushing the tag runs the\n  full pipeline on the tagged commit",
+			"Pushing the tag runs the full pipeline on the tagged commit",
 			"Within one run, only the latest attempt counts.",
+			"a failure re-run to success passes and a success re-run to failure fails",
+			"any run still in progress makes the gate PENDING",
 			"makes it FAIL, even beside a success",
-			"**Historical releases keep their recorded decision.**",
-			"v0.8.3's GO was recorded by",
-			"An older tag cannot gain the evidence either",
 		} {
-			if !strings.Contains(book, want) {
-				t.Errorf("RELEASING.md is missing %q", want)
+			if !strings.Contains(stage, want) {
+				t.Errorf("Stage 3 of RELEASING.md does not say %q", want)
 			}
 		}
+		book := strings.Join(strings.Fields(readAppFile(t, "docs/runbooks/RELEASING.md")), " ")
 		if strings.Contains(book, "`go-ci` green on `main` at the RC commit") {
 			t.Error("RELEASING.md still accepts a green go-ci on main as release evidence")
+		}
+	})
+}
+
+// @ac AC-126
+// AC-126: Stage 3 of the release runbook says historical releases keep their
+// recorded decision, names v0.8.3's GO and the commit that recorded it, and
+// says an older tag cannot gain the evidence by re-running its workflow.
+func TestCIGates_RunbookKeepsHistoricalDecisions(t *testing.T) {
+	t.Run("release-ci-gates/AC-126", func(t *testing.T) {
+		stage := stage3Text(t)
+		for _, want := range []string{
+			"**Historical releases keep their recorded decision.**",
+			"v0.8.3's GO was recorded by `scripts/release-status.py` and `release/gates.toml` at `79f18f78`, and that record stands.",
+			"that does not revise the decision",
+			"An older tag cannot gain the evidence either: re-running its workflow runs the workflow file at that tag",
+		} {
+			if !strings.Contains(stage, want) {
+				t.Errorf("Stage 3 of RELEASING.md does not say %q", want)
+			}
 		}
 	})
 }

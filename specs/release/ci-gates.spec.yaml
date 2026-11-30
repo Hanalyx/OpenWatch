@@ -1,7 +1,7 @@
 spec:
   id: release-ci-gates
   title: CI quality + security gates
-  version: "1.53.0"
+  version: "1.54.0"
   status: approved
   tier: 1
 
@@ -2146,15 +2146,33 @@ spec:
         gates_reading_the_quality_and_security_check: 0
     - id: AC-36
       description: >-
-        docs/runbooks/RELEASING.md requires "Full test evidence" to have succeeded
-        on the candidate's own commit, states that a green "Quality + security
-        gates" check is not enough, states that pushing the tag runs the full
-        pipeline on the tagged commit, states the latest-attempt and
-        separate-runs selection rule, and states that historical releases keep
-        their recorded decision, naming v0.8.3's GO at 79f18f78, and that an older
-        tag cannot gain the evidence by re-running its workflow.
-      priority: high
+        Stage 3 of `docs/runbooks/RELEASING.md` states the full test evidence
+        rule: "Full test evidence" must have succeeded on the candidate's own
+        commit, gates Q1 and S1 to S7 read it, a green "Quality + security
+        gates" check is not enough, pushing the tag runs the full pipeline on
+        the tagged commit, and how the checker weighs several runs of one
+        commit. The stage's text is read with white space folded, so a
+        rewrap keeps the rule and a move to another stage loses it. Nothing
+        in the runbook accepts a green go-ci on main. Until v1.54.0 the
+        whole file was searched with line breaks fixed in place, so a rewrap
+        failed the test and moving the rule to another stage passed it. The
+        historical-release rule is AC-126.
+      priority: critical
       references_constraints: [C-19]
+      inputs:
+        file: docs/runbooks/RELEASING.md
+        section: "## Stage 3: Verification gate (every candidate, GA included)"
+      expected_output:
+        section_says:
+          - "`Full test evidence` succeeded on the candidate's own commit."
+          - gates Q1 and S1 to S7 read it
+          - A green "Quality + security gates" check is not enough
+          - Pushing the tag runs the full pipeline on the tagged commit
+          - Within one run, only the latest attempt counts.
+          - a failure re-run to success passes and a success re-run to failure fails
+          - any run still in progress makes the gate PENDING
+          - makes it FAIL, even beside a success
+        file_accepts_a_green_go_ci_on_main: false
     - id: AC-37
       description: >-
         scripts/ci-strict.py, driven with a fake machine, exits 0 for a
@@ -3947,3 +3965,23 @@ spec:
           same_bytes: false
           other_bytes: true
           unreadable: null
+    # v1.54.0. Split out of AC-36.
+    - id: AC-126
+      description: >-
+        v1.54.0. Stage 3 of `docs/runbooks/RELEASING.md` says historical
+        releases keep their recorded decision. It names v0.8.3's GO and the
+        commit whose checker and gate definitions recorded it, says a newer
+        checker's report does not revise that decision, and says an older
+        tag cannot gain the evidence by re-running its workflow. Until
+        v1.54.0 the commit was not checked, so dropping it passed.
+      priority: high
+      references_constraints: [C-19]
+      inputs:
+        file: docs/runbooks/RELEASING.md
+        section: "## Stage 3: Verification gate (every candidate, GA included)"
+      expected_output:
+        section_says:
+          - "**Historical releases keep their recorded decision.**"
+          - "v0.8.3's GO was recorded by `scripts/release-status.py` and `release/gates.toml` at `79f18f78`, and that record stands."
+          - that does not revise the decision
+          - "An older tag cannot gain the evidence either: re-running its workflow runs the workflow file at that tag"
