@@ -1280,6 +1280,8 @@ class SkeletonCanInheritFromThePublishedReview(unittest.TestCase):
                              hashlib.sha256(prior_file.read_bytes()).hexdigest())
             self.assertIn("names changed build-config.yml", out)
             self.assertIn("# PROVISIONAL SPLIT.", out)
+            self.assertIn("There is no general waiver;", out)
+            self.assertIn("# C-22 covers only the v0.8.4 and v0.8.6 documents registered in", out)
         finally:
             shutil.rmtree(repo, ignore_errors=True)
 
@@ -1414,6 +1416,7 @@ class DocReviewAcceptedDefects(unittest.TestCase):
         self.assertIn("not in release/doc-review-exceptions.toml", note)
         status, note = run_defect(defect_att(), exceptions={})
         self.assertEqual(status, rs.FAIL)
+        self.assertIn("exception 'x-nested' is not in release/doc-review-exceptions.toml", note)
 
     def test_the_exception_does_not_extend_to_another_candidate_document_or_version(self):
         for field, value in (("candidate_tag", "v0.8.5"), ("commit", "d" * 40),
@@ -1448,6 +1451,7 @@ class DocReviewAcceptedDefects(unittest.TestCase):
         self.assertIn("the registered scope alone is not the captain's acceptance", note)
         status, note = run_defect(defect_att(accepts=[acceptance(exception="other")]))
         self.assertEqual(status, rs.FAIL)
+        self.assertIn("no defect_acceptance entry in this attestation names 'x-nested'", note)
 
     def test_the_internal_acceptance_must_be_a_complete_human_record(self):
         for field, value, why in (("accepted_by", "openwatch-agent", "agent"),

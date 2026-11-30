@@ -202,6 +202,25 @@ func TestCIGates_DocReviewIsMissingWithoutAnAttestation(t *testing.T) {
 // parsed by Python's tomllib as JSON.
 func skeletonFor(t *testing.T, files ...string) map[string]any {
 	t.Helper()
+	out := skeletonOutput(t, files...)
+	parse := exec.Command("python3", "-S", "-c",
+		"import json, sys, tomllib; print(json.dumps(tomllib.loads(sys.stdin.read())))")
+	parse.Stdin = strings.NewReader(string(out))
+	js, err := parse.Output()
+	if err != nil {
+		t.Fatalf("the skeleton is not TOML that tomllib reads: %v\n%s", err, out)
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(js, &doc); err != nil {
+		t.Fatal(err)
+	}
+	return doc
+}
+
+// skeletonOutput runs scripts/doc-review-skeleton.py for the one commit of a
+// throwaway repository holding the named files, and returns what it printed.
+func skeletonOutput(t *testing.T, files ...string) []byte {
+	t.Helper()
 	haveTool(t, "git")
 	haveTool(t, "python3")
 	repo := t.TempDir()
@@ -238,18 +257,7 @@ func skeletonFor(t *testing.T, files ...string) map[string]any {
 	if err != nil {
 		t.Fatalf("doc-review-skeleton.py: %v", err)
 	}
-	parse := exec.Command("python3", "-S", "-c",
-		"import json, sys, tomllib; print(json.dumps(tomllib.loads(sys.stdin.read())))")
-	parse.Stdin = strings.NewReader(string(out))
-	js, err := parse.Output()
-	if err != nil {
-		t.Fatalf("the skeleton is not TOML that tomllib reads: %v\n%s", err, out)
-	}
-	var doc map[string]any
-	if err := json.Unmarshal(js, &doc); err != nil {
-		t.Fatal(err)
-	}
-	return doc
+	return out
 }
 
 // @ac AC-99

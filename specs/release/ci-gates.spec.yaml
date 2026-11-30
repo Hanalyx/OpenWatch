@@ -1,7 +1,7 @@
 spec:
   id: release-ci-gates
   title: CI quality + security gates
-  version: "1.57.0"
+  version: "1.58.0"
   status: approved
   tier: 1
 
@@ -2265,38 +2265,37 @@ spec:
           - release-ci-gates 1.25.0 C-21
     - id: AC-41
       description: >-
-        A documentation review passes with an `accepted-defect` entry only when
-        the entry names a registered exception and states `otherwise_accurate =
-        true`, the record is a complete technical scope matching the candidate's
-        tag, commit, the entry's path and its blob, and exactly one complete
-        internal `[[defect_acceptance]]` entry names that record; the gate's note
-        reports the document as an accepted defect, not accurate. Each of these
-        fails with its cause: an accepted-defect entry without the exception or
-        the statement, or with the statement false; an exception not in the
-        registry; a record for another tag, commit, path or blob; a record whose
-        findings or fixes are missing or whose fixes name no pull request; a
-        registry record carrying an acceptance, date or identity; no internal
-        acceptance for the record; an internal acceptance whose acceptor is empty
-        or an agent, whose date is not an ISO date or is in the future, whose
-        wording is empty, or which carries other fields; a duplicate acceptance,
-        one no accepted-defect document uses, or one in a review with no accepted
-        defect; an `accurate` entry carrying an exception; any verdict other than
-        `accurate` or `accepted-defect`; an unreadable registry; and a manifest
-        digest that does not record the verdict. An inheriting review may carry an accepted defect, and an
-        accepted defect in a prior review is never inherited. The tracked registry
-        holds exactly nine records, carrying the technical scope fields and nothing
-        else: two bound to `474d9af2`, to the blobs of
-        `.github/BRANCH_MANAGEMENT.md` and `.github/workflows/README.md` at that
-        commit as read from Git, and to fixes #930 and #931; and seven bound to
-        `904c6973`, to the blobs at that commit as read from Git of
-        `CONTRIBUTING.md` and `docs/runbooks/RELEASING.md` (fix #971), of
-        `README.md`, `docs/guides/SCANNING_AND_COMPLIANCE.md`,
-        `docs/guides/INSTALLATION.md` and `docs/guides/LINUX_DISTRIBUTION_SUPPORT.md`
-        (fix #969), and of `docs/guides/INTRODUCTION.md` (fix #973). The runbook describes the exception as C-22 only, for the registered
-        v0.8.4 and v0.8.6 documents, and states that there is no general waiver;
-        the skeleton generator says the same.
+        A documentation review passes with an `accepted-defect` entry when the
+        entry names a registered exception and states `otherwise_accurate =
+        true`, the record is a complete technical scope matching the
+        candidate's tag, commit, the entry's path and its blob, and exactly
+        one complete internal `[[defect_acceptance]]` entry names that record.
+        The note reports the document as an accepted defect under the C-22
+        rule, not as accurate. The cases live in
+        scripts/test_release_status.py, class DocReviewAcceptedDefects. Until
+        v1.58.0 this criterion held every C-22 outcome; the failures, an
+        inheriting review, the registry, the registered blobs, the runbook and
+        the generator are AC-147 to AC-152. The old tests counted the cases by
+        class and searched the runbook, the generator and the checker as text,
+        so an acceptance for one record standing for another, a renamed rule,
+        a field outside the records, a waiver line kept only as a code
+        comment, or the rule moved out of Stage 3b passed them.
       priority: critical
       references_constraints: [C-22]
+      inputs:
+        candidate: v0.8.0-rc.1
+        entry:
+          path: docs/guides/NESTED.md
+          verdict: accepted-defect
+          exception: x-nested
+          otherwise_accurate: true
+        registry_record: x-nested, for the candidate's tag, commit, path and blob, with findings and a fix
+        defect_acceptance: one complete human entry naming x-nested
+      expected_output:
+        verdict: PASS
+        note_contains:
+          - 1 accepted defects under release-ci-gates 1.36.0 C-22
+          - "not accurate: docs/guides/NESTED.md"
     - id: AC-42
       description: >-
         The three workflows' concurrency settings are identical, and, evaluated
@@ -4390,3 +4389,138 @@ spec:
           - "Checker commit:          5555555555555555555555555555555555555555"
         with_local_changes: "Checker commit:          5555555555555555555555555555555555555555 (with local changes: not a recordable run)"
         tagged_checker_has_rule: no note
+    # v1.58.0. Split out of AC-41, one outcome each. The cases live in
+    # scripts/test_release_status.py; each Go test names the ones it needs.
+    - id: AC-147
+      description: >-
+        v1.58.0. An accepted defect that breaks one of the C-22 rules FAILs,
+        and the note names the cause. Each named case below is asserted with
+        its own cause. Until v1.58.0 two cases asserted only the verdict, so an
+        acceptance written for another record was taken for every record.
+      priority: critical
+      references_constraints: [C-22]
+      inputs:
+        cases:
+          entry_without_exception_or_statement: exception or otherwise_accurate missing, or otherwise_accurate false
+          unregistered_exception: an exception id the registry lacks, or an empty registry
+          other_candidate_document_or_version: a record for another tag, commit, path or blob
+          incomplete_scope: a record whose findings or fixes are missing, or whose fixes name no pull request
+          registry_carries_acceptance: a registry record with accepted_by, accepted_at or acceptance
+          no_internal_acceptance: no defect_acceptance entry, or one for another record
+          incomplete_internal_acceptance: an acceptor that is empty or an agent, a date that is not an ISO date or is in the future, empty wording, or another field
+          acceptance_misused: a duplicate acceptance, one no accepted-defect document uses, or one in a review with none
+          accurate_with_exception: an accurate entry that carries an exception
+          other_verdict: accepted, waived or inaccurate
+          unreadable_registry: a registry that cannot be read, or holds a duplicate id
+          manifest_without_verdict: a docs_sha256 that does not record the accepted-defect verdict
+          defect_inherited: an inheriting review that inherits the prior's accepted defect
+      expected_output:
+        verdict: FAIL
+        note_contains:
+          entry_without_exception_or_statement: exception and otherwise_accurate
+          unregistered_exception: "exception 'x-nested' is not in release/doc-review-exceptions.toml"
+          other_candidate_document_or_version: does not extend to another candidate
+          incomplete_scope: {findings_empty: findings, fixes_without_a_pull_request: "#NNN", blob_blank: blob}
+          registry_carries_acceptance: belong in the internal attestation
+          no_internal_acceptance: "no defect_acceptance entry in this attestation names 'x-nested'"
+          incomplete_internal_acceptance: {acceptor_an_agent: agent, acceptor_blank: accepted_by, date_in_the_future: future, date_not_iso: ISO, wording_blank: acceptance, other_field: carries exactly}
+          acceptance_misused: two defect_acceptance entries; which no accepted-defect document in this review uses; without any accepted-defect document
+          accurate_with_exception: exactly path, blob and verdict
+          other_verdict: "not accurate: docs/guides/NESTED.md"
+          unreadable_registry: registry cannot be read
+          manifest_without_verdict: docs_sha256
+          defect_inherited: "need a fresh review: README.md"
+    - id: AC-148
+      description: >-
+        v1.58.0. An inheriting documentation review may carry an accepted
+        defect among its fresh reviews, and passes with the defect counted.
+      priority: high
+      references_constraints: [C-21, C-22]
+      inputs:
+        review: inherits from the last published release; one fresh entry is a registered, accepted defect
+      expected_output:
+        verdict: PASS
+        note_contains: 1 accepted defects
+    - id: AC-149
+      description: >-
+        v1.58.0. The tracked registry `release/doc-review-exceptions.toml`, read
+        with a TOML parser, holds exactly nine [[exception]] records and
+        nothing else. Each record has the fields blob, candidate_tag, commit,
+        findings, fixes, id and path, and no other. Each is bound to the
+        candidate, commit and fix below. Until v1.58.0 the records were counted
+        by searching the text, so a field outside the records passed.
+      priority: critical
+      references_constraints: [C-22]
+      inputs:
+        file: release/doc-review-exceptions.toml
+      expected_output:
+        records: 9
+        fields: [blob, candidate_tag, commit, findings, fixes, id, path]
+        other_top_level_keys: 0
+        records_by_path:
+          .github/BRANCH_MANAGEMENT.md: {tag: v0.8.4, commit: 474d9af26e457fc6a47b5475fab87394433a687b, fix: "#930"}
+          .github/workflows/README.md: {tag: v0.8.4, commit: 474d9af26e457fc6a47b5475fab87394433a687b, fix: "#931"}
+          CONTRIBUTING.md: {tag: v0.8.6, commit: 904c69731d8c69d872aaec310d6d5c5f7461615b, fix: "#971"}
+          docs/runbooks/RELEASING.md: {tag: v0.8.6, commit: 904c69731d8c69d872aaec310d6d5c5f7461615b, fix: "#971"}
+          README.md: {tag: v0.8.6, commit: 904c69731d8c69d872aaec310d6d5c5f7461615b, fix: "#969"}
+          docs/guides/SCANNING_AND_COMPLIANCE.md: {tag: v0.8.6, commit: 904c69731d8c69d872aaec310d6d5c5f7461615b, fix: "#969"}
+          docs/guides/INSTALLATION.md: {tag: v0.8.6, commit: 904c69731d8c69d872aaec310d6d5c5f7461615b, fix: "#969"}
+          docs/guides/LINUX_DISTRIBUTION_SUPPORT.md: {tag: v0.8.6, commit: 904c69731d8c69d872aaec310d6d5c5f7461615b, fix: "#969"}
+          docs/guides/INTRODUCTION.md: {tag: v0.8.6, commit: 904c69731d8c69d872aaec310d6d5c5f7461615b, fix: "#973"}
+    - id: AC-150
+      description: >-
+        v1.58.0. Each registered blob equals the blob of its path at its
+        candidate commit, read from Git. The commits must be in the checkout,
+        and the Python case must run and pass; a skip in a shallow checkout
+        fails this criterion.
+      priority: critical
+      references_constraints: [C-22]
+      inputs:
+        commits: [474d9af26e457fc6a47b5475fab87394433a687b, 904c69731d8c69d872aaec310d6d5c5f7461615b]
+        command: git rev-parse <commit>:<path>
+      expected_output:
+        commits_present: true
+        case_result: ok
+        registered_blob_equals_git_blob: true
+    - id: AC-151
+      description: >-
+        v1.58.0. Stage 3b of `docs/runbooks/RELEASING.md`, read with white space
+        folded, says there is no general waiver, describes the exception as
+        C-22 only, for the registered v0.8.4 and v0.8.6 documents and their
+        fixes, puts the captain's acceptance in the internal attestation, and
+        says C-22 covers nothing else.
+      priority: high
+      references_constraints: [C-22]
+      inputs:
+        file: docs/runbooks/RELEASING.md
+        section: "## Stage 3b: Documentation review (gate D1)"
+      expected_output:
+        section_says:
+          - There is no general waiver.
+          - "**The one exception: C-22, for two v0.8.4 and seven v0.8.6 documents.**"
+          - "`release-ci-gates` C-22 lets the D1 review of v0.8.4 record"
+          - and the D1 review of v0.8.6 do the same
+          - "(#930 and #931 for v0.8.4; #969, #971 and #973 for v0.8.6)"
+          - registered in `release/doc-review-exceptions.toml`, which holds the technical scope only
+          - "The release captain's acceptance is internal: add one `[[defect_acceptance]]` entry per document"
+          - Never write `accurate` for them.
+          - "C-22 covers nothing else: no other candidate, document or defect."
+    - id: AC-152
+      description: >-
+        v1.58.0. The skeleton `scripts/doc-review-skeleton.py` prints says there
+        is no general waiver and limits C-22 to the registered v0.8.4 and
+        v0.8.6 documents, in its full mode and in its --inherit-from mode.
+        Until v1.58.0 the script's text was searched, so a line kept only as a
+        code comment, or dropped from one mode while the other kept it,
+        passed.
+      priority: high
+      references_constraints: [C-22]
+      inputs:
+        cases:
+          full: python3 -S scripts/doc-review-skeleton.py --commit <commit> --tag v9.9.9
+          inheriting: python3 -S scripts/doc-review-skeleton.py --commit <candidate> --tag v1.0.1 --inherit-from prior.toml
+      expected_output:
+        full_comment_says: 'and there is no general waiver. The only exception is C-22: for v0.8.4 and v0.8.6, the documents registered in release/doc-review-exceptions.toml may be "accepted-defect", never "accurate"'
+        inheriting_output_contains:
+          - There is no general waiver;
+          - "# C-22 covers only the v0.8.4 and v0.8.6 documents registered in"
