@@ -603,112 +603,206 @@ func TestCIGates_DispatchInputsAreCheckedBeforeGh(t *testing.T) {
 	})
 }
 
+// alertCase is one end-to-end run of the alert triage workflow: the event,
+// what gh returns, and which gh call fails.
+type alertCase struct {
+	name   string
+	event  map[string]string
+	pages  string // the Dependabot listing gh returns; "" for none
+	alert  string // the single alert gh returns
+	ghFail string
+}
+
+func alertOnPR(title string) map[string]string {
+	return map[string]string{"EVENT_NAME": "pull_request", "PR_TITLE": title}
+}
+
+func alertDispatch(id, typ string) map[string]string {
+	return map[string]string{"EVENT_NAME": "workflow_dispatch", "INPUT_ALERT_ID": id, "INPUT_ALERT_TYPE": typ}
+}
+
+var (
+	lowAlertJSON   = depAlert(7, "open", "lodash", "low", "< 4.17.21", "prototype pollution")
+	otherAlertJSON = depAlert(8, "open", "left-pad", "low", "< 1.3.0", "other package")
+)
+
+// runAlertCase runs the assessment step, then each downstream job whose
+// condition holds for the outputs written.
+func runAlertCase(t *testing.T, w ghWorkflow, c alertCase) (*stepRig, pipelineResult) {
+	t.Helper()
+	r := newStepRig(t)
+	if c.pages != "" {
+		r.fixture(t, "pages.json", c.pages)
+	}
+	if c.alert != "" {
+		r.fixture(t, "alert.json", c.alert)
+	}
+	// GH_FAIL configures the stand-in, not a step, so it goes through the
+	// rig rather than a step's env block.
+	r.ghFail = c.ghFail
+	return r, runPipeline(t, r, w, c.event)
+}
+
 // @ac AC-53
+// AC-53: the assessment job fails, with the reason its input warrants, for
+// every listing, alert or dispatch response it cannot trust, and gh then
+// reviews, merges and opens nothing.
 func TestCIGates_AlertTriageFailsClosedWithoutAnAlert(t *testing.T) {
 	t.Run("release-ci-gates/AC-53", func(t *testing.T) {
 		w := readWorkflow(t, "claude-code-alerts.yml")
-		pr := func(title string) map[string]string {
-			return map[string]string{"EVENT_NAME": "pull_request", "PR_TITLE": title}
-		}
-		lowAlert := depAlert(7, "open", "lodash", "low", "< 4.17.21", "prototype pollution")
-		other := depAlert(8, "open", "left-pad", "low", "< 1.3.0", "other package")
-
-		type want struct {
-			failed bool     // the assessment job fails
-			risk   string   // otherwise, the risk level it records
-			acts   []string // repository-changing gh calls
-		}
-		cases := []struct {
-			name   string
-			event  map[string]string
-			pages  string // the Dependabot listing gh returns; "" for none
-			alert  string // the single alert gh returns
-			ghFail string
-			want   want
+		const (
+			cannotList = "Error: could not list Dependabot alerts"
+			cannotRead = "Error: could not read the Dependabot alert listing"
+			incomplete = "Error: the alert is incomplete or not open; it is not assessed"
+		)
+		for _, c := range []struct {
+			alertCase
+			why string
 		}{
-			{"listing fails", pr(alertTitle), "", "", "list", want{failed: true}},
-			{"listing is an error object", pr(alertTitle), `{"message": "Bad credentials"}`, "", "", want{failed: true}},
-			{"listing is not JSON", pr(alertTitle), "<html>", "", "", want{failed: true}},
-			{"listing is empty output", pr(alertTitle), "\n", "", "", want{failed: true}},
-			{"listing is an object of alerts", pr(alertTitle), `{"a": ` + lowAlert + `}`, "", "", want{failed: true}},
-			{"no alert matches", pr(alertTitle), "[" + other + "]", "", "", want{risk: "NONE"}},
-			{"listing is empty", pr(alertTitle), "[]", "", "", want{risk: "NONE"}},
-			{"the matching alert is fixed", pr(alertTitle), "[" + depAlert(7, "fixed", "lodash", "low", "< 4.17.21", "x") + "]", "", "", want{risk: "NONE"}},
-			{"a grouped update", pr("chore(deps): bump the npm-production group across 1 directory with 11 updates"), "[" + lowAlert + "]", "", "", want{risk: "NONE"}},
-			{"two alerts match", pr(alertTitle), "[" + lowAlert + "," + depAlert(9, "open", "lodash", "low", "< 4.17.21", "y") + "]", "", "", want{failed: true}},
-			{"no severity", pr(alertTitle), `[{"number": 7, "state": "open", "dependency": {"package": {"name": "lodash"}}}]`, "", "", want{failed: true}},
-			{"unknown severity", pr(alertTitle), "[" + depAlert(7, "open", "lodash", "negligible", "< 4.17.21", "x") + "]", "", "", want{failed: true}},
-			{"number 0", pr(alertTitle), "[" + depAlert(0, "open", "lodash", "low", "< 4.17.21", "x") + "]", "", "", want{failed: true}},
-			{"number is a string", pr(alertTitle), `[{"number": "7", "state": "open", "dependency": {"package": {"name": "lodash"}}, "security_vulnerability": {"severity": "low"}}]`, "", "", want{failed: true}},
-			{"dispatch fetch fails", map[string]string{"EVENT_NAME": "workflow_dispatch", "INPUT_ALERT_ID": "7", "INPUT_ALERT_TYPE": "dependabot"}, "", "", "get", want{failed: true}},
-			{"dispatch code scanning fetch fails", map[string]string{"EVENT_NAME": "workflow_dispatch", "INPUT_ALERT_ID": "3", "INPUT_ALERT_TYPE": "codeql"}, "", "", "get", want{failed: true}},
-			{"dispatch returns a dismissed alert", map[string]string{"EVENT_NAME": "workflow_dispatch", "INPUT_ALERT_ID": "7", "INPUT_ALERT_TYPE": "dependabot"}, "", depAlert(7, "dismissed", "lodash", "low", "< 4.17.21", "x"), "", want{failed: true}},
-			{"dispatch returns another alert", map[string]string{"EVENT_NAME": "workflow_dispatch", "INPUT_ALERT_ID": "7", "INPUT_ALERT_TYPE": "dependabot"}, "", depAlert(8, "open", "lodash", "low", "< 4.17.21", "x"), "", want{failed: true}},
-			{"dispatch code scanning alert without severity", map[string]string{"EVENT_NAME": "workflow_dispatch", "INPUT_ALERT_ID": "3", "INPUT_ALERT_TYPE": "codeql"}, "", `{"number": 3, "state": "open", "rule": {"id": "js/unused-variable"}}`, "", want{failed: true}},
-
-			// Controls: complete alerts reach the action their risk calls
-			// for, so the refusals above are refusals and not a broken rig.
-			{"low alert on the second page", pr(alertTitle), "[" + other + "]\n[" + lowAlert + "]", "", "", want{risk: "LOW", acts: []string{"pr review", "pr merge"}}},
-			{"critical alert", pr(alertTitle), "[" + depAlert(7, "open", "lodash", "critical", "< 4.17.21", "x") + "]", "", "", want{risk: "MEDIUM", acts: []string{"issue create"}}},
-			{"dispatch code scanning error", map[string]string{"EVENT_NAME": "workflow_dispatch", "INPUT_ALERT_ID": "3", "INPUT_ALERT_TYPE": "codeql"}, "", `{"number": 3, "state": "open", "rule": {"id": "js/code-injection", "severity": "error", "description": "code injection"}}`, "", want{risk: "HIGH", acts: []string{"issue create"}}},
-		}
-		for _, c := range cases {
-			r := newStepRig(t)
-			if c.pages != "" {
-				r.fixture(t, "pages.json", c.pages)
+			{alertCase{"listing fails", alertOnPR(alertTitle), "", "", "list"}, cannotList},
+			{alertCase{"listing is an error object", alertOnPR(alertTitle), `{"message": "Bad credentials"}`, "", ""}, cannotRead},
+			{alertCase{"listing is not JSON", alertOnPR(alertTitle), "<html>", "", ""}, cannotRead},
+			{alertCase{"listing is empty output", alertOnPR(alertTitle), "\n", "", ""}, cannotRead},
+			{alertCase{"listing is an object of alerts", alertOnPR(alertTitle), `{"a": ` + lowAlertJSON + `}`, "", ""}, cannotRead},
+			{alertCase{"two alerts match", alertOnPR(alertTitle), "[" + lowAlertJSON + "," + depAlert(9, "open", "lodash", "low", "< 4.17.21", "y") + "]", "", ""}, "Error: 2 open alerts match this package; assess them by hand"},
+			{alertCase{"no severity", alertOnPR(alertTitle), `[{"number": 7, "state": "open", "dependency": {"package": {"name": "lodash"}}}]`, "", ""}, incomplete},
+			{alertCase{"unknown severity", alertOnPR(alertTitle), "[" + depAlert(7, "open", "lodash", "negligible", "< 4.17.21", "x") + "]", "", ""}, incomplete},
+			{alertCase{"number 0", alertOnPR(alertTitle), "[" + depAlert(0, "open", "lodash", "low", "< 4.17.21", "x") + "]", "", ""}, incomplete},
+			{alertCase{"number is a string", alertOnPR(alertTitle), `[{"number": "7", "state": "open", "dependency": {"package": {"name": "lodash"}}, "security_vulnerability": {"severity": "low"}}]`, "", ""}, incomplete},
+			{alertCase{"dispatch fetch fails", alertDispatch("7", "dependabot"), "", "", "get"}, "Error: could not fetch alert 7"},
+			{alertCase{"dispatch code scanning fetch fails", alertDispatch("3", "codeql"), "", "", "get"}, "Error: could not fetch alert 3"},
+			{alertCase{"dispatch returns a dismissed alert", alertDispatch("7", "dependabot"), "", depAlert(7, "dismissed", "lodash", "low", "< 4.17.21", "x"), ""}, incomplete},
+			{alertCase{"dispatch returns another alert", alertDispatch("7", "dependabot"), "", depAlert(8, "open", "lodash", "low", "< 4.17.21", "x"), ""}, "Error: the response is not alert 7"},
+			{alertCase{"dispatch code scanning alert without severity", alertDispatch("3", "codeql"), "", `{"number": 3, "state": "open", "rule": {"id": "js/unused-variable"}}`, ""}, incomplete},
+		} {
+			_, res := runAlertCase(t, w, c.alertCase)
+			if res.fetchExit == 0 && res.assessExit == 0 {
+				t.Errorf("%s: the assessment did not fail\nfetch:\n%s\nassess:\n%s", c.name, res.fetchOut, res.assessOut)
 			}
-			if c.alert != "" {
-				r.fixture(t, "alert.json", c.alert)
+			if !strings.Contains(res.fetchOut+res.assessOut, c.why) {
+				t.Errorf("%s: the assessment did not say %q\nfetch:\n%s\nassess:\n%s", c.name, c.why, res.fetchOut, res.assessOut)
 			}
-			// GH_FAIL configures the stand-in, not a step, so it goes
-			// through the rig rather than a step's env block.
-			r.ghFail = c.ghFail
-			res := runPipeline(t, r, w, c.event)
-			failed := res.fetchExit != 0 || res.assessExit != 0
-			got := acted(res.calls)
-			if failed != c.want.failed {
-				t.Errorf("%s: assessment failed = %v, want %v\nfetch:\n%s\nassess:\n%s", c.name, failed, c.want.failed, res.fetchOut, res.assessOut)
-			}
-			if !failed && (len(res.outputs["risk_level"]) != 1 || res.outputs["risk_level"][0] != c.want.risk) {
-				t.Errorf("%s: risk_level = %v, want %s\n%s", c.name, res.outputs["risk_level"], c.want.risk, res.assessOut)
-			}
-			if strings.Join(got, ",") != strings.Join(c.want.acts, ",") {
-				t.Errorf("%s: gh changed the repository with %v, want %v (jobs %v)\n%s", c.name, got, c.want.acts, res.jobs, res.calls)
+			if got := acted(res.calls); len(got) > 0 {
+				t.Errorf("%s: gh changed the repository with %v", c.name, got)
 			}
 		}
+	})
+}
 
-		// An assessment that classifies no alert is refused, not read as HIGH
-		// or LOW.
-		{
-			r := newStepRig(t)
-			r.breakAssessor(t)
-			r.fixture(t, "pages.json", "["+lowAlert+"]")
-			res := runPipeline(t, r, w, pr(alertTitle))
-			if res.assessExit == 0 || len(acted(res.calls)) > 0 {
-				t.Errorf("an assessment that classified nothing was accepted (exit %d, %v):\n%s", res.assessExit, acted(res.calls), res.assessOut)
+// @ac AC-186
+// AC-186: with no matching open alert, an empty listing, a matching alert
+// that is fixed, or a grouped update, the assessment records NONE and gh
+// reviews, merges and opens nothing.
+func TestCIGates_AlertTriageRecordsNoneWithoutAMatch(t *testing.T) {
+	t.Run("release-ci-gates/AC-186", func(t *testing.T) {
+		w := readWorkflow(t, "claude-code-alerts.yml")
+		for _, c := range []alertCase{
+			{"no alert matches", alertOnPR(alertTitle), "[" + otherAlertJSON + "]", "", ""},
+			{"listing is empty", alertOnPR(alertTitle), "[]", "", ""},
+			{"the matching alert is fixed", alertOnPR(alertTitle), "[" + depAlert(7, "fixed", "lodash", "low", "< 4.17.21", "x") + "]", "", ""},
+			{"a grouped update", alertOnPR("chore(deps): bump the npm-production group across 1 directory with 11 updates"), "[" + lowAlertJSON + "]", "", ""},
+		} {
+			_, res := runAlertCase(t, w, c)
+			if res.fetchExit != 0 || res.assessExit != 0 {
+				t.Errorf("%s: fetch exited %d, assess %d\n%s%s", c.name, res.fetchExit, res.assessExit, res.fetchOut, res.assessOut)
+			}
+			if got := res.outputs["risk_level"]; len(got) != 1 || got[0] != "NONE" {
+				t.Errorf("%s: risk_level = %v, want [NONE]\n%s", c.name, got, res.assessOut)
+			}
+			if got := acted(res.calls); len(got) > 0 {
+				t.Errorf("%s: gh changed the repository with %v", c.name, got)
 			}
 		}
+	})
+}
 
-		// The auto-fix job needs both a LOW level and can_auto_fix, and its
-		// approval step refuses an alert id that is not an assessed alert's.
-		job := w.Jobs["auto-fix-low-risk"]
+// @ac AC-187
+// AC-187: as controls, complete alerts reach the action their risk calls
+// for, so the refusals of AC-53 are refusals and not a broken rig: a LOW
+// alert found on the second page of the listing is approved and set to
+// merge, a critical one opens an issue, and a code scanning error opens one.
+func TestCIGates_AlertTriageActsOnACompleteAlert(t *testing.T) {
+	t.Run("release-ci-gates/AC-187", func(t *testing.T) {
+		w := readWorkflow(t, "claude-code-alerts.yml")
+		for _, c := range []struct {
+			alertCase
+			risk string
+			acts []string
+		}{
+			{alertCase{"low alert on the second page", alertOnPR(alertTitle), "[" + otherAlertJSON + "]\n[" + lowAlertJSON + "]", "", ""}, "LOW", []string{"pr review", "pr merge"}},
+			{alertCase{"critical alert", alertOnPR(alertTitle), "[" + depAlert(7, "open", "lodash", "critical", "< 4.17.21", "x") + "]", "", ""}, "MEDIUM", []string{"issue create"}},
+			{alertCase{"dispatch code scanning error", alertDispatch("3", "codeql"), "", `{"number": 3, "state": "open", "rule": {"id": "js/code-injection", "severity": "error", "description": "code injection"}}`, ""}, "HIGH", []string{"issue create"}},
+		} {
+			_, res := runAlertCase(t, w, c.alertCase)
+			if res.fetchExit != 0 || res.assessExit != 0 {
+				t.Errorf("%s: fetch exited %d, assess %d\n%s%s", c.name, res.fetchExit, res.assessExit, res.fetchOut, res.assessOut)
+			}
+			if got := res.outputs["risk_level"]; len(got) != 1 || got[0] != c.risk {
+				t.Errorf("%s: risk_level = %v, want [%s]\n%s", c.name, got, c.risk, res.assessOut)
+			}
+			if got := acted(res.calls); strings.Join(got, ",") != strings.Join(c.acts, ",") {
+				t.Errorf("%s: gh changed the repository with %v, want %v (jobs %v)\n%s", c.name, got, c.acts, res.jobs, res.calls)
+			}
+		}
+	})
+}
+
+// @ac AC-188
+// AC-188: an assessor that classifies no alert fails the assessment step,
+// saying so, and gh reviews, merges and opens nothing.
+func TestCIGates_AlertAssessmentThatClassifiesNothingFails(t *testing.T) {
+	t.Run("release-ci-gates/AC-188", func(t *testing.T) {
+		w := readWorkflow(t, "claude-code-alerts.yml")
+		r := newStepRig(t)
+		r.breakAssessor(t)
+		r.fixture(t, "pages.json", "["+lowAlertJSON+"]")
+		res := runPipeline(t, r, w, alertOnPR(alertTitle))
+		const why = "Error: the assessment did not classify exactly one alert"
+		if res.assessExit == 0 || !strings.Contains(res.assessOut, why) {
+			t.Errorf("an assessment that classified nothing: exit %d, want non-zero with %q:\n%s", res.assessExit, why, res.assessOut)
+		}
+		if got := acted(res.calls); len(got) > 0 {
+			t.Errorf("an assessment that classified nothing led to %v", got)
+		}
+	})
+}
+
+// @ac AC-189
+// AC-189: the auto-fix job's condition, evaluated as a GitHub expression,
+// holds only for risk LOW with can_auto_fix true.
+func TestCIGates_AutoFixNeedsLowRiskAndAutoFix(t *testing.T) {
+	t.Run("release-ci-gates/AC-189", func(t *testing.T) {
+		job := readWorkflow(t, "claude-code-alerts.yml").Jobs["auto-fix-low-risk"]
 		for _, c := range []struct {
 			risk, fix string
 			want      bool
-		}{{"LOW", "true", true}, {"LOW", "false", false}, {"NONE", "false", false}, {"", "", false}} {
+		}{{"LOW", "true", true}, {"LOW", "false", false}, {"MEDIUM", "true", false}, {"NONE", "false", false}, {"", "", false}} {
 			ctx := ghContext{"needs.risk-assessment.outputs.risk_level": c.risk, "needs.risk-assessment.outputs.can_auto_fix": c.fix}
 			if got := evalIf(t, job.If, ctx); got != c.want {
 				t.Errorf("auto-fix runs = %v for risk %q can_auto_fix %q, want %v", got, c.risk, c.fix, c.want)
 			}
 		}
-		approve := alertsStep(t, w, "auto-fix-low-risk", "Auto-Approve Dependabot PR")
+	})
+}
+
+// @ac AC-190
+// AC-190: the auto-fix approval step exits 1, saying there is no assessed
+// alert, before it calls gh, for an alert id of unknown, 0, empty or with
+// trailing text.
+func TestCIGates_ApprovalRefusesAnUnassessedAlertID(t *testing.T) {
+	t.Run("release-ci-gates/AC-190", func(t *testing.T) {
+		approve := alertsStep(t, readWorkflow(t, "claude-code-alerts.yml"), "auto-fix-low-risk", "Auto-Approve Dependabot PR")
+		const why = "Error: no assessed alert; not approving"
 		for _, id := range []string{"unknown", "0", "", "7 "} {
 			r := newStepRig(t)
 			code, out := r.run(t, approve.Run, stepEnv(t, approve, map[string]string{
 				"GITHUB_TOKEN": syntheticTk, "GH_REPO": alertRepo, "PR_NUMBER": alertPR, "ALERT_ID": id,
 			}))
-			if code == 0 || r.ghCalls(t) != "" {
-				t.Errorf("the approval step ran for alert id %q (exit %d):\n%s\n%s", id, code, out, r.ghCalls(t))
+			if code != 1 || !strings.Contains(out, why) {
+				t.Errorf("the approval step for alert id %q exited %d, want 1 with %q:\n%s", id, code, why, out)
+			}
+			if calls := r.ghCalls(t); calls != "" {
+				t.Errorf("the approval step called gh for alert id %q:\n%s", id, calls)
 			}
 		}
 	})

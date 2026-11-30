@@ -1,7 +1,7 @@
 spec:
   id: release-ci-gates
   title: CI quality + security gates
-  version: "1.66.0"
+  version: "1.67.0"
   status: approved
   tier: 1
 
@@ -2479,26 +2479,51 @@ spec:
         triggers: [pull_request, workflow_dispatch]
     - id: AC-53
       description: >-
-        v1.30.0. The alert triage workflow, run end to end by bash with the
-        real assessor and a recording `gh`: the assessment step, then each
-        downstream job whose condition holds for the outputs written. With a
-        failed listing, a listing that is an error object, not JSON, empty or
-        an object of alerts, two matching open alerts, a matching alert with
-        no severity, an unknown severity, number 0 or a string number, a
-        failed dispatch fetch of either type, or a dispatch response that is
-        another alert, dismissed, or a code scanning alert without a
-        severity, the assessment job fails. With no matching open alert, a
-        listing that is empty, a matching alert that is fixed, or a grouped
-        update, it records NONE. In none of these does `gh` review, merge or
-        open an issue. As controls, a LOW alert found on the second page of
-        the listing is approved and set to merge, a critical one opens an
-        issue, and a code scanning error opens an issue. An assessor that
-        classifies no alert fails the job. The auto-fix job's condition
-        needs LOW and can_auto_fix true, and its approval step exits before
-        calling `gh` for an alert id of unknown, 0, empty or with trailing
-        text.
+        v1.30.0. The assessment job fails, with the reason its input warrants,
+        for every listing, alert or dispatch response below, and gh then
+        reviews, merges and opens nothing. The workflow is .github/workflows/claude-code-alerts.yml, run end to end by bash with the real scripts/risk_assessment.py and a recording gh: the assessment steps, then each downstream job whose condition holds for the outputs written. Until v1.67.0 this
+        criterion also held the NONE cases, the controls, an assessor that
+        classifies nothing, the auto-fix condition and the approval step;
+        those are AC-186 to AC-190. The old test required only a failure, so a
+        failure for another reason passed.
       priority: critical
       references_constraints: [C-27]
+      inputs:
+        cases:
+          listing_fails: {event: pull_request, gh_list: fails}
+          listing_is_an_error_object: {event: pull_request, listing: '{"message": "Bad credentials"}'}
+          listing_is_not_json: {event: pull_request, listing: "<html>"}
+          listing_is_empty_output: {event: pull_request, listing: newline only}
+          listing_is_an_object_of_alerts: {event: pull_request, listing: '{"a": <alert 7>}'}
+          two_alerts_match: {event: pull_request, listing: [alert 7, alert 9, both lodash]}
+          no_severity: {event: pull_request, listing: [alert 7 without a severity]}
+          unknown_severity: {event: pull_request, listing: [alert 7, severity negligible]}
+          number_0: {event: pull_request, listing: [alert 0]}
+          number_is_a_string: {event: pull_request, listing: ['alert "7"']}
+          dispatch_fetch_fails: {event: workflow_dispatch, alert: 7, type: dependabot, gh_get: fails}
+          dispatch_code_scanning_fetch_fails: {event: workflow_dispatch, alert: 3, type: codeql, gh_get: fails}
+          dispatch_dismissed: {event: workflow_dispatch, alert: 7, response: alert 7, dismissed}
+          dispatch_another_alert: {event: workflow_dispatch, alert: 7, response: alert 8}
+          dispatch_code_scanning_without_severity: {event: workflow_dispatch, alert: 3, type: codeql, response: no severity}
+      expected_output:
+        assessment_failed: true
+        repository_changing_gh_calls: 0
+        output_contains:
+          listing_fails: "Error: could not list Dependabot alerts"
+          listing_is_an_error_object: "Error: could not read the Dependabot alert listing"
+          listing_is_not_json: "Error: could not read the Dependabot alert listing"
+          listing_is_empty_output: "Error: could not read the Dependabot alert listing"
+          listing_is_an_object_of_alerts: "Error: could not read the Dependabot alert listing"
+          two_alerts_match: "Error: 2 open alerts match this package; assess them by hand"
+          no_severity: "Error: the alert is incomplete or not open; it is not assessed"
+          unknown_severity: "Error: the alert is incomplete or not open; it is not assessed"
+          number_0: "Error: the alert is incomplete or not open; it is not assessed"
+          number_is_a_string: "Error: the alert is incomplete or not open; it is not assessed"
+          dispatch_fetch_fails: "Error: could not fetch alert 7"
+          dispatch_code_scanning_fetch_fails: "Error: could not fetch alert 3"
+          dispatch_dismissed: "Error: the alert is incomplete or not open; it is not assessed"
+          dispatch_another_alert: "Error: the response is not alert 7"
+          dispatch_code_scanning_without_severity: "Error: the alert is incomplete or not open; it is not assessed"
     - id: AC-54
       description: >-
         v1.35.0. The real-host gates, run by `scripts/test_release_status.py`
@@ -5161,3 +5186,82 @@ spec:
       expected_output:
         needs_risk_assessment: true
         status_functions_in_if: 0
+    # v1.67.0. Split out of AC-53, one outcome each.
+    - id: AC-186
+      description: >-
+        v1.67.0. With no matching open alert, an empty listing, a matching
+        alert that is fixed, or a grouped update, the assessment records NONE
+        and gh reviews, merges and opens nothing. The workflow is .github/workflows/claude-code-alerts.yml, run end to end by bash with the real scripts/risk_assessment.py and a recording gh: the assessment steps, then each downstream job whose condition holds for the outputs written.
+      priority: critical
+      references_constraints: [C-27]
+      inputs:
+        event: pull_request
+        cases:
+          no_alert_matches: [alert 8 for left-pad]
+          listing_is_empty: []
+          matching_alert_fixed: [alert 7 for lodash, fixed]
+          grouped_update: {title: "chore(deps): bump the npm-production group across 1 directory with 11 updates", listing: [alert 7]}
+      expected_output:
+        fetch_exit_code: 0
+        assess_exit_code: 0
+        risk_level: [NONE]
+        repository_changing_gh_calls: 0
+    - id: AC-187
+      description: >-
+        v1.67.0. As controls, complete alerts reach the action their risk
+        calls for, so the refusals of AC-53 are refusals and not a broken rig.
+        The workflow is .github/workflows/claude-code-alerts.yml, run end to end by bash with the real scripts/risk_assessment.py and a recording gh: the assessment steps, then each downstream job whose condition holds for the outputs written.
+      priority: high
+      references_constraints: [C-27]
+      inputs:
+        cases:
+          low_alert_on_second_page: {event: pull_request, listing_pages: [[alert 8], [alert 7, low]]}
+          critical_alert: {event: pull_request, listing: [alert 7, critical]}
+          code_scanning_error: {event: workflow_dispatch, alert: 3, type: codeql, severity: error}
+      expected_output:
+        low_alert_on_second_page: {risk_level: LOW, gh: [pr review, pr merge]}
+        critical_alert: {risk_level: MEDIUM, gh: [issue create]}
+        code_scanning_error: {risk_level: HIGH, gh: [issue create]}
+    - id: AC-188
+      description: >-
+        v1.67.0. An assessor that classifies no alert fails the assessment
+        step, saying so, and gh reviews, merges and opens nothing.
+      priority: high
+      references_constraints: [C-27]
+      inputs:
+        assessor: replaced by one that classifies no alert
+        listing: [alert 7, low]
+      expected_output:
+        assess_exit_code: non-zero
+        output_contains: "Error: the assessment did not classify exactly one alert"
+        repository_changing_gh_calls: 0
+    - id: AC-189
+      description: >-
+        v1.67.0. The auto-fix job's condition, evaluated as a GitHub
+        expression, holds only for risk LOW with can_auto_fix true.
+      priority: critical
+      references_constraints: [C-27]
+      inputs:
+        cases:
+          low_true: {risk_level: LOW, can_auto_fix: "true"}
+          low_false: {risk_level: LOW, can_auto_fix: "false"}
+          medium_true: {risk_level: MEDIUM, can_auto_fix: "true"}
+          none_false: {risk_level: NONE, can_auto_fix: "false"}
+          empty: {risk_level: "", can_auto_fix: ""}
+      expected_output:
+        runs: {low_true: true, low_false: false, medium_true: false, none_false: false, empty: false}
+    - id: AC-190
+      description: >-
+        v1.67.0. The auto-fix approval step exits 1, saying there is no
+        assessed alert, before it calls gh, for an alert id that is not a
+        positive integer. Until v1.67.0 the test required only a non-zero
+        exit.
+      priority: critical
+      references_constraints: [C-27]
+      inputs:
+        step: Auto-Approve Dependabot PR
+        alert_ids: [unknown, "0", "", "7 "]
+      expected_output:
+        exit_code: 1
+        output_contains: "Error: no assessed alert; not approving"
+        gh_calls: 0
