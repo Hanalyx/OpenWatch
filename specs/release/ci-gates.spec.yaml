@@ -1,7 +1,7 @@
 spec:
   id: release-ci-gates
   title: CI quality + security gates
-  version: "1.68.0"
+  version: "1.69.0"
   status: approved
   tier: 1
 
@@ -4360,19 +4360,18 @@ spec:
         query_filter_contains: select(.draft == false and .prerelease == false)
     - id: AC-142
       description: >-
-        v1.57.0. A full prior review is verified by the checker loaded from the
-        prior release's tagged commit: a verdict that checker accepts stands,
-        and one it refuses fails. A commit with no tagged checker loads none.
+        v1.57.0. A full prior review whose verdict the checker loaded from the
+        prior release's tagged commit accepts stands, although today's checker
+        would refuse it. Until v1.69.0 this criterion also held the refused
+        verdict and the loader; those are AC-202 to AC-204.
       priority: critical
       references_constraints: [C-21]
       inputs:
-        cases:
-          accepted_by_its_checker: the prior's tagged checker accepts its verdict
-          refused_by_its_checker: the prior's tagged checker refuses its verdict
+        prior_review: performed_by openwatch-agent, which today's checker refuses
+        prior_checker_verdict: [PASS, "original: accepted"]
       expected_output:
-        accepted_by_its_checker: {verdict: PASS, note_contains: "original: accepted"}
-        refused_by_its_checker: {verdict: FAIL, note_contains: "original: refused"}
-        checker_loaded_from: the prior release's tagged commit
+        verdict: PASS
+        note_contains: "original: accepted"
     - id: AC-143
       description: >-
         v1.57.0. A documentation review without inheritance is judged exactly as
@@ -5179,10 +5178,13 @@ spec:
         v1.66.0. Every job of the alert triage workflow other than the
         assessment needs the assessment job and has no status function
         (always, failure, cancelled, success) in its `if`, matched in any
-        letter case, so it is skipped when the assessment is. Until v1.66.0
-        the match was case-sensitive, so `Always()` passed; GitHub is
-        understood to match function names without regard to case, and the
-        case-insensitive match costs nothing if it does not.
+        letter case, so it is skipped when the assessment is. GitHub's runner
+        matches status function names without regard to case
+        (actions/runner at cab9d1c3,
+        src/Sdk/DTPipelines/Pipelines/ObjectTemplating/PipelineTemplateConverter.cs,
+        StringComparison.OrdinalIgnoreCase), so `Always()` is a status
+        function. Until v1.66.0 the match was case-sensitive and `Always()`
+        passed.
       priority: high
       references_constraints: [C-27]
       inputs:
@@ -5274,43 +5276,32 @@ spec:
     # scripts/test_release_status.py, run under python3 -S; each Go test names the ones it needs.
     - id: AC-191
       description: >-
-        v1.68.0. A minor release and its candidates, v0.9.0 and v0.9.0-rc.1,
-        need a real host of all four tested platforms. Each platform without
-        one is MISSING, naming it, and all four pass.
+        v1.68.0. v0.9.0 with a real host of all four tested platforms passes on
+        every platform row. Until v1.69.0 this criterion also held the
+        missing-platform cases, which are AC-205.
       priority: critical
       references_constraints: [C-28]
       inputs:
         gate: I3
-        cases:
-          v0_9_0_none: {tag: v0.9.0, hosts: []}
-          v0_9_0_all: {tag: v0.9.0, hosts: [rhel9, el10, ubuntu2404, debian12]}
-          v0_9_0_three: {tag: v0.9.0, hosts: [rhel9, el10, ubuntu2404]}
-          rc_two: {tag: v0.9.0-rc.1, hosts: [rhel9, ubuntu2404]}
+        tag: v0.9.0
+        hosts: [rhel9, el10, ubuntu2404, debian12]
       expected_output:
-        rows: ["Fresh install on a real host [rhel9]", "Fresh install on a real host [el10]", "Fresh install on a real host [ubuntu2404]", "Fresh install on a real host [debian12]"]
-        v0_9_0_none: {verdicts: [MISSING, MISSING, MISSING, MISSING], first_note: no host-clean-install attestation from a real rhel9 host}
-        v0_9_0_all: {verdicts: [PASS, PASS, PASS, PASS]}
-        v0_9_0_three: {verdicts: [PASS, PASS, PASS, MISSING]}
-        rc_two: {verdicts: [PASS, MISSING, PASS, MISSING], notes_contain: [a real el10 host, a real debian12 host]}
+        verdicts: [PASS, PASS, PASS, PASS]
     - id: AC-192
       description: >-
-        v1.68.0. A patch release, v0.8.7, needs rhel9 and one of ubuntu2404 or
-        debian12. An AlmaLinux host does not satisfy the RHEL group, and a
-        wrong attestation in a group fails it rather than counting as absent.
+        v1.68.0. v0.8.7 with a rhel9 host and a debian12 host passes both rows:
+        the RHEL row and the "ubuntu2404 or debian12" row. Until v1.69.0 this
+        criterion also held a missing RHEL host and a wrong attestation; those
+        are AC-206 and AC-207.
       priority: critical
       references_constraints: [C-28]
       inputs:
         gate: I3
         tag: v0.8.7
-        cases:
-          rhel_and_debian: [rhel9, debian12]
-          alma_and_ubuntu: [el10, ubuntu2404]
-          ubuntu_reporting_debian: [rhel9, "ubuntu2404 reporting ID=debian"]
+        hosts: [rhel9, debian12]
       expected_output:
         rows: ["Fresh install on a real host [rhel9]", "Fresh install on a real host [ubuntu2404 or debian12]"]
-        rhel_and_debian: {verdicts: [PASS, PASS]}
-        alma_and_ubuntu: {rhel9: MISSING, note: no host-clean-install attestation from a real rhel9 host}
-        ubuntu_reporting_debian: {group_2: FAIL, note: "reports ID='debian'; ubuntu2404 needs ID='ubuntu'"}
+        verdicts: [PASS, PASS]
     - id: AC-193
       description: >-
         v1.68.0. A real host must report the platform it stands for. Each case
@@ -5348,19 +5339,21 @@ spec:
         note_contains: "names an artifact in this candidate's SHA256SUMS"
     - id: AC-195
       description: >-
-        v1.68.0. An upgrade passes only from the previous published release,
-        recorded as upgraded_from without the v; any other starting version
-        fails, naming the previous release.
+        v1.68.0. An upgrade from the previous published release, recorded as
+        upgraded_from without the v, passes on both rows, and the previous
+        release is looked up once. Until v1.69.0 this criterion also held the
+        rejected upgrades, and their lookup count was not checked: a checker
+        that looked the release up again on each rejection passed. Those are
+        AC-208.
       priority: critical
       references_constraints: [C-28]
       inputs:
         gate: U3
         tag: v0.8.7
         previous_release: v0.8.6
-        upgraded_from: ["0.8.6", "0.8.4", "v0.8.6", "", null]
+        hosts: {rhel9: {upgraded_from: "0.8.6"}, debian12: {upgraded_from: "0.8.6"}}
       expected_output:
-        "0.8.6": PASS
-        others: {verdict: FAIL, note_contains: "previous published release is '0.8.6'"}
+        verdicts: [PASS, PASS]
         previous_release_lookups: 1
     - id: AC-196
       description: >-
@@ -5462,3 +5455,113 @@ spec:
           - "`kind`: `host-clean-install` or `host-upgrade`;"
           - "for an upgrade, `upgraded_from`: the previous release's version"
           - v0.8.6 and earlier report I3 and U3 as N/A
+    # v1.69.0. One outcome each, split out of AC-142, AC-191, AC-192 and
+    # AC-195. A platform check returns one row per platform group; a named
+    # case keeps its whole row result together.
+    - id: AC-202
+      description: >-
+        v1.69.0. A full prior review whose verdict its own release's checker
+        refuses fails the inheriting review, with that checker's reason.
+      priority: critical
+      references_constraints: [C-21]
+      inputs:
+        prior_checker_verdict: [FAIL, "original: refused"]
+      expected_output:
+        verdict: FAIL
+        note_contains: "original: refused"
+    - id: AC-203
+      description: >-
+        v1.69.0. The prior release's checker is loaded from its tagged commit,
+        not from the working tree: in a repository whose checker changed after
+        that commit, the loaded module is the original.
+      priority: high
+      references_constraints: [C-21]
+      inputs:
+        commits: [old checker with MARK "original" and eval_doc_review, newer checker with MARK "newer"]
+        load: the old commit
+      expected_output:
+        loaded: true
+        MARK: original
+    - id: AC-204
+      description: >-
+        v1.69.0. A commit whose checker has no eval_doc_review loads no
+        checker, so it cannot verify a review.
+      priority: high
+      references_constraints: [C-21]
+      inputs:
+        checker_at_commit: defines no eval_doc_review
+      expected_output:
+        loaded: none
+    - id: AC-205
+      description: >-
+        v1.69.0. A minor release or its candidate without a host for some
+        tested platforms reports each of those rows MISSING, naming the
+        platform, and passes the others. Each named case is one complete
+        result of the gate.
+      priority: critical
+      references_constraints: [C-28]
+      inputs:
+        gate: I3
+        cases:
+          v0_9_0_none: {tag: v0.9.0, hosts: []}
+          v0_9_0_three: {tag: v0.9.0, hosts: [rhel9, el10, ubuntu2404]}
+          rc_two: {tag: v0.9.0-rc.1, hosts: [rhel9, ubuntu2404]}
+      expected_output:
+        rows: ["Fresh install on a real host [rhel9]", "Fresh install on a real host [el10]", "Fresh install on a real host [ubuntu2404]", "Fresh install on a real host [debian12]"]
+        v0_9_0_none: {verdicts: [MISSING, MISSING, MISSING, MISSING], first_note: no host-clean-install attestation from a real rhel9 host}
+        v0_9_0_three: {verdicts: [PASS, PASS, PASS, MISSING], fourth_note: no host-clean-install attestation from a real debian12 host}
+        rc_two: {verdicts: [PASS, MISSING, PASS, MISSING], notes_contain: [a real el10 host, a real debian12 host]}
+    - id: AC-206
+      description: >-
+        v1.69.0. v0.8.7 without a RHEL host reports the RHEL row MISSING,
+        naming rhel9, and passes the Debian-family row. An AlmaLinux host does
+        not stand in for RHEL. Each named case is one complete result.
+      priority: critical
+      references_constraints: [C-28]
+      inputs:
+        gate: I3
+        tag: v0.8.7
+        cases:
+          ubuntu_only: [ubuntu2404]
+          alma_and_ubuntu: [el10, ubuntu2404]
+      expected_output:
+        verdicts: [MISSING, PASS]
+        first_note: no host-clean-install attestation from a real rhel9 host
+    - id: AC-207
+      description: >-
+        v1.69.0. A wrong attestation in a patch group fails that group rather
+        than counting as absent, and names what the host reported.
+      priority: high
+      references_constraints: [C-28]
+      inputs:
+        gate: I3
+        tag: v0.8.7
+        hosts: [rhel9, "ubuntu2404 reporting ID=debian"]
+      expected_output:
+        verdicts: [PASS, FAIL]
+        second_note: "reports ID='debian'; ubuntu2404 needs ID='ubuntu'"
+    - id: AC-208
+      description: >-
+        v1.69.0. An upgrade from any version other than the previous published
+        release fails its row, naming the previous release, while the other
+        row passes; the previous release is looked up once in each named case.
+      priority: critical
+      references_constraints: [C-28]
+      inputs:
+        gate: U3
+        tag: v0.8.7
+        previous_release: v0.8.6
+        rhel9_upgraded_from:
+          older_release: "0.8.4"
+          with_v: "v0.8.6"
+          empty: ""
+          absent: null
+        debian12_upgraded_from: "0.8.6"
+      expected_output:
+        verdicts: [FAIL, PASS]
+        first_note_contains: "previous published release is '0.8.6'"
+        previous_release_lookups:
+          older_release: 1
+          with_v: 1
+          empty: 1
+          absent: 1

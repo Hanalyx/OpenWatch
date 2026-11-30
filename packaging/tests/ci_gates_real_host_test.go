@@ -31,26 +31,54 @@ func TestCIGates_RealHostGatesScopeByReleaseType(t *testing.T) {
 }
 
 // @ac AC-191
-// AC-191: v0.9.0 and v0.9.0-rc.1 need a real host of all four tested
-// platforms: each missing one is MISSING, naming it, and all four pass.
+// AC-191: v0.9.0 with a real host of all four tested platforms passes on
+// every platform row.
 func TestCIGates_MinorReleaseNeedsEveryTestedPlatform(t *testing.T) {
 	t.Run("release-ci-gates/AC-191", func(t *testing.T) {
+		scriptValue(t, "scripts/release-status.py", "PASS", "PASS")
+		realHost(t, "test_a_minor_release_passes_with_all_four")
+	})
+}
+
+// @ac AC-205
+// AC-205: a minor release or its candidate without a host for some tested
+// platforms reports each of those rows MISSING, naming the platform, and
+// passes the others. Each named case is one complete result.
+func TestCIGates_MinorReleaseReportsEachMissingPlatform(t *testing.T) {
+	t.Run("release-ci-gates/AC-205", func(t *testing.T) {
 		scriptValue(t, "scripts/release-status.py", "MISSING", "MISSING")
 		realHost(t, "test_a_minor_release_needs_every_tested_platform",
-			"test_a_minor_release_passes_only_with_all_four",
+			"test_a_minor_release_missing_one_platform_reports_it",
 			"test_a_release_candidate_of_a_minor_release_needs_all_four")
 	})
 }
 
 // @ac AC-192
-// AC-192: v0.8.7 needs rhel9 and one of ubuntu2404 or debian12; an AlmaLinux
-// host does not satisfy the RHEL group, and a wrong attestation in a group
-// fails it rather than counting as absent.
+// AC-192: v0.8.7 with a rhel9 host and a debian12 host passes both rows: the
+// RHEL row and the "ubuntu2404 or debian12" row.
 func TestCIGates_PatchReleaseNeedsRhelAndOneDebianFamilyHost(t *testing.T) {
 	t.Run("release-ci-gates/AC-192", func(t *testing.T) {
-		realHost(t, "test_a_patch_release_needs_rhel_and_one_debian_family_host",
-			"test_an_almalinux_host_does_not_stand_in_for_rhel_on_a_patch",
-			"test_a_wrong_attestation_outranks_an_absent_one_in_a_group")
+		realHost(t, "test_a_patch_release_needs_rhel_and_one_debian_family_host")
+	})
+}
+
+// @ac AC-206
+// AC-206: v0.8.7 without a RHEL host reports the RHEL row MISSING, naming
+// rhel9, and passes the Debian-family row; an AlmaLinux host does not stand
+// in for RHEL.
+func TestCIGates_PatchReleaseWithoutRhelReportsItMissing(t *testing.T) {
+	t.Run("release-ci-gates/AC-206", func(t *testing.T) {
+		realHost(t, "test_a_patch_release_without_a_rhel_host_reports_rhel_missing",
+			"test_an_almalinux_host_does_not_stand_in_for_rhel_on_a_patch")
+	})
+}
+
+// @ac AC-207
+// AC-207: a wrong attestation in a patch group fails that group rather than
+// counting as absent.
+func TestCIGates_WrongAttestationFailsItsGroup(t *testing.T) {
+	t.Run("release-ci-gates/AC-207", func(t *testing.T) {
+		realHost(t, "test_a_wrong_attestation_outranks_an_absent_one_in_a_group")
 	})
 }
 
@@ -79,11 +107,21 @@ func TestCIGates_RealHostArtifactBindingIsStale(t *testing.T) {
 }
 
 // @ac AC-195
-// AC-195: an upgrade passes only from the previous published release; any
-// other starting version fails, naming the previous release.
+// AC-195: an upgrade from the previous published release passes on both
+// rows, and the previous release is looked up once.
 func TestCIGates_UpgradeStartsFromThePreviousRelease(t *testing.T) {
 	t.Run("release-ci-gates/AC-195", func(t *testing.T) {
-		realHost(t, "test_an_upgrade_starts_from_the_previous_published_release")
+		realHost(t, "test_an_upgrade_from_the_previous_release_passes")
+	})
+}
+
+// @ac AC-208
+// AC-208: an upgrade from any other version fails its row, naming the
+// previous release, and the previous release is looked up once in each case.
+func TestCIGates_UpgradeFromAnotherVersionFails(t *testing.T) {
+	t.Run("release-ci-gates/AC-208", func(t *testing.T) {
+		scriptValue(t, "scripts/release-status.py", "FAIL", "FAIL")
+		realHost(t, "test_an_upgrade_from_another_version_fails")
 	})
 }
 

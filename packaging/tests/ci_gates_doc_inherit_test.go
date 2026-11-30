@@ -111,14 +111,41 @@ func TestCIGates_LastPublishedReleaseLookup(t *testing.T) {
 }
 
 // @ac AC-142
-// AC-142: a full prior review is verified by the checker loaded from the prior
-// release's tagged commit: a verdict that checker accepts stands, and one it
-// refuses fails.
+// AC-142: a full prior review whose verdict the checker loaded from the prior
+// release's tagged commit accepts stands, although today's checker would
+// refuse it.
 func TestCIGates_PriorReviewIsVerifiedByItsOwnChecker(t *testing.T) {
 	t.Run("release-ci-gates/AC-142", func(t *testing.T) {
-		requireCases(t, releaseSuite, "DocReviewInheritance",
-			"test_a_full_prior_review_is_verified_by_its_own_release_s_checker",
-			"test_the_tagged_checker_is_loaded_from_the_prior_commit")
+		scriptValue(t, "scripts/release-status.py", "PASS", "PASS")
+		requireCases(t, releaseSuite, "DocReviewInheritance", "test_a_verdict_the_prior_checker_accepts_stands")
+	})
+}
+
+// @ac AC-202
+// AC-202: a full prior review whose verdict its own release's checker refuses
+// fails the inheriting review, with that checker's reason.
+func TestCIGates_PriorReviewRefusedByItsOwnCheckerFails(t *testing.T) {
+	t.Run("release-ci-gates/AC-202", func(t *testing.T) {
+		scriptValue(t, "scripts/release-status.py", "FAIL", "FAIL")
+		requireCases(t, releaseSuite, "DocReviewInheritance", "test_a_verdict_the_prior_checker_refuses_fails")
+	})
+}
+
+// @ac AC-203
+// AC-203: the prior release's checker is loaded from its tagged commit, not
+// from the working tree.
+func TestCIGates_TaggedCheckerIsLoadedFromThePriorCommit(t *testing.T) {
+	t.Run("release-ci-gates/AC-203", func(t *testing.T) {
+		requireCases(t, releaseSuite, "DocReviewInheritance", "test_the_tagged_checker_is_loaded_from_the_prior_commit")
+	})
+}
+
+// @ac AC-204
+// AC-204: a commit whose checker has no eval_doc_review loads no checker, so
+// it cannot verify a review.
+func TestCIGates_CheckerWithoutReviewEvaluatorLoadsNone(t *testing.T) {
+	t.Run("release-ci-gates/AC-204", func(t *testing.T) {
+		requireCases(t, releaseSuite, "DocReviewInheritance", "test_a_checker_without_eval_doc_review_loads_none")
 	})
 }
 

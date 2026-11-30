@@ -1133,16 +1133,17 @@ class DocReviewInheritance(unittest.TestCase):
         status, note = run_inherit(att, chain)
         self.assertEqual(status, rs.PASS, note)
 
-    def test_a_full_prior_review_is_verified_by_its_own_release_s_checker(self):
+    def test_a_verdict_the_prior_checker_accepts_stands(self):
         # The prior's original checker decides it, not today's rules: a verdict
-        # today's checker would refuse still stands if the original accepted it,
-        # and one the original refuses fails.
+        # today's checker would refuse still stands if the original accepted it.
         refused_today = prior_att(performed_by="openwatch-agent")
         status, note = run_inherit(inheriting_att(FRESH, INHERIT),
                                    resolver(prior=refused_today,
                                             p_eval=lambda a, d: (rs.PASS, "original: accepted")))
         self.assertEqual(status, rs.PASS, note)
         self.assertIn("original: accepted", note)
+
+    def test_a_verdict_the_prior_checker_refuses_fails(self):
         status, note = run_inherit(inheriting_att(FRESH, INHERIT),
                                    resolver(p_eval=lambda a, d: (rs.FAIL, "original: refused")))
         self.assertEqual(status, rs.FAIL)
@@ -1169,6 +1170,22 @@ class DocReviewInheritance(unittest.TestCase):
             mod = rs.load_tagged_checker(old)
             self.assertIsNotNone(mod)
             self.assertEqual(mod.MARK, "original")
+        finally:
+            os.chdir(cwd)
+            shutil.rmtree(repo, ignore_errors=True)
+
+    def test_a_checker_without_eval_doc_review_loads_none(self):
+        repo = Path(tempfile.mkdtemp(prefix="ow-tagged-"))
+        cwd = os.getcwd()
+        try:
+            _git(repo, "init", "-q")
+            _git(repo, "config", "user.email", "t@example.com")
+            _git(repo, "config", "user.name", "T")
+            (repo / "scripts").mkdir()
+            (repo / "scripts" / "release-status.py").write_text("MARK = 'newer'\n", encoding="utf-8")
+            _git(repo, "add", "-A")
+            _git(repo, "commit", "-qm", "a checker that cannot verify a review")
+            os.chdir(repo)
             self.assertIsNone(rs.load_tagged_checker("HEAD"),
                               "a checker without eval_doc_review cannot verify a review")
         finally:
@@ -2394,12 +2411,14 @@ class RealHostGates(unittest.TestCase):
         self.assertEqual({r[2] for r in rows}, {rs.MISSING})
         self.assertIn("no host-clean-install attestation from a real rhel9 host", rows[0][3])
 
-    def test_a_minor_release_passes_only_with_all_four(self):
-        atts = [host_att(p) for p in HOSTS]
-        rows, _ = rh_rows(INSTALL, "v0.9.0", atts)
+    def test_a_minor_release_passes_with_all_four(self):
+        rows, _ = rh_rows(INSTALL, "v0.9.0", [host_att(p) for p in HOSTS])
         self.assertEqual([r[2] for r in rows], [rs.PASS] * 4)
-        rows, _ = rh_rows(INSTALL, "v0.9.0", atts[:3])
+
+    def test_a_minor_release_missing_one_platform_reports_it(self):
+        rows, _ = rh_rows(INSTALL, "v0.9.0", [host_att(p) for p in HOSTS][:3])
         self.assertEqual([r[2] for r in rows], [rs.PASS] * 3 + [rs.MISSING])
+        self.assertIn("no host-clean-install attestation from a real debian12 host", rows[3][3])
 
     def test_a_release_candidate_of_a_minor_release_needs_all_four(self):
         rows, _ = rh_rows(INSTALL, "v0.9.0-rc.1", [host_att("rhel9"), host_att("ubuntu2404")])
@@ -2414,12 +2433,15 @@ class RealHostGates(unittest.TestCase):
                           "Fresh install on a real host [ubuntu2404 or debian12]"])
         self.assertEqual([r[2] for r in rows], [rs.PASS, rs.PASS])
         self.assertIn("deb", rows[1][3])
+
+    def test_a_patch_release_without_a_rhel_host_reports_rhel_missing(self):
         rows, _ = rh_rows(INSTALL, "v0.8.7", [host_att("ubuntu2404")])
         self.assertEqual([r[2] for r in rows], [rs.MISSING, rs.PASS])
+        self.assertIn("no host-clean-install attestation from a real rhel9 host", rows[0][3])
 
     def test_an_almalinux_host_does_not_stand_in_for_rhel_on_a_patch(self):
         rows, _ = rh_rows(INSTALL, "v0.8.7", [host_att("el10"), host_att("ubuntu2404")])
-        self.assertEqual(rows[0][2], rs.MISSING)
+        self.assertEqual([r[2] for r in rows], [rs.MISSING, rs.PASS])
         self.assertIn("no host-clean-install attestation from a real rhel9 host", rows[0][3])
 
     def test_a_rebuild_reporting_another_id_cannot_satisfy_rhel(self):
@@ -2464,20 +2486,24 @@ class RealHostGates(unittest.TestCase):
     def test_a_wrong_attestation_outranks_an_absent_one_in_a_group(self):
         rows, _ = rh_rows(INSTALL, "v0.8.7",
                           [host_att("rhel9"), host_att("ubuntu2404", os_id="debian")])
-        self.assertEqual(rows[1][2], rs.FAIL)
+        self.assertEqual([r[2] for r in rows], [rs.PASS, rs.FAIL])
         self.assertIn("reports ID='debian'; ubuntu2404 needs ID='ubuntu'", rows[1][3])
 
-    def test_an_upgrade_starts_from_the_previous_published_release(self):
+    def test_an_upgrade_from_the_previous_release_passes(self):
         atts = [host_att("rhel9", "host-upgrade"), host_att("debian12", "host-upgrade")]
         rows, calls = rh_rows(UPGRADE, "v0.8.7", atts)
         self.assertEqual([r[2] for r in rows], [rs.PASS, rs.PASS])
-        self.assertEqual(calls, 1)
+        self.assertEqual(calls, 1, "the previous release is looked up once per evaluation")
+
+    def test_an_upgrade_from_another_version_fails(self):
+        good = host_att("debian12", "host-upgrade")
         for wrong in ("0.8.4", "v0.8.6", "", None):
             with self.subTest(upgraded_from=wrong):
-                bad = [host_att("rhel9", "host-upgrade", upgraded_from=wrong), atts[1]]
-                rows, _ = rh_rows(UPGRADE, "v0.8.7", bad)
-                self.assertEqual(rows[0][2], rs.FAIL)
+                bad = [host_att("rhel9", "host-upgrade", upgraded_from=wrong), good]
+                rows, calls = rh_rows(UPGRADE, "v0.8.7", bad)
+                self.assertEqual([r[2] for r in rows], [rs.FAIL, rs.PASS])
                 self.assertIn("previous published release is '0.8.6'", rows[0][3])
+                self.assertEqual(calls, 1, "the previous release is looked up once per evaluation")
 
     def test_an_unknown_previous_release_fails_closed(self):
         atts = [host_att("rhel9", "host-upgrade"), host_att("debian12", "host-upgrade")]
