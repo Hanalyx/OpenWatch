@@ -1,7 +1,7 @@
 spec:
   id: release-ci-gates
   title: CI quality + security gates
-  version: "1.44.0"
+  version: "1.45.0"
   status: approved
   tier: 1
 
@@ -1889,17 +1889,21 @@ spec:
           DOCS: ${{ needs.docs-tests.result }}
     - id: AC-26
       description: >-
-        scripts/check-test-streams.py passes on a complete set of result files and
-        fails, with a message naming the problem, when: any file is missing or
-        empty; a go test stream has a line that is not a JSON object or reports no
-        package result; the server stream reports a package other than
-        internal/server; a package is reported by both streams, by neither, or is
-        not in the package list; the JUnit file does not parse or holds no
-        testcase. In go-ci.yml the aggregate job fetches each producing job's
-        artifact by exact name, runs the check before `specter ingest`, and sets
-        no continue-on-error on either.
+        `scripts/check-test-streams.py` passes a complete set of result files
+        and says how many packages it counted. Until v1.45.0 this criterion
+        also held every failure and the check's place in go-ci.yml. Those
+        are AC-105 and AC-106.
       priority: critical
       references_constraints: [C-16]
+      inputs:
+        command: python3 -S scripts/check-test-streams.py --packages <list> --others <stream> --server <stream> --junit <file>
+        package_list: [github.com/Hanalyx/openwatch/internal/a, github.com/Hanalyx/openwatch/internal/b, github.com/Hanalyx/openwatch/internal/server]
+        others_stream_package_results: {github.com/Hanalyx/openwatch/internal/a: pass, github.com/Hanalyx/openwatch/internal/b: skip}
+        server_stream_package_results: {github.com/Hanalyx/openwatch/internal/server: pass}
+        junit_testcases: 1
+      expected_output:
+        exit_code: 0
+        output: "test streams complete: 3 packages, each reported exactly once; junit parses"
     - id: AC-27
       description: >-
         codeql.yml, parsed as YAML, triggers on pull_request to main, on a schedule
@@ -3329,3 +3333,79 @@ spec:
           - leave that file untracked while the decision is open
           - archive the attestation internally after publication
         commit_or_add_attestation_lines: 0
+    # v1.45.0. Split out of AC-26. The owner found two gaps on 2026-11-29: a
+    # package reported twice in one stream passed the check (CP
+    # bugs/OW-OW-158), and the ordering test read the documentation path's
+    # later ingest step, so swapping the full pipeline's check and ingest
+    # still passed.
+    - id: AC-105
+      description: >-
+        v1.45.0. Every way a result file can be lost or broken fails the
+        stream check with exit 1, and the diagnostic names the problem. A
+        failing run never claims that each package was reported exactly
+        once. Each named case below is asserted. The fixture is AC-26's,
+        with one change per case. A package that one stream reports more
+        than once is named, with the stream, in either stream. Until v1.45.0
+        the checker kept package results in a set and passed those cases.
+      priority: critical
+      references_constraints: [C-16]
+      inputs:
+        command: python3 -S scripts/check-test-streams.py --packages <list> --others <stream> --server <stream> --junit <file>
+        cases:
+          file_missing: {removed: one of packages, others, server, junit}
+          file_empty: {emptied: one of packages, others, server, junit}
+          stream_malformed: {server: "{not json"}
+          stream_truncated: {server: a line cut off mid-object}
+          stream_not_an_object: {others: "[1]"}
+          no_package_result: {server: test events only}
+          server_reports_another_package: {server: [github.com/Hanalyx/openwatch/internal/server pass, github.com/Hanalyx/openwatch/internal/a pass]}
+          package_in_both_streams: {others: [github.com/Hanalyx/openwatch/internal/a pass, github.com/Hanalyx/openwatch/internal/b pass, github.com/Hanalyx/openwatch/internal/server pass]}
+          package_in_neither_stream: {others: [github.com/Hanalyx/openwatch/internal/a pass]}
+          package_not_listed: {package_list: [github.com/Hanalyx/openwatch/internal/a, github.com/Hanalyx/openwatch/internal/server]}
+          server_repeats_its_package: {server: [github.com/Hanalyx/openwatch/internal/server pass, github.com/Hanalyx/openwatch/internal/server pass]}
+          others_repeats_a_package: {others: [github.com/Hanalyx/openwatch/internal/a pass, github.com/Hanalyx/openwatch/internal/a pass, github.com/Hanalyx/openwatch/internal/b skip]}
+          others_passes_and_fails_a_package: {others: [github.com/Hanalyx/openwatch/internal/a pass, github.com/Hanalyx/openwatch/internal/a fail, github.com/Hanalyx/openwatch/internal/b skip]}
+          junit_malformed: {junit: "<testsuites><broken"}
+          junit_without_testcase: {junit: "<testsuites/>"}
+      expected_output:
+        exit_code_in_every_case: 1
+        claims_each_reported_exactly_once: false
+        output_contains:
+          file_missing: is missing
+          file_empty: is empty
+          stream_malformed: is not JSON
+          stream_truncated: is not JSON
+          stream_not_an_object: not a JSON object
+          no_package_result: no package result
+          server_reports_another_package: want only
+          package_in_both_streams: "packages reported by both streams: ['github.com/Hanalyx/openwatch/internal/server']"
+          package_in_neither_stream: "listed packages with no result: ['github.com/Hanalyx/openwatch/internal/b']"
+          package_not_listed: "results for packages not listed: ['github.com/Hanalyx/openwatch/internal/b']"
+          server_repeats_its_package: "go test stream (internal/server) reports more than one result for ['github.com/Hanalyx/openwatch/internal/server']"
+          others_repeats_a_package: "go test stream (every package but internal/server) reports more than one result for ['github.com/Hanalyx/openwatch/internal/a']"
+          others_passes_and_fails_a_package: "reports more than one result for ['github.com/Hanalyx/openwatch/internal/a']"
+          junit_malformed: does not parse
+          junit_without_testcase: no testcase
+    - id: AC-106
+      description: >-
+        v1.45.0. On the full pipeline, the job behind the required check
+        fetches each producing job's results by exact artifact name, then
+        runs the stream check, then runs the full `specter ingest`. The check
+        reads the same go test streams and JUnit file the ingest reads. The
+        test binds to the steps gated on the full pipeline, so the
+        documentation path's later ingest cannot satisfy it. Neither step
+        sets continue-on-error or discards its failure.
+      priority: critical
+      references_constraints: [C-16]
+      inputs:
+        file: .github/workflows/go-ci.yml
+        job: Quality + security gates
+        steps_gated_on: needs.changes.outputs.go == 'true'
+      expected_output:
+        order: [fetch go-ci-checks-results, fetch go-ci-server-results, check-test-streams.py, specter ingest]
+        stream_checks_on_full_pipeline: 1
+        ingests_on_full_pipeline: 1
+        checked_go_test_streams: [/tmp/go-test.json, /tmp/go-test-server.json]
+        ingested_go_test_streams: [/tmp/go-test.json, /tmp/go-test-server.json]
+        checked_and_ingested_junit: /tmp/vitest-junit.xml
+        continue_on_error_settings: 0
