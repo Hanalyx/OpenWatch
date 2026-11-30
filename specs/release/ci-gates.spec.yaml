@@ -1,7 +1,7 @@
 spec:
   id: release-ci-gates
   title: CI quality + security gates
-  version: "1.43.0"
+  version: "1.44.0"
   status: approved
   tier: 1
 
@@ -1640,44 +1640,26 @@ spec:
       references_constraints: [C-10]
     - id: AC-15
       description: >-
-        The documentation-review gate exists, blocks, and rests on candidate-bound
-        evidence. `release/gates.toml` carries exactly one blocking gate whose evidence
-        kind is the documentation review and which requires a human observer. The checker
-        enumerates the candidate from `git ls-tree -r -z`, includes root and nested
-        Markdown and the `.github`, `.claude` and `scripts` paths, and excludes
-        non-Markdown, ignored and untracked files. Clean matching evidence passes. Each of
-        these fails with a diagnostic naming the cause: a document added, removed or
-        edited since the review; a duplicated blob that cannot be called a rename; a wrong
-        tag, commit, artifact digest, stored blob or manifest digest; an agent identity; a
-        verdict that is not `accurate` (other than a C-22 accepted defect); and a missing, extra, duplicate or malformed
-        reviewed entry. A stale attestation whose filename sorts later does not hide a
-        valid candidate-bound one, and two that both bind are reported as ambiguous. A
-        tracked path that is not valid UTF-8 is an ERROR. Every top-level scalar the
-        evaluator reads is type-checked, an identity that is empty or whitespace-only is
-        refused, the `-agent` test applies to the TRIMMED identity so trailing whitespace
-        cannot carry an agent past it, and a malformed scalar type produces a verdict
-        rather than a traceback. The skeleton generator leaves every verdict `pending`,
-        writes no human identity, and escapes every control character TOML forbids, so a
-        path Git permits round-trips through `tomllib` unchanged.
-
-        THE TRACKED RUNBOOK IS PART OF THIS CONTRACT. `docs/runbooks/RELEASING.md` MUST
-        carry the D1 procedure, and it MUST invoke the real
-        `scripts/doc-review-skeleton.py` and `scripts/release-status.py` rather than
-        describe them. It MUST resolve the candidate commit explicitly from the tag
-        (`git rev-list -n 1`) and generate the skeleton for that commit, never for a
-        branch name or for whatever HEAD happens to be. It MUST keep the attestation
-        untracked while the decision is open, and after publication it MUST archive the
-        attestation in internal storage outside the repository and verify a checksum
-        manifest over it. Attestations are internal evidence: the runbook MUST NOT tell
-        anyone to commit or upload one. The GA stage MUST cut its tag
-        with the same `scripts/release_tag.py` commands as a candidate, naming the
-        final-version commit by its full SHA, and no `git tag` command may appear in
-        the runbook, and MUST publish through `scripts/release-publish.py` rather than by
-        any command that could rebuild or re-upload (C-14). Removing the skeleton
-        command, the explicit commit resolution, or the publish-script invocation MUST
-        fail.
+        `release/gates.toml` declares exactly one documentation-review gate,
+        D1. It blocks, it requires a human observer, and it names this
+        criterion. The test reads the file with a TOML parser, so a comment
+        cannot stand in for a field. Until v1.44.0 this criterion also held
+        the checker, the skeleton generator and the runbook. Those are AC-91
+        to AC-104.
       priority: critical
       references_constraints: [C-11]
+      inputs:
+        file: release/gates.toml
+        gate_selector: evidence = "doc-review"
+      expected_output:
+        gates_found: 1
+        gate:
+          id: D1
+          kind: documentation-review
+          human_required: true
+          blocking: true
+          spec: release-ci-gates
+          ac: AC-15
     - id: AC-16
       description: >-
         The production Go-relevance filter in `.github/workflows/go-ci.yml` selects the validating
@@ -3044,3 +3026,306 @@ spec:
       expected_output:
         status: ERROR
         note_contains: origin
+    # v1.44.0. Split out of AC-15, one outcome each. The checker's cases live
+    # in scripts/test_release_status.py; each Go test names the ones it needs.
+    # The runbook criteria read only the bash blocks of the stage that must
+    # carry the command: until v1.44.0 a sentence naming release-publish.py or
+    # release-status.py satisfied the check after both commands were removed.
+    - id: AC-91
+      description: >-
+        v1.44.0. The checker's document list for a candidate is every tracked
+        blob whose path ends in `.md` at that commit, read with `git ls-tree
+        -r -z` from the commit and not the working tree. Root and nested
+        Markdown are included and no directory is excluded. Non-Markdown,
+        ignored and untracked files are left out. The list is sorted by raw
+        path bytes. Each named case below is asserted.
+      priority: critical
+      references_constraints: [C-11]
+      inputs:
+        function: candidate enumeration in scripts/release-status.py
+        cases:
+          root_and_nested:
+            tracked: [README.md, docs/guides/NESTED.md, docs/runbooks/examples/deep/DEEP.md]
+          no_exclusions:
+            tracked: [".github/*.md", ".claude/*.md", scripts/README.md]
+          left_out:
+            not_in_scope: [a non-Markdown file, an ignored file, an untracked file]
+          working_tree_changed:
+            working_tree: differs from the commit
+      expected_output:
+        root_and_nested_included: true
+        no_exclusions_included: true
+        left_out_included: false
+        order: raw path bytes
+        working_tree_changed_list: the same as before the change
+    - id: AC-92
+      description: >-
+        v1.44.0. A tracked Markdown path that is not valid UTF-8 stops the
+        enumeration with PathNotEncodable, which carries the raw bytes. A
+        TOML string is UTF-8, so such a path could not be written into an
+        attestation and read back as itself.
+      priority: critical
+      references_constraints: [C-11]
+      inputs:
+        function: candidate enumeration in scripts/release-status.py
+        tracked_path_bytes: a name containing the byte 0xff, ending in .md
+      expected_output:
+        raises: PathNotEncodable
+        exception_raw_contains_byte: "0xff"
+    - id: AC-93
+      description: >-
+        v1.44.0. An attestation that matches the candidate PASSes, and the
+        note counts the documents. Each named case below is asserted.
+      priority: critical
+      references_constraints: [C-11]
+      inputs:
+        function: documentation-review evaluation in scripts/release-status.py
+        cases:
+          clean_match:
+            documents: 2
+            every_entry_matches_the_tree: true
+          dated_today:
+            performed_at: today
+          later_stale_file:
+            files: [aaa-valid.toml, zzz-stale.toml]
+      expected_output:
+        status_in_every_case: PASS
+        clean_match_note_contains: 2 documents
+        later_stale_file_selected: aaa-valid.toml
+    - id: AC-94
+      description: >-
+        v1.44.0. When the documents changed since the review, the verdict is
+        STALE and the note names each change. A rename is reported only when
+        it is unambiguous. A duplicated blob is reported as an addition and
+        a removal, never as a rename. Each named case below is asserted.
+      priority: critical
+      references_constraints: [C-11]
+      inputs:
+        function: documentation-review evaluation in scripts/release-status.py
+        cases:
+          added: {change: docs/NEW.md added to the tree}
+          removed: {change: docs/guides/NESTED.md removed from the tree}
+          edited: {change: docs/guides/NESTED.md edited}
+          renamed: {change: docs/guides/NESTED.md moved to docs/MOVED.md}
+          ambiguous_duplicate: {change: a second document with the same blob}
+          stored_blob_differs: {change: the entry's blob differs from the tree}
+          entry_missing: {change: no entry for docs/guides/NESTED.md}
+          entry_extra: {change: an entry for docs/GHOST.md, which is not tracked}
+      expected_output:
+        status_in_every_case: STALE
+        note_contains:
+          added: added docs/NEW.md
+          removed: removed docs/guides/NESTED.md
+          edited: edited docs/guides/NESTED.md
+          renamed: renamed docs/guides/NESTED.md -> docs/MOVED.md
+          ambiguous_duplicate: [added, removed]
+          stored_blob_differs: edited docs/guides/NESTED.md
+          entry_missing: added docs/guides/NESTED.md
+          entry_extra: removed docs/GHOST.md
+        note_excludes:
+          renamed: [added, removed]
+          ambiguous_duplicate: renamed
+    - id: AC-95
+      description: >-
+        v1.44.0. An attestation bound to another candidate is STALE, and the
+        note names what it is bound to. Selection never picks such an
+        attestation, and reports why when no other one binds. Each named
+        case below is asserted.
+      priority: critical
+      references_constraints: [C-11]
+      inputs:
+        function: documentation-review evaluation and selection in scripts/release-status.py
+        cases:
+          other_tag: {attests_tag: v0.7.1}
+          other_commit: {attests_commit: another commit than the candidate's}
+          digest_not_in_checksums: {artifact_sha256: absent from the candidate's SHA256SUMS}
+          digest_of_another_artifact: {artifact: openwatch-9.9.9-1.x86_64.rpm}
+          selection_by_artifact_pair: {artifact_sha256: matches, artifact: another name}
+          selection_with_a_wrong_scalar_type: {a top-level scalar: not a string}
+          only_unbound_attestations: {attests_tag: v0.7.1}
+      expected_output:
+        status_in_every_case: STALE
+        note_contains:
+          other_tag: attests tag v0.7.1
+          other_commit: attests commit
+          digest_not_in_checksums: SHA256SUMS
+          digest_of_another_artifact: [belongs to, openwatch-9.9.9-1.x86_64.rpm]
+          only_unbound_attestations: attests tag v0.7.1
+        selected_in_selection_cases: none
+    - id: AC-96
+      description: >-
+        v1.44.0. An attestation that is not sound evidence FAILs, and the
+        note names the cause. A malformed value produces a verdict, never a
+        traceback. A verdict other than `accurate` FAILs; the C-22 accepted
+        defect is AC-41. Each named case below is asserted.
+      priority: critical
+      references_constraints: [C-11]
+      inputs:
+        function: documentation-review evaluation in scripts/release-status.py
+        cases:
+          manifest_digest_tampered: {docs_sha256: does not match the entries}
+          agent_identity: {performed_by: an identity ending in -agent}
+          verdict_not_accurate: {verdict: any value but accurate}
+          duplicate_entry: {reviewed: one path listed twice}
+          malformed_entry: {reviewed: an entry missing a field}
+          extra_field: {reviewed: an entry with a fourth field}
+          no_entries: {reviewed: []}
+          empty_identity: {performed_by: ""}
+          whitespace_identity: {performed_by: "   "}
+          agent_after_trim: {performed_by: "openwatch-agent  "}
+          scalar_not_a_string: {a top-level scalar: an integer}
+          no_artifact: {artifact: ""}
+          malformed_date: {performed_at: not an ISO calendar date}
+          future_date: {performed_at: tomorrow}
+      expected_output:
+        status_in_every_case: FAIL
+        note_contains:
+          manifest_digest_tampered: docs_sha256
+          agent_identity: human observation
+          verdict_not_accurate: must be 'accurate'
+          duplicate_entry: duplicate reviewed path
+          malformed_entry: exactly path, blob and verdict
+          extra_field: exactly path, blob and verdict
+          no_entries: no reviewed entries
+          empty_identity: performed_by is empty
+          whitespace_identity: performed_by is empty
+          agent_after_trim: is an agent
+          scalar_not_a_string: must be a string
+          no_artifact: no artifact
+          malformed_date: ISO calendar date
+          future_date: in the future
+    - id: AC-97
+      description: >-
+        v1.44.0. What the checker cannot read or cannot decide is an ERROR,
+        never a PASS. Each named case below is asserted.
+      priority: critical
+      references_constraints: [C-11]
+      inputs:
+        function: documentation-review evaluation and selection in scripts/release-status.py
+        cases:
+          checksums_unreadable: {SHA256SUMS: cannot be read}
+          checksums_unreadable_in_selection: {SHA256SUMS: cannot be read}
+          tree_unreadable: {candidate tree: cannot be read}
+          two_attestations_bind: {files: [one.toml, two.toml], both_bind_to_the_candidate: true}
+      expected_output:
+        status_in_every_case: ERROR
+        note_contains:
+          checksums_unreadable: unverifiable
+          checksums_unreadable_in_selection: cannot read SHA256SUMS
+          tree_unreadable: could not be read
+          two_attestations_bind: [one.toml, two.toml]
+    - id: AC-98
+      description: >-
+        v1.44.0. With no documentation-review attestation at all, the gate is
+        MISSING.
+      priority: critical
+      references_constraints: [C-11]
+      inputs:
+        function: documentation-review selection in scripts/release-status.py
+        attestations: []
+      expected_output:
+        status: MISSING
+        selected: none
+    - id: AC-99
+      description: >-
+        v1.44.0. The skeleton generator attests nothing. Run for a commit with
+        three Markdown files and one Go file, it writes one reviewed entry per
+        Markdown file in raw path order, every verdict `pending`, and no
+        human identity or date. The output is TOML that tomllib reads.
+      priority: critical
+      references_constraints: [C-11]
+      inputs:
+        command: python3 -S scripts/doc-review-skeleton.py --commit <the commit> --tag v9.9.9
+        tracked: [README.md, docs/guides/A.md, .github/B.md, main.go]
+      expected_output:
+        reviewed_paths: [.github/B.md, README.md, docs/guides/A.md]
+        verdict_in_every_entry: pending
+        performed_by: empty
+        performed_at: empty
+        tag: v9.9.9
+    - id: AC-100
+      description: >-
+        v1.44.0. Every path Git permits round-trips through the skeleton. A
+        name with a quote, a backslash or a control character that TOML
+        forbids in a raw string comes back from tomllib as itself.
+      priority: critical
+      references_constraints: [C-11]
+      inputs:
+        command: python3 -S scripts/doc-review-skeleton.py --commit <the commit>
+        tracked_names: [quote".md, back\slash.md, a tab, a newline, a backspace, a form feed, DEL, U+0001, é and 中]
+      expected_output:
+        exit_code: 0
+        every_created_name_recovered: true
+    - id: AC-101
+      description: >-
+        v1.44.0. The bash blocks of the runbook's Stage 3b run the D1
+        procedure with the real scripts, in this order: resolve the candidate
+        commit from the tag, generate the skeleton for that commit, and run
+        the checker against the completed attestation. Removing any one of
+        the three commands fails the criterion, even when the prose still
+        names the script.
+      priority: critical
+      references_constraints: [C-11]
+      inputs:
+        file: docs/runbooks/RELEASING.md
+        section: "## Stage 3b: Documentation review (gate D1)"
+      expected_output:
+        commands_in_order:
+          - COMMIT=$(git rev-list -n 1 "$TAG")
+          - python3 -S scripts/doc-review-skeleton.py --commit "$COMMIT" --tag "$TAG" > /tmp/doc-review-$TAG.toml
+          - python3 -S scripts/release-status.py --tag "$TAG"
+    - id: AC-102
+      description: >-
+        v1.44.0. The bash blocks of the runbook's Stage 4 publish through
+        `scripts/release-publish.py`: a dry run, then the same command with
+        `--yes`. No bash block in the runbook creates, edits, uploads to or
+        deletes a release, or dispatches a workflow. Removing either publish
+        command fails the criterion, even when the prose still names the
+        script.
+      priority: critical
+      references_constraints: [C-11, C-14]
+      inputs:
+        file: docs/runbooks/RELEASING.md
+        section: "## Stage 4: The GA candidate, its draft, and publication"
+      expected_output:
+        commands_in_order:
+          - python3 -S scripts/release-publish.py --tag "$TAG"
+          - python3 -S scripts/release-publish.py --tag "$TAG" --yes
+        release_or_workflow_commands_in_any_block: 0
+    - id: AC-103
+      description: >-
+        v1.44.0. The runbook has one tagging path. The bash block of Stage 2
+        runs `scripts/release_tag.py` on the explicit candidate SHA as a dry
+        run, then with `--sign`, then with `--push`. No line of the runbook
+        runs `git tag`. Stage 4 cuts the GA tag with these same commands.
+      priority: critical
+      references_constraints: [C-11]
+      inputs:
+        file: docs/runbooks/RELEASING.md
+        section: "## Stage 2: Cut the release candidate"
+      expected_output:
+        commands_in_order:
+          - python3 -S scripts/release_tag.py --commit "$CANDIDATE" --key "$KEY"
+          - python3 -S scripts/release_tag.py --commit "$CANDIDATE" --key "$KEY" --sign
+          - python3 -S scripts/release_tag.py --commit "$CANDIDATE" --key "$KEY" --push
+        git_tag_lines: 0
+    - id: AC-104
+      description: >-
+        v1.44.0. The attestation stays internal. Stage 3b tells the reviewer
+        to leave it untracked while the decision is open and to archive it
+        internally after publication, and its bash blocks write and verify a
+        checksum manifest over the archive. Nothing in the runbook says to
+        commit an attestation or to `git add` one.
+      priority: critical
+      references_constraints: [C-11]
+      inputs:
+        file: docs/runbooks/RELEASING.md
+        section: "## Stage 3b: Documentation review (gate D1)"
+      expected_output:
+        commands_in_order:
+          - sha256sum -- *.toml > SHA256SUMS
+          - sha256sum -c SHA256SUMS
+        section_says:
+          - leave that file untracked while the decision is open
+          - archive the attestation internally after publication
+        commit_or_add_attestation_lines: 0

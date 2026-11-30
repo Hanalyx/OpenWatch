@@ -8,7 +8,8 @@
 // ci_gates_test_jobs_test.go. The release build's guards and the signing-key
 // export block (AC-18, AC-22, AC-24) are in ci_gates_release_build_test.go.
 // The release evaluator and the publish script (AC-19 to AC-21, AC-23) are in
-// ci_gates_release_evaluator_test.go.
+// ci_gates_release_evaluator_test.go. The documentation-review gate (AC-15)
+// is in ci_gates_doc_review_test.go.
 
 package packaging_test
 
@@ -1542,145 +1543,6 @@ func TestCIGates_TrackedDocumentationBoundary(t *testing.T) {
 
 		in.AllConsumed()
 		exp.AllConsumed()
-	})
-}
-
-// AC-15 — the documentation-review gate is declared, blocking, human-required,
-// and its checker behavior is exercised by the Python suite that owns it.
-//
-// This half asserts the DECLARATION, which lives in tracked configuration: one
-// blocking gate, the right evidence kind, a human observer required, and a
-// generator that cannot sign on a human's behalf. The behavioral half (candidate
-// enumeration, manifest canonicalization, every failure diagnostic) is
-// scripts/test_release_status.py, run here so a Go-only CI leg cannot report
-// green while the checker is broken.
-// @ac AC-15
-func TestCIGates_DocumentationReviewGate(t *testing.T) {
-	t.Run("release-ci-gates/AC-15", func(t *testing.T) {
-		dir := appDir(t)
-
-		gates, err := os.ReadFile(filepath.Join(dir, "release/gates.toml"))
-		if err != nil {
-			t.Fatalf("read gates.toml: %v", err)
-		}
-		blocks := strings.Split(string(gates), "[[gate]]")
-		var found int
-		for _, b := range blocks {
-			if !strings.Contains(b, `evidence = "doc-review"`) {
-				continue
-			}
-			found++
-			for _, want := range []string{
-				`kind = "documentation-review"`,
-				"human_required = true",
-				"blocking = true",
-				// Traceability both ways: a reader of gates.toml can reach
-				// the rule, and a reader of the rule can find its gate.
-				`spec = "release-ci-gates"`,
-				`ac = "AC-15"`,
-			} {
-				if !strings.Contains(b, want) {
-					t.Errorf("the documentation-review gate is missing %s. A gate that does "+
-						"not block, or that an agent can satisfy, is a record rather than "+
-						"a gate.", want)
-				}
-			}
-		}
-		if found != 1 {
-			t.Fatalf("release/gates.toml declares %d doc-review gates, want exactly 1", found)
-		}
-
-		// The generator must not be able to produce evidence. It writes
-		// pending verdicts and no human identity; the checker refuses both.
-		skel, err := os.ReadFile(filepath.Join(dir, "scripts/doc-review-skeleton.py"))
-		if err != nil {
-			t.Fatalf("read doc-review-skeleton.py: %v", err)
-		}
-		if !strings.Contains(string(skel), `verdict = "pending"`) {
-			t.Error("the skeleton generator does not write pending verdicts; a generator " +
-				"that writes a verdict is attesting on a human's behalf")
-		}
-		for _, forbidden := range []string{`performed_by = "openwatch`, `verdict = "accurate"`} {
-			if strings.Contains(string(skel), forbidden) {
-				t.Errorf("the skeleton generator emits %q; it must leave the human "+
-					"identity and every verdict for a person to fill in", forbidden)
-			}
-		}
-
-		// The tracked runbook is part of the contract. It must drive the real
-		// scripts, resolve the candidate commit from the tag, cut the GA tag
-		// with the version-derived block, and publish through the flip.
-		book, err := os.ReadFile(filepath.Join(dir, "docs/runbooks/RELEASING.md"))
-		if err != nil {
-			t.Fatalf("read RELEASING.md: %v", err)
-		}
-		for _, want := range []struct{ frag, why string }{
-			{"scripts/doc-review-skeleton.py",
-				"the procedure must invoke the real generator, not describe it"},
-			{"scripts/release-status.py",
-				"the procedure must run the real checker against the completed attestation"},
-			{`COMMIT=$(git rev-list -n 1 "$TAG")`,
-				"the candidate commit must be resolved explicitly from the tag, not implied"},
-			{"scripts/release-publish.py",
-				"publication must go through the flip, which cannot rebuild or re-upload"},
-		} {
-			if !strings.Contains(string(book), want.frag) {
-				t.Errorf("docs/runbooks/RELEASING.md is missing %q: %s", want.frag, want.why)
-			}
-		}
-		// No typed tag anywhere. The Stage 2 block derives the name from
-		// version.env for a candidate and for GA alike; a second, typed
-		// path is how v0.8.0-rc.1 was cut against the wrong version.
-		typed := regexp.MustCompile(`(?m)^\s*git tag .*v<version>`)
-		for _, ln := range typed.FindAllString(string(book), -1) {
-			t.Errorf("docs/runbooks/RELEASING.md types a tag: %q; every tag is derived "+
-				"from version.env by the Stage 2 block", strings.TrimSpace(ln))
-		}
-		// One tagging path in the whole runbook: scripts/release_tag.py on an
-		// explicit candidate SHA (release-tagging; CP bugs/OW-118). A bare
-		// `git tag` tags whatever HEAD is, which is how a later commit could be
-		// tagged under the candidate's name.
-		if tagLines := regexp.MustCompile(`(?m)^\s*git tag `).FindAllString(string(book), -1); len(tagLines) != 0 {
-			t.Errorf("docs/runbooks/RELEASING.md has %d `git tag` lines; tagging goes "+
-				"through scripts/release_tag.py only", len(tagLines))
-		}
-		if n := len(regexp.MustCompile(`(?m)^python3 -S scripts/release_tag\.py --commit "\$CANDIDATE" --key "\$KEY" --sign\b`).FindAllString(string(book), -1)); n != 1 {
-			t.Errorf("docs/runbooks/RELEASING.md signs a tag %d times through "+
-				"scripts/release_tag.py; the Stage 2 commands are the one tagging path", n)
-		}
-
-		// The attestation stays untracked until the release exists. A
-		// procedure that commits it first records a review nobody accepted.
-		if !regexp.MustCompile(`(?i)leave that file untracked`).MatchString(string(book)) {
-			t.Error("docs/runbooks/RELEASING.md does not tell the reviewer to leave the " +
-				"attestation untracked while the decision is open")
-		}
-		// Attestations are internal evidence. After publication they are
-		// archived outside the repository and checksummed, never committed.
-		if !regexp.MustCompile(`(?i)archive the attestation internally after publication`).MatchString(string(book)) {
-			t.Error("docs/runbooks/RELEASING.md does not tell the reviewer to archive the " +
-				"attestation internally after publication")
-		}
-		if !strings.Contains(string(book), "sha256sum -c SHA256SUMS") {
-			t.Error("docs/runbooks/RELEASING.md does not verify a checksum manifest over " +
-				"the archived attestations")
-		}
-		for _, re := range []string{
-			`(?i)commit the attestations?\b`,
-			`(?i)git add[^\n]*release/attestations`,
-		} {
-			if loc := regexp.MustCompile(re).FindString(string(book)); loc != "" {
-				t.Errorf("docs/runbooks/RELEASING.md tells the reader to commit an "+
-					"attestation (%q); attestations stay internal", loc)
-			}
-		}
-
-		// The behavior lives in Python. Run it rather than restate it.
-		cmd := exec.Command("python3", "-S", "scripts/test_release_status.py")
-		cmd.Dir = dir
-		if out, err := cmd.CombinedOutput(); err != nil {
-			t.Errorf("scripts/test_release_status.py failed: %v\n%s", err, tailOf(out, 40))
-		}
 	})
 }
 
