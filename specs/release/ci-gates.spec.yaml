@@ -1,7 +1,7 @@
 spec:
   id: release-ci-gates
   title: CI quality + security gates
-  version: "1.70.0"
+  version: "1.71.0"
   status: approved
   tier: 1
 
@@ -4450,13 +4450,14 @@ spec:
         with git and the gates replaced, and every named case checks exit 0.
         Until v1.57.0 the note's labels were found by searching the script's
         text; until v1.70.0 the local-changes case did not check the exit
-        code.
+        code; until v1.71.0 inputs.checker_commit was unquoted, so YAML read
+        the all-digit commit id as a number.
       priority: high
       references_constraints: [C-21]
       inputs:
         candidate: v0.8.4 at 4444444444444444444444444444444444444444
         candidate_policy: release-ci-gates 1.23.0
-        checker_commit: 5555555555555555555555555555555555555555
+        checker_commit: "5555555555555555555555555555555555555555"
         cases:
           tagged_checker_lacks_rule: {local_changes: false}
           with_local_changes: {local_changes: true}
