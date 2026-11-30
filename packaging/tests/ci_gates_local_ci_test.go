@@ -3,6 +3,7 @@
 package packaging_test
 
 import (
+	"encoding/json"
 	"os/exec"
 	"path/filepath"
 	"regexp"
@@ -92,42 +93,203 @@ func TestCIGates_StrictLocalCICheckResultAcceptsOnlyAMatchingComplete(t *testing
 	})
 }
 
+// The strict runner command the Make targets must run, as a recording
+// stand-in for python3 sees it.
+const strictCommand = "python3 -S scripts/ci-strict.py"
+
 // @ac AC-39
-// AC-39: the Makefile and the guides.
-func TestCIGates_StrictLocalCIIsWiredAndDocumented(t *testing.T) {
+// AC-39: make ci-strict and make ci-local each run the strict runner and
+// nothing else. The runner's exit 0 is make's exit 0; its exits 1, 3 and 4
+// are make's exit 2.
+func TestCIGates_StrictLocalCIMakeTargetsRunTheRunner(t *testing.T) {
 	t.Run("release-ci-gates/AC-39", func(t *testing.T) {
-		// The runner's own check of the same wiring. AC-37 counted it until
-		// v1.40.0 split that criterion.
-		if !strictCase(t, "Wiring", "test_the_make_targets_delegate_to_the_script") {
-			t.Error("Wiring.test_the_make_targets_delegate_to_the_script did not pass")
-		}
-		mk := readAppFile(t, "Makefile")
-		if !regexp.MustCompile(`(?m)^ci-strict:\n\tpython3 -S scripts/ci-strict\.py`).MatchString(mk) {
-			t.Error("ci-strict does not run python3 -S scripts/ci-strict.py")
-		}
-		if !regexp.MustCompile(`(?m)^ci-local: ci-strict\s*$`).MatchString(mk) {
-			t.Error("ci-local is not an alias of ci-strict alone")
-		}
-		quick := regexp.MustCompile(`(?ms)^ci-quick:.*?\n\n`).FindString(mk)
-		if !strings.Contains(quick, "this is not CI") {
-			t.Error("ci-quick does not say it is not CI")
-		}
-		runner := readAppFile(t, "scripts/ci-strict.py")
-		for _, gate := range []string{"vet", "lint", "vuln", "spec-check", "docs-style", "check-generated", "license-bundle"} {
-			if !strings.Contains(runner, `"`+gate+`": ["make", "`+gate+`"]`) {
-				t.Errorf("the strict runner does not run make %s", gate)
+		sb := newMakeSandbox(t)
+		// No git stand-in: the Makefile's version probe then records nothing.
+		sb.standIn("python3", "go")
+		for _, target := range []string{"ci-strict", "ci-local"} {
+			for _, c := range []struct{ runner, make int }{{0, 0}, {1, 2}, {3, 2}, {4, 2}} {
+				sb.reset()
+				fail := ""
+				if c.runner != 0 {
+					fail = strictCommand
+				}
+				res := sb.run(target, fail, c.runner)
+				if res.exit != c.make {
+					t.Errorf("make %s with the runner exiting %d: exit %d, want %d\n%s%s",
+						target, c.runner, res.exit, c.make, res.stdout, res.stderr)
+				}
+				if got := sb.ran(false); !sameLines(got, []string{strictCommand}) {
+					t.Errorf("make %s with the runner exiting %d ran %q, want only %q",
+						target, c.runner, got, strictCommand)
+				}
 			}
 		}
-		agents := readAppFile(t, "AGENTS.md")
-		for _, want := range []string{"python3 -S scripts/ci-strict.py", "Exit 0 is\nCOMPLETE, 1 FAILED, 3 INCOMPLETE",
-			"4 REFUSED", "run the script directly"} {
-			if !strings.Contains(agents, want) {
-				t.Errorf("AGENTS.md does not say %q", want)
+	})
+}
+
+// @ac AC-132
+// AC-132: make ci-quick runs its quick checks and its last line of output
+// says it is not CI and names make ci-strict.
+func TestCIGates_CIQuickSaysItIsNotCI(t *testing.T) {
+	t.Run("release-ci-gates/AC-132", func(t *testing.T) {
+		const last = "ci-quick: quick checks passed; this is not CI. Run make ci-strict for the final local gate."
+		sb := newMakeSandbox(t)
+		sb.standIn("python3", "go", "git")
+		sb.linkSystem("xargs", "sort", "sed", "dirname")
+		res := sb.run("ci-quick", "", 0)
+		if res.exit != 0 {
+			t.Fatalf("make ci-quick: exit %d\n%s%s", res.exit, res.stdout, res.stderr)
+		}
+		lines := strings.Split(strings.TrimRight(res.stdout, "\n"), "\n")
+		if got := lines[len(lines)-1]; got != last {
+			t.Errorf("make ci-quick ends with %q, want %q", got, last)
+		}
+		want := []string{
+			"go vet ./...",
+			"git diff --name-only HEAD -- *.go",
+			"git ls-files --others --exclude-standard -- *.go",
+			"python3 -S scripts/doc-style-gate.py",
+		}
+		// The Makefile reads the short commit when it loads, once per make.
+		// That is setup, as the lint version probe is.
+		var got []string
+		for _, l := range sb.ran(false) {
+			if l != "git rev-parse --short HEAD" {
+				got = append(got, l)
 			}
 		}
+		if !sameLines(got, want) {
+			t.Errorf("make ci-quick ran %q, want %q", got, want)
+		}
+	})
+}
+
+// strictRun drives scripts/ci-strict.py once on the fake machine of its own
+// suite. A non-empty gate makes `make <gate>` exit 2. It returns the exit, the
+// make commands the run called, and the lines it printed.
+func strictRun(t *testing.T, gate string) (int, [][]string, []string) {
+	t.Helper()
+	haveTool(t, "python3")
+	const drive = `import json, shutil, sys
+sys.path.insert(0, "scripts")
+import test_ci_strict as t
+gate = sys.argv[1]
+root = t.make_repo()
+try:
+    probe = t.FakeProbe(root, gate_rc={"make " + gate: 2} if gate else None)
+    lines = []
+    rc = t.cs.strict(probe, set(), out=lines.append)
+finally:
+    shutil.rmtree(root)
+print(json.dumps({"rc": rc, "make": [c for c, _ in probe.calls if c and c[0] == "make"], "lines": lines}))`
+	cmd := exec.Command("python3", "-S", "-c", drive, gate)
+	cmd.Dir = appDir(t)
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("drive scripts/ci-strict.py (gate %q): %v\n%s", gate, err, out)
+	}
+	var r struct {
+		RC    int        `json:"rc"`
+		Make  [][]string `json:"make"`
+		Lines []string   `json:"lines"`
+	}
+	if err := json.Unmarshal(out, &r); err != nil {
+		t.Fatalf("read the driven run: %v\n%s", err, out)
+	}
+	return r.RC, r.Make, r.Lines
+}
+
+// @ac AC-133
+// AC-133: a complete strict run calls make for each of the seven gates, once
+// each, and a failure of any one of them makes the run FAILED (exit 1) and
+// names that gate.
+func TestCIGates_StrictLocalCIRunsTheMakeGates(t *testing.T) {
+	t.Run("release-ci-gates/AC-133", func(t *testing.T) {
+		gates := []string{"vet", "lint", "vuln", "spec-check", "docs-style", "check-generated", "license-bundle"}
+		rc, calls, _ := strictRun(t, "")
+		if rc != 0 {
+			t.Fatalf("a run on the fake machine exited %d, want 0", rc)
+		}
+		for _, g := range gates {
+			n := 0
+			for _, c := range calls {
+				if len(c) == 2 && c[0] == "make" && c[1] == g {
+					n++
+				}
+			}
+			if n != 1 {
+				t.Errorf("a complete run called `make %s` %d times, want 1", g, n)
+			}
+		}
+		for _, g := range gates {
+			t.Run(g, func(t *testing.T) {
+				rc, _, lines := strictRun(t, g)
+				if rc != 1 {
+					t.Errorf("with make %s failing the run exited %d, want 1", g, rc)
+				}
+				named := false
+				for _, l := range lines {
+					if strings.TrimSpace(l) == "gate failed: "+g {
+						named = true
+					}
+				}
+				if !named {
+					t.Errorf("with make %s failing the run did not print %q", g, "gate failed: "+g)
+				}
+			})
+		}
+	})
+}
+
+// markdownSection returns the level-two section of a Markdown file whose
+// heading starts with the given text, with white space folded to one space.
+func markdownSection(t *testing.T, rel, heading string) string {
+	t.Helper()
+	doc := readAppFile(t, rel)
+	start := strings.Index(doc, "\n## "+heading)
+	if start < 0 {
+		t.Fatalf("%s has no section %q", rel, "## "+heading)
+	}
+	rest := doc[start+1:]
+	if end := strings.Index(rest[3:], "\n## "); end >= 0 {
+		rest = rest[:end+3]
+	}
+	return strings.Join(strings.Fields(rest), " ")
+}
+
+// @ac AC-134
+// AC-134: the "Build, run, test" section of AGENTS.md names the strict
+// runner, gives its four exit codes with the numbers the script uses, and
+// says to run the script directly for the code because make turns every
+// failure into exit 2.
+func TestCIGates_AgentsGuideDocumentsTheStrictExits(t *testing.T) {
+	t.Run("release-ci-gates/AC-134", func(t *testing.T) {
+		for name, n := range map[string]int{"EXIT_COMPLETE": 0, "EXIT_FAILED": 1, "EXIT_INCOMPLETE": 3, "EXIT_REFUSED": 4} {
+			strictExitCode(t, name, n)
+		}
+		section := markdownSection(t, "AGENTS.md", "Build, run, test")
+		for _, want := range []string{
+			strictCommand,
+			"Exit 0 is COMPLETE, 1 FAILED, 3 INCOMPLETE",
+			"and 4 REFUSED (another run holds the lock)",
+			"`make` turns every failure into exit 2, so run the script directly when you need the code.",
+		} {
+			if !strings.Contains(section, want) {
+				t.Errorf("AGENTS.md, Build, run, test, does not say %q", want)
+			}
+		}
+	})
+}
+
+// @ac AC-135
+// AC-135: no contributor guide says a push is safe, in any case and across a
+// line break. The script, the Makefile and a run's output are AC-71.
+func TestCIGates_GuidesNeverSaySafeToPush(t *testing.T) {
+	t.Run("release-ci-gates/AC-135", func(t *testing.T) {
 		safe := regexp.MustCompile(`(?i)safe to push`)
-		for _, f := range []string{"Makefile", "scripts/ci-strict.py", "AGENTS.md", "CONTRIBUTING.md", "README.md"} {
-			if loc := safe.FindString(readAppFile(t, f)); loc != "" {
+		for _, f := range []string{"AGENTS.md", "CONTRIBUTING.md", "README.md"} {
+			text := strings.Join(strings.Fields(readAppFile(t, f)), " ")
+			if loc := safe.FindString(text); loc != "" {
 				t.Errorf("%s says %q; the local gate makes no claim about whether to push", f, loc)
 			}
 		}

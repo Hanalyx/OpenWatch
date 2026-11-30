@@ -126,6 +126,21 @@ func (sb *makeSandbox) standIn(names ...string) {
 	}
 }
 
+// linkSystem adds links to more real system tools on the sandbox PATH, for a
+// recipe that calls them.
+func (sb *makeSandbox) linkSystem(names ...string) {
+	sb.t.Helper()
+	for _, n := range names {
+		p, err := exec.LookPath(n)
+		if err != nil {
+			sb.t.Fatalf("system tool %s: %v", n, err)
+		}
+		if err := os.Symlink(p, filepath.Join(sb.sys, n)); err != nil {
+			sb.t.Fatalf("link %s: %v", n, err)
+		}
+	}
+}
+
 // pinnedLintVersion reads GOLANGCI_VERSION from the sandbox Makefile.
 func (sb *makeSandbox) pinnedLintVersion() string {
 	sb.t.Helper()

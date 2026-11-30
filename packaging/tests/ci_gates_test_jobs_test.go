@@ -547,7 +547,7 @@ func TestCIGates_StrictLocalCIRunsTheSplitInTurn(t *testing.T) {
 // @ac AC-71
 // AC-71: the output of a complete run does not claim that a push is safe,
 // and neither does the text of the script or the Makefile. The guides are
-// AC-39.
+// AC-135.
 func TestCIGates_StrictLocalCINeverSaysSafeToPush(t *testing.T) {
 	t.Run("release-ci-gates/AC-71", func(t *testing.T) {
 		strictVerdictCases(t, "Verdicts", "test_the_output_never_claims_safe_to_push")

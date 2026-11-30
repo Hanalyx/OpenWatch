@@ -1,7 +1,7 @@
 spec:
   id: release-ci-gates
   title: CI quality + security gates
-  version: "1.55.0"
+  version: "1.56.0"
   status: approved
   tier: 1
 
@@ -2213,14 +2213,27 @@ spec:
         earlier_result_after: '{"id": "first"}'
     - id: AC-39
       description: >-
-        The Makefile's ci-strict target runs `python3 -S scripts/ci-strict.py`,
-        ci-local depends only on ci-strict, and ci-quick ends by saying it is not CI.
-        The strict runner runs the make targets vet, lint, vuln, spec-check,
-        docs-style, check-generated and license-bundle. AGENTS.md documents the four
-        exit codes and running the script directly for them, and no Makefile line,
-        script or guide says a push is safe.
-      priority: high
+        `make ci-strict` and `make ci-local` each run `python3 -S
+        scripts/ci-strict.py` and nothing else, in a private copy of the
+        Makefile with a recording stand-in for python3. The runner's exit 0
+        is make's exit 0, and its exits 1, 3 and 4 are make's exit 2. Each
+        target and runner exit below is a named case. Until v1.56.0 this
+        criterion also held ci-quick, the runner's gates, AGENTS.md and the
+        guides; those are AC-132 to AC-135. The old test read the Makefile's
+        text, so a recipe that swallowed the runner's failure or a ci-local
+        that ran more than ci-strict passed it.
+      priority: critical
       references_constraints: [C-20]
+      inputs:
+        targets: [ci-strict, ci-local]
+        runner_exit_codes: [0, 1, 3, 4]
+      expected_output:
+        commands_run: ["python3 -S scripts/ci-strict.py"]
+        make_exit_code:
+          runner_exit_0: 0
+          runner_exit_1: 2
+          runner_exit_3: 2
+          runner_exit_4: 2
     - id: AC-40
       description: >-
         A documentation review that inherits from the last published release
@@ -2807,7 +2820,7 @@ spec:
       description: >-
         v1.40.0. The output of a complete scripts/ci-strict.py run does not
         say a push is safe. Neither does the text of the script or of the
-        Makefile. The guides are AC-39. The outputs of a failed run and of
+        Makefile. The guides are AC-135 (AC-39 until v1.56.0). The outputs of a failed run and of
         an incomplete run are not checked.
       priority: critical
       references_constraints: [C-20]
@@ -4085,3 +4098,76 @@ spec:
           incomplete: false
           failed: false
           other_tree: false
+    # v1.56.0. Split out of AC-39, one outcome each.
+    - id: AC-132
+      description: >-
+        v1.56.0. `make ci-quick`, run in a private copy of the Makefile with
+        recording stand-ins and no changed Go files, runs go vet, asks git for
+        changed and new Go files, runs the doc-style gate, exits 0, and its
+        last line of output says it is not CI and names make ci-strict. A
+        line kept only in a comment, or printed before the last check, fails.
+      priority: high
+      references_constraints: [C-20]
+      inputs:
+        target: ci-quick
+        changed_go_files: 0
+      expected_output:
+        exit_code: 0
+        commands_run:
+          - go vet ./...
+          - git diff --name-only HEAD -- *.go
+          - git ls-files --others --exclude-standard -- *.go
+          - python3 -S scripts/doc-style-gate.py
+        last_line: "ci-quick: quick checks passed; this is not CI. Run make ci-strict for the final local gate."
+    - id: AC-133
+      description: >-
+        v1.56.0. `scripts/ci-strict.py`, driven once on its own suite's fake
+        machine, calls make for each of seven gates, once each, and exits 0.
+        When any one of them fails, the run exits 1 and prints "gate failed:"
+        with that gate's name. Each gate is a named case. Until v1.56.0 the
+        runner's text was searched, so a commented-out gate passed, and
+        nothing checked that a gate's failure fails the run.
+      priority: critical
+      references_constraints: [C-20]
+      inputs:
+        gates: [vet, lint, vuln, spec-check, docs-style, check-generated, license-bundle]
+        cases:
+          all_pass: {failing_gate: none}
+          one_fails: {failing_gate: each gate in turn, make_exit: 2}
+      expected_output:
+        all_pass: {exit_code: 0, make_calls_per_gate: 1}
+        one_fails: {exit_code: 1, prints: "gate failed: <gate>"}
+    - id: AC-134
+      description: >-
+        v1.56.0. The "Build, run, test" section of `AGENTS.md`, read with white
+        space folded, names the strict runner, gives its four exit codes, and
+        says to run the script directly for the code because make turns every
+        failure into exit 2. The numbers it gives are the ones the script
+        defines. Until v1.56.0 the whole file was searched with a line break
+        fixed in place, so a rewrap failed the test while a changed exit
+        number or a paragraph moved elsewhere passed it.
+      priority: high
+      references_constraints: [C-20]
+      inputs:
+        file: AGENTS.md
+        section: "## Build, run, test"
+        script_constants: [EXIT_COMPLETE, EXIT_FAILED, EXIT_INCOMPLETE, EXIT_REFUSED]
+      expected_output:
+        script_values: {EXIT_COMPLETE: 0, EXIT_FAILED: 1, EXIT_INCOMPLETE: 3, EXIT_REFUSED: 4}
+        section_says:
+          - python3 -S scripts/ci-strict.py
+          - Exit 0 is COMPLETE, 1 FAILED, 3 INCOMPLETE
+          - and 4 REFUSED (another run holds the lock)
+          - "`make` turns every failure into exit 2, so run the script directly when you need the code."
+    - id: AC-135
+      description: >-
+        v1.56.0. No contributor guide says a push is safe, in any letter case
+        and across a line break. The script, the Makefile and a run's output
+        are AC-71. Until v1.56.0 the phrase was matched within one line, so
+        "safe to" at the end of a line and "push" on the next passed.
+      priority: high
+      references_constraints: [C-20]
+      inputs:
+        files: [AGENTS.md, CONTRIBUTING.md, README.md]
+      expected_output:
+        occurrences_of_safe_to_push: 0
