@@ -1,7 +1,7 @@
 spec:
   id: release-ci-gates
   title: CI quality + security gates
-  version: "1.45.0"
+  version: "1.46.0"
   status: approved
   tier: 1
 
@@ -1906,15 +1906,24 @@ spec:
         output: "test streams complete: 3 packages, each reported exactly once; junit parses"
     - id: AC-27
       description: >-
-        codeql.yml, parsed as YAML, triggers on pull_request to main, on a schedule
-        whose cron runs every day, and on workflow_dispatch; its push trigger lists
-        no branches and has tag patterns that match both a release tag (v0.8.3) and
-        a release-candidate tag (v0.8.0-rc.6). For every github-check gate in
-        release/gates.toml whose check is a CodeQL "Analyze Code (<language>)" run,
-        codeql.yml has a job named "Analyze Code" whose language matrix includes
-        that language.
-      priority: high
+        codeql.yml, parsed as YAML, runs for a pull request to main, on a
+        schedule that fires every day, and on workflow_dispatch. Its push
+        trigger lists no branches, and its tag patterns match both a release
+        tag and a release-candidate tag. Until v1.46.0 this criterion also
+        held the check runs the release gates read. That is AC-107.
+      priority: critical
       references_constraints: [C-17]
+      inputs:
+        file: .github/workflows/codeql.yml
+        tags_to_match: [v0.8.3, v0.8.0-rc.6]
+      expected_output:
+        pull_request_branches_include: main
+        schedule_fires_every_day: true
+        workflow_dispatch: true
+        push_branches: []
+        push_tag_patterns_match:
+          v0.8.3: true
+          v0.8.0-rc.6: true
     - id: AC-28
       description: >-
         The "Detect Go-relevant changes" step's script, read from go-ci.yml and
@@ -3409,3 +3418,22 @@ spec:
         ingested_go_test_streams: [/tmp/go-test.json, /tmp/go-test-server.json]
         checked_and_ingested_junit: /tmp/vitest-junit.xml
         continue_on_error_settings: 0
+    # v1.46.0. Split out of AC-27.
+    - id: AC-107
+      description: >-
+        v1.46.0. Every github-check gate in `release/gates.toml` that reads a
+        CodeQL "Analyze Code (<language>)" check run names a run codeql.yml
+        produces on a tag push. A job named "Analyze Code" has that language
+        in its matrix and carries no job-level condition that could skip it.
+        At least one such gate exists, so the check cannot pass on nothing.
+        Until v1.46.0 a job-level `if` that skipped tag pushes passed.
+      priority: critical
+      references_constraints: [C-17]
+      inputs:
+        files: [release/gates.toml, .github/workflows/codeql.yml]
+        gate_check: Analyze Code (javascript)
+      expected_output:
+        codeql_gates_found_at_least: 1
+        job_name: Analyze Code
+        matrix_language_includes: javascript
+        job_if: ""
