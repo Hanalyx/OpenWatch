@@ -535,55 +535,83 @@ func TestCIGates_RealProbeMatchesTheStandIn(t *testing.T) {
 }
 
 // @ac AC-49
-// AC-49 (bugs/OW-124): a process group that survives SIGKILL stops the run,
-// makes it FAILED, and leaves a record in the lock directory that refuses
-// every later run while the group has members, whether or not the run that
-// recorded it is still alive.
-func TestCIGates_AnUnstoppableGroupBlocksTheNextRun(t *testing.T) {
+// AC-49 (bugs/OW-124): a process group that survives SIGKILL is recorded,
+// in the run's list and in the lock directory's block record, before
+// stop_group returns, after SIGTERM and then SIGKILL were sent to it.
+func TestCIGates_AnUnstoppableGroupIsRecordedAtOnce(t *testing.T) {
 	t.Run("release-ci-gates/AC-49", func(t *testing.T) {
-		for _, name := range []string{
-			"test_a_group_that_will_not_empty_is_recorded_at_once",
-			"test_an_unstoppable_group_stops_the_run_and_blocks_the_next",
-			"test_a_group_surviving_during_a_gate_stops_the_remaining_gates",
-			"test_a_blocked_lock_is_not_released",
-			"test_a_stale_unstopped_entry_does_not_keep_a_new_runs_lock",
-			"test_a_valid_record_of_empty_groups_is_reclaimed_and_says_which",
-		} {
-			if !strictCase(t, "ProcessGroups", name) {
-				t.Errorf("ProcessGroups.%s did not pass", name)
-			}
-		}
+		requireCases(t, strictSuite, "ProcessGroups", "test_a_group_that_will_not_empty_is_recorded_at_once")
 	})
 }
 
-// @ac AC-49
-// AC-49, the guard: once a process group has survived SIGKILL, no further
-// command starts, inside a gate or while preparing the export.
+// @ac AC-173
+// AC-173: no command starts after a process group survives SIGKILL: a
+// survivor during the first go test stops the second, one during the
+// export's clone stops its checkout, one during npm ci stops preflight and
+// every gate, and one during a gate stops the remaining gates.
 func TestCIGates_NoCommandStartsAfterASurvivor(t *testing.T) {
-	t.Run("release-ci-gates/AC-49", func(t *testing.T) {
-		for _, name := range []string{
+	t.Run("release-ci-gates/AC-173", func(t *testing.T) {
+		requireCases(t, strictSuite, "ProcessGroups",
 			"test_a_survivor_inside_a_gate_stops_its_next_command",
 			"test_a_survivor_during_export_preparation_stops_the_checkout",
-		} {
-			if !strictCase(t, "ProcessGroups", name) {
-				t.Errorf("ProcessGroups.%s did not pass", name)
-			}
-		}
+			"test_an_unstoppable_group_stops_the_run_and_blocks_the_next",
+			"test_a_group_surviving_during_a_gate_stops_the_remaining_gates")
 	})
 }
 
-// @ac AC-49
-// AC-49, the record: a blocking record whose process groups cannot be
-// determined is never reclaimed automatically, and the refusal says why.
+// @ac AC-174
+// AC-174: a run in which a group survived SIGKILL is FAILED (exit 1),
+// records the group in its result, and keeps the lock and the export.
+func TestCIGates_ASurvivorFailsTheRunAndKeepsItsState(t *testing.T) {
+	t.Run("release-ci-gates/AC-174", func(t *testing.T) {
+		strictExitCode(t, "EXIT_FAILED", 1)
+		requireCases(t, strictSuite, "ProcessGroups",
+			"test_an_unstoppable_group_stops_the_run_and_blocks_the_next",
+			"test_a_group_surviving_during_a_gate_stops_the_remaining_gates")
+	})
+}
+
+// @ac AC-175
+// AC-175: a later run is refused (exit 4) while a recorded group has
+// members, even after the recording run's process is gone, and may take the
+// lock once the group is empty; the reclaim message names the recorded
+// groups.
+func TestCIGates_AnUnstoppableGroupBlocksTheNextRun(t *testing.T) {
+	t.Run("release-ci-gates/AC-175", func(t *testing.T) {
+		strictExitCode(t, "EXIT_REFUSED", 4)
+		requireCases(t, strictSuite, "ProcessGroups",
+			"test_an_unstoppable_group_stops_the_run_and_blocks_the_next",
+			"test_a_valid_record_of_empty_groups_is_reclaimed_and_says_which")
+	})
+}
+
+// @ac AC-176
+// AC-176: a block record that is unreadable, not JSON, not an object,
+// missing its list, null, empty, or holds an id that is a string, a boolean,
+// a float, 0, 1 or negative is not reclaimed, each with its own reason, and
+// strict() refuses (exit 4) saying the groups cannot be determined.
 func TestCIGates_AnInvalidBlockingRecordIsNotReclaimed(t *testing.T) {
-	t.Run("release-ci-gates/AC-49", func(t *testing.T) {
-		for _, name := range []string{
+	t.Run("release-ci-gates/AC-176", func(t *testing.T) {
+		strictExitCode(t, "EXIT_REFUSED", 4)
+		requireCases(t, strictSuite, "ProcessGroups",
 			"test_a_blocking_record_whose_groups_cannot_be_determined_is_not_reclaimed",
-			"test_strict_refuses_with_the_reason_when_the_record_is_invalid",
-		} {
-			if !strictCase(t, "ProcessGroups", name) {
-				t.Errorf("ProcessGroups.%s did not pass", name)
-			}
-		}
+			"test_strict_refuses_with_the_reason_when_the_record_is_invalid")
+	})
+}
+
+// @ac AC-177
+// AC-177: Lock.release does not remove a lock that carries a block record.
+func TestCIGates_ABlockedLockIsNotReleased(t *testing.T) {
+	t.Run("release-ci-gates/AC-177", func(t *testing.T) {
+		requireCases(t, strictSuite, "ProcessGroups", "test_a_blocked_lock_is_not_released")
+	})
+}
+
+// @ac AC-178
+// AC-178: a survivor list left from an earlier run in the same process does
+// not stop a new run from releasing its lock.
+func TestCIGates_AStaleSurvivorListDoesNotKeepTheLock(t *testing.T) {
+	t.Run("release-ci-gates/AC-178", func(t *testing.T) {
+		requireCases(t, strictSuite, "ProcessGroups", "test_a_stale_unstopped_entry_does_not_keep_a_new_runs_lock")
 	})
 }

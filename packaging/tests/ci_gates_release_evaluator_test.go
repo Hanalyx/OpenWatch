@@ -33,9 +33,13 @@ var (
 	pyCaseMu      sync.Mutex
 	pyCaseResults = map[string]map[string]string{}
 	// A verbose unittest line: "test_x (__main__.Class.test_x) ... ok". A case
-	// with a docstring puts the result on the next line instead.
+	// with a docstring puts the result on the next line instead, and a case
+	// that prints puts its output between the head and the result.
 	pyCaseHead = regexp.MustCompile(`^(test_\w+) \(__main__\.(\w+)\.test_\w+\)(?: \.\.\. (.+))?$`)
 	pyCaseTail = regexp.MustCompile(` \.\.\. (.+)$`)
+	// The results unittest prints. Anything else after a head is the case's
+	// own output, not its result.
+	pyCaseResult = regexp.MustCompile(`^(ok|FAIL|ERROR|skipped.*|expected failure|unexpected success)$`)
 )
 
 // pythonCaseResults runs a unittest script once and returns the result of
@@ -57,7 +61,7 @@ func pythonCaseResults(t *testing.T, script string) map[string]string {
 	for _, ln := range strings.Split(string(out), "\n") {
 		if m := pyCaseHead.FindStringSubmatch(ln); m != nil {
 			key := m[2] + "." + m[1]
-			if m[3] != "" {
+			if pyCaseResult.MatchString(m[3]) {
 				results[key], pending = m[3], ""
 			} else {
 				pending = key
@@ -65,8 +69,12 @@ func pythonCaseResults(t *testing.T, script string) map[string]string {
 			continue
 		}
 		if pending != "" {
-			if m := pyCaseTail.FindStringSubmatch(ln); m != nil {
-				results[pending], pending = m[1], ""
+			line := strings.TrimSpace(ln)
+			if m := pyCaseTail.FindStringSubmatch(ln); m != nil && pyCaseResult.MatchString(m[1]) {
+				line = m[1]
+			}
+			if pyCaseResult.MatchString(line) {
+				results[pending], pending = line, ""
 			}
 		}
 	}

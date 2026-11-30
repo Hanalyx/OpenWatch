@@ -1,7 +1,7 @@
 spec:
   id: release-ci-gates
   title: CI quality + security gates
-  version: "1.62.0"
+  version: "1.63.0"
   status: approved
   tier: 1
 
@@ -2403,24 +2403,23 @@ spec:
         capture: {return: [0, "ok"], descendant_alive_after_return: false, seconds_to_return_under: 30}
     - id: AC-49
       description: >-
-        v1.29.0. When a process group survives SIGKILL, it is recorded in the
-        lock directory before stop_group returns, and again at cleanup from
-        the run's list however that was filled. No command starts after that:
-        a survivor during the first `go test` stops the second, a survivor
-        during the export's clone stops its checkout, a survivor during npm ci
-        stops preflight, and a survivor during a gate stops the remaining
-        gates. The run is FAILED, records the group in its result, and keeps
-        the lock and the export. A later run is refused while the group has
-        members, even after the recording run's process is gone, and may take
-        the lock once the group is empty; the reclaim message names the
-        recorded groups. A record that is unreadable, not JSON, not an object,
-        missing its list, null, empty, or holds an id that is a string, a
-        boolean, a float, 0, 1 or negative is not reclaimed, and strict()
-        refuses with the reason. Lock.release does not remove a lock that
-        carries a record. A list left from an earlier run in the same process
-        does not stop a new one.
+        v1.29.0. When a process group survives SIGKILL, stop_group records it
+        in the run's list and in the lock directory's block record before it
+        returns, after sending SIGTERM and then SIGKILL. The case lives in
+        scripts/test_ci_strict.py, class ProcessGroups; its group never empties and killpg is replaced, since
+        no real process can be made to survive SIGKILL. Until v1.63.0 this
+        criterion also held the commands that must not start, the failed run,
+        the blocked next run, invalid records, the release rule and a stale
+        list; those are AC-173 to AC-178. The invalid-record case checked that
+        a reason existed, not which reason.
       priority: critical
       references_constraints: [C-26]
+      inputs:
+        process_group: 424242, never empty
+      expected_output:
+        signals_sent: [[424242, SIGTERM], [424242, SIGKILL]]
+        unstopped: [424242]
+        block_record_unstopped_groups: [424242]
     - id: AC-50
       description: >-
         v1.30.0. Every workflow under .github/workflows, parsed as YAML, uses
@@ -4884,3 +4883,113 @@ spec:
         pid_alive_of_own_process: true
         tcp_open_127_0_0_1_port_9: false
         which_sh: found
+    # v1.63.0. Split out of AC-49, one outcome each. The cases live in
+    # scripts/test_ci_strict.py, class ProcessGroups.
+    - id: AC-173
+      description: >-
+        v1.63.0. No command starts after a process group survives SIGKILL.
+        Each place below is a named case.
+      priority: critical
+      references_constraints: [C-26]
+      inputs:
+        cases:
+          during_first_go_test: a survivor during the first of go-tests' two go test commands
+          during_export_clone: a survivor during the export's git clone
+          during_npm_ci: a survivor during npm ci in the export
+          during_a_gate: a survivor during the first gate
+      expected_output:
+        during_first_go_test: {go_test_commands_started: 1, last_command: go test, output_contains: No further command was started}
+        during_export_clone: {last_command: [git, clone]}
+        during_npm_ci: {preflight_ran: false, gates_run: 0}
+        during_a_gate: {gates_run: 1}
+    - id: AC-174
+      description: >-
+        v1.63.0. A run in which a process group survived SIGKILL is FAILED,
+        records the group in its result, and keeps the lock and the export.
+      priority: critical
+      references_constraints: [C-26]
+      inputs:
+        command: python3 -S scripts/ci-strict.py --commit
+        survivor: a real process group, recorded during npm ci
+      expected_output:
+        exit_code: 1
+        verdict: failed
+        result_cleanup_unstopped_groups: [the survivor's pid]
+        lock_block_record: present
+        export_directories_kept: 1
+        output_contains: did not exit after SIGKILL
+    - id: AC-175
+      description: >-
+        v1.63.0. A later run is refused while a recorded group has members,
+        even after the recording run's process is gone, and may take the lock
+        once the group is empty. A valid record of empty groups is reclaimed,
+        and the message names the recorded groups.
+      priority: critical
+      references_constraints: [C-26]
+      inputs:
+        lock: holds a block record naming a real process group
+        cases:
+          group_has_members: the recording run's pid replaced by one that does not exist
+          group_empty: the group killed and reaped
+      expected_output:
+        group_has_members: {exit_code: 4, last_line_contains: [the survivor's pid, survived SIGKILL]}
+        group_empty: {lock_acquired: true, stderr_contains: "recorded process group(s) [<pid>] have no members left"}
+    - id: AC-176
+      description: >-
+        v1.63.0. A block record whose groups cannot be determined is never
+        reclaimed, and each kind names its own reason. strict() refuses with
+        that reason and starts no run. Until v1.63.0 the case checked only
+        that some reason was given.
+      priority: critical
+      references_constraints: [C-26]
+      inputs:
+        file: lock/unstopped.json
+        cases:
+          unreadable: a directory in its place
+          malformed: "{"
+          not_an_object: "[123]"
+          missing_field: "{}"
+          null_list: '{"unstopped_groups": null}'
+          empty_list: '{"unstopped_groups": []}'
+          string_id: '{"unstopped_groups": ["4242"]}'
+          boolean_id: '{"unstopped_groups": [true]}'
+          float_id: '{"unstopped_groups": [4242.0]}'
+          id_0: '{"unstopped_groups": [0]}'
+          id_1: '{"unstopped_groups": [1]}'
+          negative_id: '{"unstopped_groups": [-1]}'
+      expected_output:
+        reclaimed: false
+        reason_contains:
+          unreadable: cannot be read
+          malformed: is not valid JSON
+          not_an_object: has no non-empty unstopped_groups list
+          missing_field: has no non-empty unstopped_groups list
+          null_list: has no non-empty unstopped_groups list
+          empty_list: has no non-empty unstopped_groups list
+          string_id: "names invalid process group id(s) ['4242']"
+          boolean_id: names invalid process group id(s) [True]
+          float_id: names invalid process group id(s) [4242.0]
+          id_0: names invalid process group id(s) [0]
+          id_1: names invalid process group id(s) [1]
+          negative_id: names invalid process group id(s) [-1]
+        strict: {exit_code: 4, last_line_contains: [cannot be determined, remove the lock by hand], run_directories: 0}
+    - id: AC-177
+      description: >-
+        v1.63.0. Lock.release does not remove a lock that carries a block
+        record.
+      priority: high
+      references_constraints: [C-26]
+      inputs:
+        lock: acquired, then given a block record, then released
+      expected_output:
+        lock_directory_exists: true
+    - id: AC-178
+      description: >-
+        v1.63.0. A survivor list left from an earlier run in the same process
+        does not stop a new run from releasing its lock.
+      priority: high
+      references_constraints: [C-26]
+      inputs:
+        unstopped_before_run: an entry left from an earlier run
+      expected_output:
+        lock_after_run: absent
