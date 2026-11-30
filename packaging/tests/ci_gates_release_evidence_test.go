@@ -256,8 +256,10 @@ func TestCIGates_FullTestEvidenceFailsWithoutTheFullPipeline(t *testing.T) {
 }
 
 // @ac AC-35
-// AC-35: the full-suite release gates read the evidence job, and the checker
-// refuses anything but a success of it.
+// AC-35: in release/gates.toml, Q1 and S1 to S7 read the "Full test evidence"
+// job of go-ci.yml, and no gate reads the "Quality + security gates" check,
+// which also passes on the documentation path. The checker's verdicts are
+// AC-120 to AC-125.
 func TestCIGates_ReleaseGatesReadFullTestEvidence(t *testing.T) {
 	t.Run("release-ci-gates/AC-35", func(t *testing.T) {
 		_, job := evidenceJob(t, readGoCI(t))
@@ -291,24 +293,90 @@ func TestCIGates_ReleaseGatesReadFullTestEvidence(t *testing.T) {
 			t.Errorf("gate %s is missing from gates.toml", id)
 		}
 
-		haveTool(t, "python3")
-		// The suite takes no test filter, so it runs whole; the evidence cases
-		// are counted by name so a deleted case is noticed.
-		cmd := exec.Command("python3", "-S", filepath.Join("scripts", "test_release_status.py"))
-		cmd.Dir = appDir(t)
-		out, err := cmd.CombinedOutput()
-		if err != nil {
-			t.Fatalf("test_release_status.py: %v\n%s", err, out)
-		}
-		passed := 0
-		for _, ln := range strings.Split(string(out), "\n") {
-			if strings.Contains(ln, ".FullTestEvidenceIsRequired.") && strings.HasSuffix(strings.TrimSpace(ln), "... ok") {
-				passed++
-			}
-		}
-		if passed != 16 {
-			t.Errorf("FullTestEvidenceIsRequired: %d cases passed, want 16\n%s", passed, out)
-		}
+	})
+}
+
+const evidenceCases = "FullTestEvidenceIsRequired"
+
+// @ac AC-120
+// AC-120: the release checker passes a full test evidence gate when the
+// evidence job succeeded on the commit: in one run, after a failure re-run to
+// success, and beside a documentation-path run of the same commit that
+// skipped the job.
+func TestCIGates_FullTestEvidenceGatePasses(t *testing.T) {
+	t.Run("release-ci-gates/AC-120", func(t *testing.T) {
+		scriptValue(t, statusScript, "PASS", "PASS")
+		requireCases(t, statusSuite, evidenceCases,
+			"test_a_full_run_with_the_evidence_job_succeeded_passes",
+			"test_a_failure_rerun_to_success_passes",
+			"test_a_documentation_path_run_beside_a_full_success_passes")
+	})
+}
+
+// @ac AC-121
+// AC-121: the gate FAILs for any evidence that is not a clean success: a
+// skipped job beside a successful aggregate, a failed, canceled, neutral,
+// timed-out or action-required job, a success re-run to failure, a success
+// in one run beside a failure in another in either order, a success of that
+// job name in another workflow beside a skipped one in go-ci.yml, and two
+// jobs of the name in one attempt.
+func TestCIGates_FullTestEvidenceGateFails(t *testing.T) {
+	t.Run("release-ci-gates/AC-121", func(t *testing.T) {
+		scriptValue(t, statusScript, "FAIL", "FAIL")
+		requireCases(t, statusSuite, evidenceCases,
+			"test_a_documentation_only_success_does_not_pass",
+			"test_failed_cancelled_or_other_evidence_fails",
+			"test_a_success_rerun_to_failure_fails",
+			"test_success_in_one_run_and_failure_in_another_fails",
+			"test_the_same_job_name_in_another_workflow_is_not_evidence",
+			"test_two_evidence_jobs_in_one_attempt_are_not_picked_from")
+	})
+}
+
+// @ac AC-122
+// AC-122: the gate is MISSING when a finished run of go-ci.yml has no
+// evidence job, when no run of go-ci.yml exists for the commit, and when the
+// only job of that name is in another workflow.
+func TestCIGates_FullTestEvidenceGateIsMissing(t *testing.T) {
+	t.Run("release-ci-gates/AC-122", func(t *testing.T) {
+		scriptValue(t, statusScript, "MISSING", "MISSING")
+		requireCases(t, statusSuite, evidenceCases,
+			"test_an_aggregate_success_without_any_evidence_job_is_missing",
+			"test_no_run_of_the_workflow_on_the_commit_is_missing",
+			"test_the_same_job_name_in_another_workflow_is_not_evidence")
+	})
+}
+
+// @ac AC-123
+// AC-123: the gate is PENDING while any run of go-ci.yml on the commit has
+// not finished: a re-run still running, a success beside a queued run, and a
+// running workflow that has not created the job yet.
+func TestCIGates_FullTestEvidenceGateIsPending(t *testing.T) {
+	t.Run("release-ci-gates/AC-123", func(t *testing.T) {
+		scriptValue(t, statusScript, "PENDING", "PENDING")
+		requireCases(t, statusSuite, evidenceCases,
+			"test_a_rerun_still_running_is_pending",
+			"test_success_beside_a_pending_run_is_pending")
+	})
+}
+
+// @ac AC-124
+// AC-124: the gate is ERROR when the runs or the jobs of a run cannot be read
+// from the API, never a PASS.
+func TestCIGates_FullTestEvidenceGateErrorsOnAnUnreadableAPI(t *testing.T) {
+	t.Run("release-ci-gates/AC-124", func(t *testing.T) {
+		scriptValue(t, statusScript, "ERROR", "ERROR")
+		requireCases(t, statusSuite, evidenceCases, "test_an_unreadable_api_is_an_error_not_a_pass")
+	})
+}
+
+// @ac AC-125
+// AC-125: the checker reports whether the gate definitions at the tag's
+// commit differ from the ones it is reading: False for the same bytes, True
+// for other bytes, and None when the commit's file cannot be read.
+func TestCIGates_DifferingGateDefinitionsAreReported(t *testing.T) {
+	t.Run("release-ci-gates/AC-125", func(t *testing.T) {
+		requireCases(t, statusSuite, evidenceCases, "test_differing_historical_gate_definitions_are_reported")
 	})
 }
 

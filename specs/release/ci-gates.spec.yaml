@@ -1,7 +1,7 @@
 spec:
   id: release-ci-gates
   title: CI quality + security gates
-  version: "1.52.0"
+  version: "1.53.0"
   status: approved
   tier: 1
 
@@ -2127,26 +2127,23 @@ spec:
         output_contains: "full test evidence: every full-path job succeeded on 0123456789abcdef"
     - id: AC-35
       description: >-
-        In release/gates.toml, Q1 and S1 to S7 use the `workflow-job` evidence kind
-        naming `.github/workflows/go-ci.yml` and a job whose name equals the
-        "Full test evidence" job's name in go-ci.yml, and no gate uses a
-        `github-check` on "Quality + security gates". scripts/release-status.py,
-        exercised with stubbed GitHub responses, passes a successful evidence job;
-        fails a skipped one beside a successful aggregate (a documentation-only
-        commit), a failed, canceled, neutral or timed-out one, and a successful
-        job of that name from another workflow file beside a skipped one from
-        go-ci.yml; reports MISSING for no evidence job in a finished run and for no
-        go-ci.yml run; PENDING for an unfinished job and for a run still in progress
-        that has not created it; ERROR for an unreadable API; and passes a
-        commit whose documentation-path run skipped the job when another run of
-        go-ci.yml on the same commit succeeded it. It reads jobs with
-        `filter=latest`, so within one run a failure re-run to success passes and a
-        success re-run to failure fails; across separate runs, a success beside a
-        failure fails in either order, a success beside a pending run is PENDING,
-        and two jobs of the name in one attempt fail. It reports whether the gate
-        definitions at the tag's commit differ from the ones it is reading.
+        In `release/gates.toml`, read with a TOML parser, Q1 and S1 to S7 use
+        the `workflow-job` evidence kind, naming `.github/workflows/go-ci.yml`
+        and a job whose name equals the "Full test evidence" job's name in
+        go-ci.yml. No gate uses a `github-check` on "Quality + security
+        gates", which also passes on the documentation path. Until v1.53.0
+        this criterion also held every verdict of the checker. Those are
+        AC-120 to AC-125.
       priority: critical
       references_constraints: [C-19]
+      inputs:
+        files: [release/gates.toml, .github/workflows/go-ci.yml]
+        gates: [Q1, S1, S2, S3, S4, S5, S6, S7]
+      expected_output:
+        evidence_kind_in_every_gate: workflow-job
+        workflow_in_every_gate: .github/workflows/go-ci.yml
+        job_in_every_gate: Full test evidence
+        gates_reading_the_quality_and_security_check: 0
     - id: AC-36
       description: >-
         docs/runbooks/RELEASING.md requires "Full test evidence" to have succeeded
@@ -3848,3 +3845,105 @@ spec:
         exit_code_in_every_case: 1
         output_contains: "::error::<job> is '<value>', want '<required value>'"
         example_output_contains: "::error::checks is 'failure', want 'success'"
+    # v1.53.0. Split out of AC-35, one verdict each. The cases live in
+    # scripts/test_release_status.py FullTestEvidenceIsRequired; each Go test names the ones it needs and checks the value behind
+    # the verdict's name. A run's latest attempt is the only one read
+    # (filter=latest); separate runs on one commit are weighed together.
+    - id: AC-120
+      description: >-
+        v1.53.0. The release checker passes a full test evidence gate when the
+        "Full test evidence" job succeeded on the commit. Each named case
+        below is asserted.
+      priority: critical
+      references_constraints: [C-19]
+      inputs:
+        function: evaluate in scripts/release-status.py, with GitHub stubbed
+        cases:
+          one_run_success: {runs: [{workflow: .github/workflows/go-ci.yml, latest_attempt: success}]}
+          failure_rerun_to_success: {runs: [{workflow: .github/workflows/go-ci.yml, attempts: [failure, success]}]}
+          documentation_run_beside_a_full_success: {runs: [{latest_attempt: skipped}, {latest_attempt: success}]}
+      expected_output:
+        status_in_every_case: PASS
+    - id: AC-121
+      description: >-
+        v1.53.0. The gate FAILs for evidence that is not a clean success. A
+        success in one run never outweighs a failure in another. Each named
+        case below is asserted.
+      priority: critical
+      references_constraints: [C-19]
+      inputs:
+        function: evaluate in scripts/release-status.py, with GitHub stubbed
+        cases:
+          skipped_beside_a_successful_aggregate: {latest_attempt: skipped, quality_and_security_gates: success}
+          not_a_success: {latest_attempt: [failure, cancelled, neutral, timed_out, action_required]}
+          success_rerun_to_failure: {attempts: [success, failure]}
+          success_and_failure_in_two_runs: {runs: [success, failure], order: both}
+          same_job_name_in_another_workflow: {go_ci_latest_attempt: skipped, other_workflow: success}
+          two_jobs_of_the_name_in_one_attempt: {latest_attempt: [success, failure]}
+      expected_output:
+        status_in_every_case: FAIL
+        note_contains:
+          skipped_beside_a_successful_aggregate: skipped
+          success_and_failure_in_two_runs: does not outweigh
+    - id: AC-122
+      description: >-
+        v1.53.0. The gate is MISSING when a finished run of go-ci.yml has no
+        "Full test evidence" job, when no run of go-ci.yml exists for the
+        commit, and when the only job of that name is in another workflow.
+      priority: critical
+      references_constraints: [C-19]
+      inputs:
+        function: evaluate in scripts/release-status.py, with GitHub stubbed
+        cases:
+          finished_run_without_the_job: {jobs: [Quality + security gates]}
+          no_run_of_go_ci: {runs: []}
+          only_another_workflow: {runs: [{workflow: .github/workflows/other.yml, latest_attempt: success}]}
+      expected_output:
+        status_in_every_case: MISSING
+        finished_run_without_the_job_note_contains: no job named
+    - id: AC-123
+      description: >-
+        v1.53.0. The gate is PENDING while any run of go-ci.yml on the commit
+        has not finished, even beside a success: a re-run still running, a
+        queued run, and a running workflow that has not created the job yet.
+      priority: critical
+      references_constraints: [C-19]
+      inputs:
+        function: evaluate in scripts/release-status.py, with GitHub stubbed
+        cases:
+          rerun_still_running: {attempts: [success, in_progress]}
+          success_beside_a_queued_run: {runs: [success, queued]}
+          running_run_without_the_job_yet: {runs: [success, {status: in_progress, jobs: [Detect Go-relevant changes]}]}
+      expected_output:
+        status_in_every_case: PENDING
+    - id: AC-124
+      description: >-
+        v1.53.0. The gate is ERROR when the runs of the commit, or the jobs of
+        a run, cannot be read from the API. It is never a PASS.
+      priority: critical
+      references_constraints: [C-19]
+      inputs:
+        function: evaluate in scripts/release-status.py, with GitHub stubbed
+        cases:
+          runs_unreadable: {failing_url: "/actions/runs?head_sha="}
+          jobs_unreadable: {failing_url: "/actions/runs/1/jobs"}
+      expected_output:
+        status_in_every_case: ERROR
+    - id: AC-125
+      description: >-
+        v1.53.0. The checker reports whether the gate definitions at the
+        tag's commit differ from the ones it is reading. Each named case
+        below is asserted.
+      priority: high
+      references_constraints: [C-19]
+      inputs:
+        function: gate_definitions_differ in scripts/release-status.py
+        cases:
+          same_bytes: {git_show: the release/gates.toml being read}
+          other_bytes: {git_show: "version = 1"}
+          unreadable: {git_show_exit_code: 128}
+      expected_output:
+        returns:
+          same_bytes: false
+          other_bytes: true
+          unreadable: null
