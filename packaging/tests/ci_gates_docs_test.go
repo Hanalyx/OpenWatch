@@ -380,73 +380,11 @@ print(json.dumps(list(m.PERMITTED)))`
 	return msgs
 }
 
-func runPythonTests(t *testing.T, script string) {
-	t.Helper()
-	haveTool(t, "python3")
-	cmd := exec.Command("python3", "-S", filepath.Join("scripts", script))
-	cmd.Dir = appDir(t)
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("%s: %v\n%s", script, err, out)
-	}
-}
-
 // The stream check itself (AC-30, AC-110 to AC-112) is in
 // ci_gates_doc_stream_test.go.
 
-// @ac AC-31
-// AC-31: Specter takes the documentation path's results as partial: a fresh
-// ingest, failed criteria rejected, no threshold sync. The full path is
-// unchanged.
-func TestCIGates_DocumentationPathSpecterIsPartial(t *testing.T) {
-	t.Run("release-ci-gates/AC-31", func(t *testing.T) {
-		runPythonTests(t, "test_check_specter_partial.py")
-
-		gates := gatesJob(t, readGoCI(t))
-		var docsIngest *ciStep
-		fullCheck, fullIngest, fullSync := false, false, false
-		for i, s := range gates.Steps {
-			if strings.Contains(s.Run, "specter sync") && s.If != fullGate {
-				t.Errorf("step %q runs specter sync under if %q; only the full path may", s.Name, s.If)
-			}
-			switch s.If {
-			case docsGate:
-				if strings.Contains(s.Run, "specter ingest") {
-					docsIngest = &gates.Steps[i]
-				}
-			case fullGate:
-				fullCheck = fullCheck || strings.Contains(s.Run, "scripts/check-test-streams.py")
-				fullSync = fullSync || strings.Contains(s.Run, "specter sync")
-				if strings.Contains(s.Run, "specter ingest") &&
-					strings.Contains(s.Run, "/tmp/go-test.json") && strings.Contains(s.Run, "/tmp/go-test-server.json") &&
-					strings.Contains(s.Run, "--junit") {
-					fullIngest = true
-				}
-			}
-		}
-		if !fullCheck || !fullIngest || !fullSync {
-			t.Errorf("the full path lost a step: stream check %v, ingest of both streams and vitest %v, sync %v",
-				fullCheck, fullIngest, fullSync)
-		}
-		if docsIngest == nil {
-			t.Fatal("no specter ingest step runs on the documentation path")
-		}
-		run := docsIngest.Run
-		rmAt := strings.Index(run, "rm -f .specter-results.json")
-		sinceAt := strings.Index(run, "since=")
-		ingestAt := strings.Index(run, "specter ingest")
-		checkAt := strings.Index(run, "scripts/check-specter-partial.py")
-		if rmAt < 0 || sinceAt < rmAt || ingestAt < sinceAt || checkAt < ingestAt {
-			t.Errorf("the documentation ingest must remove the old results, take the start time, ingest, then check, in that order:\n%s", run)
-		}
-		ingestLine := regexp.MustCompile(`specter ingest[^\n]*`).FindString(run)
-		if ingestLine != "specter ingest --go-test /tmp/go-test-docs.json" {
-			t.Errorf("the documentation ingest must read only the documentation stream, got %q", ingestLine)
-		}
-		if docsIngest.Continue != nil || strings.Contains(run, "|| true") {
-			t.Error("the documentation ingest step can fail without failing the job")
-		}
-	})
-}
+// Specter on the documentation path (AC-31, AC-113 to AC-116) is in
+// ci_gates_specter_partial_test.go.
 
 // @ac AC-32
 // AC-32: every scripts/test_*.py runs in the aggregate job on both paths;

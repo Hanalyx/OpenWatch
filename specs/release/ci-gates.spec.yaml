@@ -1,7 +1,7 @@
 spec:
   id: release-ci-gates
   title: CI quality + security gates
-  version: "1.49.0"
+  version: "1.50.0"
   status: approved
   tier: 1
 
@@ -2035,17 +2035,24 @@ spec:
         passing_test_logging_a_permitted_message: "1 passed, 0 failed, 0 not run"
     - id: AC-31
       description: >-
-        scripts/check-specter-partial.py passes fresh, well-formed results with a
-        passed criterion and no failed one, and labels them partial. It fails for a
-        missing or malformed file or entry, a file modified before the ingest
-        started, a criterion the stream did not exercise, a failed criterion, and
-        zero passed criteria. In go-ci.yml the documentation-path ingest step
-        removes the earlier results file before `specter ingest`, records the
-        start time, ingests only the documentation stream and runs this check; no
-        step on that path runs `specter sync`; and the full path still runs the
-        stream check, ingest of both streams and `specter sync`.
+        `scripts/check-specter-partial.py` passes fresh, well-formed results
+        with a passed criterion, no failed one, and only criteria the
+        documentation stream exercised, and its summary labels them partial.
+        Until v1.50.0 this criterion also held the check's failures, the
+        documentation path's ingest step and where `specter sync` runs.
+        Those are AC-113 to AC-116.
       priority: critical
       references_constraints: [C-16, C-18]
+      inputs:
+        command: python3 -S scripts/check-specter-partial.py --results <file> --stream <file> --since <time>
+        results:
+          release-ci-gates/AC-01: passed
+          release-ci-gates/AC-02: skipped
+        stream_exercises: [release-ci-gates/AC-01, release-ci-gates/AC-02]
+        results_modified: after --since
+      expected_output:
+        exit_code: 0
+        output_contains: "specter, PARTIAL results (documentation path): 1 criteria passed, 0 failed, 1 not run."
     - id: AC-32
       description: >-
         The aggregate job runs every scripts/test_*.py by glob on both paths, with
@@ -3634,3 +3641,99 @@ spec:
         check_command: python3 -S scripts/check-doc-stream.py --stream /tmp/go-test-docs.json
         ingested_stream: /tmp/go-test-docs.json
         continue_on_error_settings: 0
+    # v1.50.0. Split out of AC-31. The checker is run directly on fixtures,
+    # and the ingest step's script is run with a stand-in for specter and
+    # the real checker.
+    - id: AC-113
+      description: >-
+        v1.50.0. Results the partial check cannot trust fail it with exit 1,
+        and the diagnostic names the problem. Each named case below is
+        asserted. Until v1.50.0 no test checked the exit status, and no case
+        had an entry with an unknown status: accepting one passed.
+      priority: critical
+      references_constraints: [C-18]
+      inputs:
+        command: python3 -S scripts/check-specter-partial.py --results <file> --stream <file> --since <time>
+        cases:
+          missing: {results: no file}
+          not_json: {results: "{"}
+          no_results_list: {results: "{\"entries\": []}"}
+          entry_without_ac_id: {results: [{spec_id: release-ci-gates, status: passed}]}
+          entry_with_an_unknown_status: {results: {release-ci-gates/AC-01: pending}}
+          modified_before_the_ingest: {results_modified: one hour before --since}
+          criterion_not_exercised: {results: {release-ci-gates/AC-01: passed, release-ci-gates/AC-99: passed}}
+          failed_criterion: {results: {release-ci-gates/AC-01: failed}}
+          no_passed_criterion: {results: {release-ci-gates/AC-02: skipped}}
+          stream_unreadable: {stream: no file}
+      expected_output:
+        exit_code_in_every_case: 1
+        output_contains:
+          missing: is missing; specter ingest wrote nothing
+          not_json: is malformed
+          no_results_list: 'is malformed: want {"results": [...]}'
+          entry_without_ac_id: entry 0 is malformed
+          entry_with_an_unknown_status: entry 0 is malformed
+          modified_before_the_ingest: "is stale: modified before this run's ingest started"
+          criterion_not_exercised: criteria this run's stream did not exercise
+          failed_criterion: "criterion failed: release-ci-gates/AC-01"
+          no_passed_criterion: no criterion passed
+          stream_unreadable: cannot be read
+    - id: AC-114
+      description: >-
+        v1.50.0. The documentation path's ingest step, run with a stand-in
+        for specter, removes the earlier results file before the ingest,
+        ingests only the documentation stream, and checks what that ingest
+        wrote. An earlier passing results file, modified an hour before, is
+        planted first. With fresh passing results the step exits 0 and
+        writes the partial-validation note to the step summary. A start time
+        taken after the ingest would make the fresh results stale, so the
+        exit status also proves the order.
+      priority: critical
+      references_constraints: [C-18]
+      inputs:
+        file: .github/workflows/go-ci.yml
+        step: specter ingest (documentation path, partial)
+        earlier_results: {release-ci-gates/AC-01: passed, modified: one hour before}
+        ingest_writes: {release-ci-gates/AC-01: passed}
+      expected_output:
+        exit_code: 0
+        specter_calls: ["ingest --go-test /tmp/go-test-docs.json"]
+        earlier_results_present_at_ingest: false
+        output_contains: specter, PARTIAL results (documentation path)
+        step_summary_contains: "### Documentation path: partial validation"
+    - id: AC-115
+      description: >-
+        v1.50.0. The documentation path's ingest step fails with exit 1 when
+        its check fails. The example is an ingest that wrote nothing: the
+        earlier passing results were removed, so they cannot stand in. A
+        failed criterion fails the step the same way.
+      priority: critical
+      references_constraints: [C-18]
+      inputs:
+        file: .github/workflows/go-ci.yml
+        step: specter ingest (documentation path, partial)
+        earlier_results: {release-ci-gates/AC-01: passed, modified: one hour before}
+        cases:
+          nothing_written: {ingest_writes: nothing}
+          failed_criterion: {ingest_writes: {release-ci-gates/AC-01: failed}}
+      expected_output:
+        exit_code_in_every_case: 1
+        output_contains:
+          nothing_written: is missing; specter ingest wrote nothing
+          failed_criterion: "criterion failed: release-ci-gates/AC-01"
+    - id: AC-116
+      description: >-
+        v1.50.0. `specter sync` runs in exactly one step of the job behind the
+        required check, gated on the full pipeline and after the full
+        ingest. No documentation-path step runs it: the coverage thresholds
+        are global, and partial results would fail them. The full path's
+        stream check and ingest of both streams are AC-106.
+      priority: critical
+      references_constraints: [C-16, C-18]
+      inputs:
+        file: .github/workflows/go-ci.yml
+        job: Quality + security gates
+      expected_output:
+        steps_running_specter_sync: 1
+        sync_step_if: needs.changes.outputs.go == 'true'
+        sync_after_the_full_ingest: true
