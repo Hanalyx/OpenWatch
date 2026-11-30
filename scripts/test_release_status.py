@@ -1356,7 +1356,8 @@ class AmendmentNote(unittest.TestCase):
         self.assertNotIn("not a recordable run", out)
 
     def test_local_changes_make_the_run_not_recordable(self):
-        _, out = self.report(b"an older checker without the rule", dirty=" M scripts/release-status.py")
+        rc, out = self.report(b"an older checker without the rule", dirty=" M scripts/release-status.py")
+        self.assertEqual(rc, 0, out)
         self.assertIn(f"Checker commit:          {self.HEAD} (with local changes: not a recordable run)", out)
 
     def test_no_note_when_the_tagged_checker_has_the_rule(self):
@@ -2024,8 +2025,9 @@ class ChecksumSignatureIsVerified(unittest.TestCase):
                 self.assertIn(reason, note)
 
     def test_exit_zero_without_goodsig_is_not_a_pass(self):
-        status, _ = rs.interpret_gpg_status(0, "")
+        status, note = rs.interpret_gpg_status(0, "")
         self.assertEqual(status, rs.FAIL)
+        self.assertIn("did not verify", note)
 
     def test_missing_signature_asset_fails_before_any_download(self):
         release, blobs = draft_fixture()
@@ -2384,6 +2386,9 @@ def rh_rows(gate, tag, atts, previous=("v0.8.6", "c" * 40), gates=None):
     return rows, len(calls)
 
 
+MINOR_ROWS = [f"Fresh install on a real host [{p}]" for p in ("rhel9", "el10", "ubuntu2404", "debian12")]
+
+
 class RealHostGates(unittest.TestCase):
     def test_release_versions_parse_and_a_prerelease_is_its_release(self):
         self.assertEqual(rs.parse_release_version("v0.9.0"), (0, 9, 0))
@@ -2405,9 +2410,7 @@ class RealHostGates(unittest.TestCase):
 
     def test_a_minor_release_needs_every_tested_platform(self):
         rows, _ = rh_rows(INSTALL, "v0.9.0", [])
-        self.assertEqual([r[1] for r in rows],
-                         [f"Fresh install on a real host [{p}]"
-                          for p in ("rhel9", "el10", "ubuntu2404", "debian12")])
+        self.assertEqual([r[1] for r in rows], MINOR_ROWS)
         self.assertEqual({r[2] for r in rows}, {rs.MISSING})
         self.assertIn("no host-clean-install attestation from a real rhel9 host", rows[0][3])
 
@@ -2417,11 +2420,13 @@ class RealHostGates(unittest.TestCase):
 
     def test_a_minor_release_missing_one_platform_reports_it(self):
         rows, _ = rh_rows(INSTALL, "v0.9.0", [host_att(p) for p in HOSTS][:3])
+        self.assertEqual([r[1] for r in rows], MINOR_ROWS)
         self.assertEqual([r[2] for r in rows], [rs.PASS] * 3 + [rs.MISSING])
         self.assertIn("no host-clean-install attestation from a real debian12 host", rows[3][3])
 
     def test_a_release_candidate_of_a_minor_release_needs_all_four(self):
         rows, _ = rh_rows(INSTALL, "v0.9.0-rc.1", [host_att("rhel9"), host_att("ubuntu2404")])
+        self.assertEqual([r[1] for r in rows], MINOR_ROWS)
         self.assertEqual([r[2] for r in rows], [rs.PASS, rs.MISSING, rs.PASS, rs.MISSING])
         self.assertIn("no host-clean-install attestation from a real el10 host", rows[1][3])
         self.assertIn("no host-clean-install attestation from a real debian12 host", rows[3][3])

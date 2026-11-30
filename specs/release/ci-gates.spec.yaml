@@ -1,7 +1,7 @@
 spec:
   id: release-ci-gates
   title: CI quality + security gates
-  version: "1.69.0"
+  version: "1.70.0"
   status: approved
   tier: 1
 
@@ -3084,7 +3084,9 @@ spec:
         own reason. Two more cases are not in the table: a missing
         `SHA256SUMS.asc` FAILs before any download, and a real signature
         over a manifest changed afterwards FAILs. Until v1.42.0 no test
-        covered the expired or the revoked key.
+        covered the expired or the revoked key; until v1.70.0 the zero exit
+        without GOODSIG had no note in this table and its case checked only
+        the verdict.
       priority: critical
       references_constraints: [C-14]
       inputs:
@@ -3112,6 +3114,7 @@ spec:
           revoked_key: revoked
           bad_signature: BAD signature
           unknown_key: not in security/KEYS
+          zero_exit_without_goodsig: did not verify
     - id: AC-82
       description: >-
         v1.42.0. Publication is refused with exit 2 and nothing changed when
@@ -4444,8 +4447,10 @@ spec:
         note with the candidate's own policy, the amendment and the checker
         commit, and marks a run with local changes as not recordable. It
         prints no note when the tagged checker has the rule. The report runs
-        with git and the gates replaced. Until v1.57.0 the note's labels were
-        found by searching the script's text.
+        with git and the gates replaced, and every named case checks exit 0.
+        Until v1.57.0 the note's labels were found by searching the script's
+        text; until v1.70.0 the local-changes case did not check the exit
+        code.
       priority: high
       references_constraints: [C-21]
       inputs:
@@ -5497,7 +5502,10 @@ spec:
         v1.69.0. A minor release or its candidate without a host for some
         tested platforms reports each of those rows MISSING, naming the
         platform, and passes the others. Each named case is one complete
-        result of the gate.
+        result of the gate, and each checks the four row labels in order as
+        well as the verdicts. Until v1.70.0 only the no-host case checked the
+        labels, so passing rows that lost their platform name passed the
+        other two.
       priority: critical
       references_constraints: [C-28]
       inputs:
