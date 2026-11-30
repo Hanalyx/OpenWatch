@@ -1,7 +1,7 @@
 spec:
   id: release-ci-gates
   title: CI quality + security gates
-  version: "1.51.0"
+  version: "1.52.0"
   status: approved
   tier: 1
 
@@ -2081,27 +2081,50 @@ spec:
         scripts_that_exist: [scripts/test_check_doc_stream.py, scripts/test_check_specter_partial.py]
     - id: AC-33
       description: >-
-        go-ci.yml, parsed as YAML, runs on push to main, on push of tags whose
-        patterns match both v0.8.3 and v0.8.0-rc.6, and on pull requests to main.
-        The "Detect Go-relevant changes" step's script, executed against a real
-        git repository with a documentation-only change, writes `go=true` for a
-        push whose ref type is tag and `go=false` for the same change pushed to a
-        branch.
+        go-ci.yml, parsed as YAML, runs for a push to main, for a push of a
+        tag whose pattern matches both a release tag and a release-candidate
+        tag, and for a pull request to main. Until v1.52.0 this criterion
+        also held the path the tag push takes. That is AC-118.
       priority: critical
       references_constraints: [C-19]
+      inputs:
+        file: .github/workflows/go-ci.yml
+        tags_to_match: [v0.8.3, v0.8.0-rc.6]
+      expected_output:
+        push_branches_include: main
+        pull_request_branches_include: main
+        push_tag_patterns_match:
+          v0.8.3: true
+          v0.8.0-rc.6: true
     - id: AC-34
       description: >-
         go-ci.yml has exactly one job named "Full test evidence". It needs
-        `changes`, both test jobs, the documentation job and the "Quality +
-        security gates" job, runs under `always() && needs.changes.outputs.go ==
-        'true'`, and sets no continue-on-error. Its verdict step binds each needed
-        job's result and the path verdict, and its script, executed, passes only
-        when changes, both test jobs and the aggregate succeeded, the verdict is
-        `true` and the documentation job was skipped; it fails when any of them
-        failed, was canceled, was skipped or is missing, and when the verdict is
-        not `true`.
+        `changes`, both test jobs, the documentation job and the job behind
+        the required check, runs under `always() &&
+        needs.changes.outputs.go == 'true'`, and sets no continue-on-error.
+        Its verdict step binds each needed job's result and the path
+        verdict. For a complete, successful full pipeline it exits 0 and
+        names the commit. Until v1.52.0 this criterion also held every
+        failing combination. That is AC-119.
       priority: critical
       references_constraints: [C-19]
+      inputs:
+        file: .github/workflows/go-ci.yml
+        job: Full test evidence
+        CHANGES: success
+        GO: "true"
+        CHECKS: success
+        SERVER: success
+        DOCS: skipped
+        GATES: success
+        GITHUB_SHA: 0123456789abcdef
+      expected_output:
+        jobs_named_full_test_evidence: 1
+        needs: [changes, checks, server-tests, docs-tests, gates]
+        job_if: always() && needs.changes.outputs.go == 'true'
+        continue_on_error_settings: 0
+        exit_code: 0
+        output_contains: "full test evidence: every full-path job succeeded on 0123456789abcdef"
     - id: AC-35
       description: >-
         In release/gates.toml, Q1 and S1 to S7 use the `workflow-job` evidence kind
@@ -3775,3 +3798,53 @@ spec:
           no_scripts: "::error::no scripts/test_*.py found"
           a_failing_script: "::error::scripts/test_a.py failed"
         a_failing_script_python3_calls: ["-S scripts/test_a.py", "-S scripts/test_b.py"]
+    # v1.52.0. Split out of AC-33 and AC-34.
+    - id: AC-118
+      description: >-
+        v1.52.0. A pushed tag takes the full pipeline even when its change is
+        documentation only. The "Detect Go-relevant changes" step's script
+        runs on a real repository whose last commit edits README.md alone,
+        under both shells GitHub uses. It writes exactly one line,
+        `go=true`, and says the release tag selected the full pipeline. The
+        same change pushed to a branch writes `go=false`, the control that
+        shows the tag decided.
+      priority: critical
+      references_constraints: [C-19]
+      inputs:
+        step: Detect Go-relevant changes
+        event: push
+        REF_TYPE: tag
+        REF_NAME: v9.9.9
+        changed: [README.md]
+        control: {REF_TYPE: branch}
+        shells: ["bash -e", "bash --noprofile --norc -eo pipefail"]
+      expected_output:
+        github_output: go=true
+        github_output_lines: 1
+        output_contains: "Full pipeline: release tag 'v9.9.9'"
+        control_github_output: go=false
+    - id: AC-119
+      description: >-
+        v1.52.0. The "Full test evidence" verdict step fails with exit 1 for
+        every result that is not a complete, successful full pipeline, and
+        its error names the job that was not as required. Each needed result
+        is set in turn to every other value, and the path verdict to
+        anything but `true`. Until v1.52.0 the test asserted only that the
+        step failed, so removing its error line passed.
+      priority: critical
+      references_constraints: [C-19]
+      inputs:
+        file: .github/workflows/go-ci.yml
+        job: Full test evidence
+        cases:
+          one_result_changed:
+            results: [CHANGES, CHECKS, SERVER, DOCS, GATES]
+            values: [failure, cancelled, skipped, success, ""]
+            rule: each result in turn takes each value other than its required one
+          path_verdict_changed:
+            GO: ["false", maybe, "", "TRUE"]
+        example: {CHECKS: failure}
+      expected_output:
+        exit_code_in_every_case: 1
+        output_contains: "::error::<job> is '<value>', want '<required value>'"
+        example_output_contains: "::error::checks is 'failure', want 'success'"

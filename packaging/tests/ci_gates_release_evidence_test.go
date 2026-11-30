@@ -20,12 +20,10 @@ import (
 const evidenceJobName = "Full test evidence"
 
 // @ac AC-33
-// AC-33: a pushed release tag runs go-ci.yml, and path selection sends it to
-// the full pipeline even when the change is documentation-only.
+// AC-33: go-ci.yml runs for a push to main, for a push of a release or
+// release-candidate tag, and for a pull request to main.
 func TestCIGates_ReleaseTagRunsTheFullPipeline(t *testing.T) {
 	t.Run("release-ci-gates/AC-33", func(t *testing.T) {
-		haveTool(t, "git")
-		haveTool(t, "bash")
 		raw, err := os.ReadFile(filepath.Join(appDir(t), ".github/workflows/go-ci.yml"))
 		if err != nil {
 			t.Fatal(err)
@@ -59,57 +57,51 @@ func TestCIGates_ReleaseTagRunsTheFullPipeline(t *testing.T) {
 				t.Errorf("no push tag pattern in %v matches %s; a release tag would run no Go CI", trig.On.Push.Tags, tag)
 			}
 		}
+	})
+}
 
-		var script string
-		for _, s := range readGoCI(t).Jobs["changes"].Steps {
-			if s.ID == "paths" {
-				script = s.Run
-			}
-		}
+// @ac AC-118
+// AC-118: a pushed tag takes the full pipeline even when its change is
+// documentation only. The detection step's script runs on a real repository
+// whose last commit edits README.md alone, under both shells GitHub uses. The
+// same change pushed to a branch gives go=false, the control that shows the
+// tag is what decided.
+func TestCIGates_ReleaseTagSelectsTheFullPipeline(t *testing.T) {
+	t.Run("release-ci-gates/AC-118", func(t *testing.T) {
+		haveTool(t, "git")
+		haveTool(t, "bash")
+		script := detectionScript(t)
 		dir := t.TempDir()
-		git := func(args ...string) string {
-			t.Helper()
-			cmd := exec.Command("git", args...)
-			cmd.Dir = dir
-			cmd.Env = append(os.Environ(), "GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@example.invalid",
-				"GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@example.invalid")
-			out, err := cmd.CombinedOutput()
-			if err != nil {
-				t.Fatalf("git %v: %v\n%s", args, err, out)
-			}
-			return strings.TrimSpace(string(out))
-		}
-		git("init", "-q")
-		if err := os.WriteFile(filepath.Join(dir, "README.md"), []byte("a\n"), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		git("add", "-A")
-		git("commit", "-q", "-m", "base")
-		base := git("rev-parse", "HEAD")
-		if err := os.WriteFile(filepath.Join(dir, "README.md"), []byte("b\n"), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		git("commit", "-q", "-am", "docs only")
-		head := git("rev-parse", "HEAD")
-
-		for _, c := range []struct {
-			refType, want string
-		}{{"tag", "true"}, {"branch", "false"}} {
-			out := filepath.Join(t.TempDir(), "github_output")
-			if err := os.WriteFile(out, nil, 0o644); err != nil {
-				t.Fatal(err)
-			}
-			cmd := exec.Command("bash", "-e", "-c", script)
-			cmd.Dir = dir
-			cmd.Env = append(os.Environ(), "GITHUB_OUTPUT="+out, "EVENT=push", "REF_TYPE="+c.refType,
-				"REF_NAME=v9.9.9", "PUSH_BEFORE="+base, "PUSH_AFTER="+head)
-			log, err := cmd.CombinedOutput()
-			if err != nil {
-				t.Fatalf("ref type %s: the step failed: %v\n%s", c.refType, err, log)
-			}
-			got, _ := os.ReadFile(out)
-			if f := strings.Fields(string(got)); len(f) != 1 || f[0] != "go="+c.want {
-				t.Errorf("documentation-only push with ref type %s: GITHUB_OUTPUT = %q, want go=%s\n%s", c.refType, got, c.want, log)
+		pathGit(t, dir, "init", "-q")
+		pathWrite(t, dir, "README.md", "a\n")
+		pathGit(t, dir, "add", "-A")
+		pathGit(t, dir, "commit", "-q", "-m", "base")
+		base := pathGit(t, dir, "rev-parse", "HEAD")
+		pathWrite(t, dir, "README.md", "b\n")
+		pathGit(t, dir, "commit", "-q", "-am", "docs only")
+		head := pathGit(t, dir, "rev-parse", "HEAD")
+		for _, shell := range detectionShells {
+			for _, c := range []struct{ refType, want string }{{"tag", "go=true"}, {"branch", "go=false"}} {
+				out := filepath.Join(t.TempDir(), "github_output")
+				if err := os.WriteFile(out, nil, 0o644); err != nil {
+					t.Fatal(err)
+				}
+				cmd := exec.Command("bash", append(shell, "-c", script)...)
+				cmd.Dir = dir
+				cmd.Env = append(os.Environ(), "GITHUB_OUTPUT="+out, "EVENT=push", "REF_TYPE="+c.refType,
+					"REF_NAME=v9.9.9", "PUSH_BEFORE="+base, "PUSH_AFTER="+head)
+				log, err := cmd.CombinedOutput()
+				if err != nil {
+					t.Fatalf("ref type %s (bash %v): the step failed: %v\n%s", c.refType, shell, err, log)
+				}
+				got, _ := os.ReadFile(out)
+				if f := strings.Fields(string(got)); len(f) != 1 || f[0] != c.want {
+					t.Errorf("documentation-only push, ref type %s (bash %v): GITHUB_OUTPUT = %q, want exactly %s\n%s",
+						c.refType, shell, got, c.want, log)
+				}
+				if c.refType == "tag" && !strings.Contains(string(log), "Full pipeline: release tag 'v9.9.9'") {
+					t.Errorf("ref type tag (bash %v): the step did not say the tag selected the full pipeline:\n%s", shell, log)
+				}
 			}
 		}
 	})
@@ -133,20 +125,58 @@ func evidenceJob(t *testing.T, wf ciWorkflow) (string, ciJob) {
 	return id, wf.Jobs[id]
 }
 
+// evidenceVerdict returns the evidence job's verdict step.
+func evidenceVerdict(t *testing.T) (ciStep, string) {
+	t.Helper()
+	wf := readGoCI(t)
+	_, job := evidenceJob(t, wf)
+	gatesID := ""
+	for id, j := range wf.Jobs {
+		if j.Name == requiredCheck {
+			gatesID = id
+		}
+	}
+	for _, s := range job.Steps {
+		if s.Env["GATES"] != "" {
+			return s, gatesID
+		}
+	}
+	t.Fatal("the evidence job has no step that reads the needed jobs' results")
+	return ciStep{}, ""
+}
+
+var goodEvidence = map[string]string{"CHANGES": "success", "GO": "true", "CHECKS": "success",
+	"SERVER": "success", "DOCS": "skipped", "GATES": "success"}
+
+func runEvidenceVerdict(t *testing.T, script string, env map[string]string) (int, string) {
+	t.Helper()
+	cmd := exec.Command("bash", "-e", "-c", script)
+	cmd.Env = append(os.Environ(), "GITHUB_SHA=0123456789abcdef")
+	for k, v := range env {
+		cmd.Env = append(cmd.Env, k+"="+v)
+	}
+	out, err := cmd.CombinedOutput()
+	if err == nil {
+		return 0, string(out)
+	}
+	exit, ok := err.(*exec.ExitError)
+	if !ok {
+		t.Fatalf("run the evidence step: %v", err)
+	}
+	return exit.ExitCode(), string(out)
+}
+
 // @ac AC-34
-// AC-34: the evidence job succeeds only when the whole full pipeline did.
+// AC-34: go-ci.yml has exactly one "Full test evidence" job. It needs every
+// job of the full pipeline, runs under always() on the full path only, and
+// sets no continue-on-error. Its verdict step binds each needed result and
+// the path verdict, and passes for a complete, successful full pipeline.
 func TestCIGates_FullTestEvidenceJobRequiresTheFullPipeline(t *testing.T) {
 	t.Run("release-ci-gates/AC-34", func(t *testing.T) {
 		haveTool(t, "bash")
 		wf := readGoCI(t)
 		_, job := evidenceJob(t, wf)
-
-		gatesID := ""
-		for id, j := range wf.Jobs {
-			if j.Name == requiredCheck {
-				gatesID = id
-			}
-		}
+		verdict, gatesID := evidenceVerdict(t)
 		for _, need := range []string{"changes", "checks", "server-tests", "docs-tests", gatesID} {
 			if !contains(job.needs(), need) {
 				t.Errorf("%q does not need %q (needs %v)", evidenceJobName, need, job.needs())
@@ -158,17 +188,10 @@ func TestCIGates_FullTestEvidenceJobRequiresTheFullPipeline(t *testing.T) {
 		if job.Continue != nil {
 			t.Errorf("%q sets continue-on-error", evidenceJobName)
 		}
-		var verdict *ciStep
-		for i, s := range job.Steps {
+		for _, s := range job.Steps {
 			if s.Continue != nil {
 				t.Errorf("step %q sets continue-on-error", s.Name)
 			}
-			if s.Env["GATES"] != "" {
-				verdict = &job.Steps[i]
-			}
-		}
-		if verdict == nil {
-			t.Fatal("the evidence job has no step that reads the needed jobs' results")
 		}
 		wantEnv := map[string]string{
 			"CHANGES": "${{ needs.changes.result }}",
@@ -183,36 +206,49 @@ func TestCIGates_FullTestEvidenceJobRequiresTheFullPipeline(t *testing.T) {
 				t.Errorf("verdict env %s = %q, want %q", k, verdict.Env[k], v)
 			}
 		}
+		exit, out := runEvidenceVerdict(t, verdict.Run, goodEvidence)
+		if exit != 0 {
+			t.Fatalf("a complete, successful full pipeline: exit %d, want 0\n%s", exit, out)
+		}
+		if !strings.Contains(out, "full test evidence: every full-path job succeeded on 0123456789abcdef") {
+			t.Errorf("the success line does not name the commit:\n%s", out)
+		}
+	})
+}
 
-		good := map[string]string{"CHANGES": "success", "GO": "true", "CHECKS": "success",
-			"SERVER": "success", "DOCS": "skipped", "GATES": "success"}
-		run := func(env map[string]string) bool {
-			cmd := exec.Command("bash", "-e", "-c", verdict.Run)
-			cmd.Env = append(os.Environ(), "GITHUB_SHA=0123456789abcdef")
-			for k, v := range env {
-				cmd.Env = append(cmd.Env, k+"="+v)
+// @ac AC-119
+// AC-119: the evidence step fails with exit 1 for every other result, and
+// its error names the job that was not as required. Each needed result is
+// set in turn to every other value, and the path verdict to anything but
+// true.
+func TestCIGates_FullTestEvidenceFailsWithoutTheFullPipeline(t *testing.T) {
+	t.Run("release-ci-gates/AC-119", func(t *testing.T) {
+		haveTool(t, "bash")
+		verdict, _ := evidenceVerdict(t)
+		label := map[string]string{"CHANGES": "changes", "GO": "go", "CHECKS": "checks", "SERVER": "server-tests",
+			"DOCS": "docs-tests", "GATES": "gates"}
+		for _, k := range sortedKeys(goodEvidence) {
+			values := []string{"failure", "cancelled", "skipped", "success", ""}
+			if k == "GO" {
+				values = []string{"false", "maybe", "", "TRUE"}
 			}
-			return cmd.Run() == nil
-		}
-		if !run(good) {
-			t.Fatal("the evidence step failed for a complete, successful full pipeline")
-		}
-		for k := range good {
-			for _, bad := range []string{"failure", "cancelled", "skipped", "success", ""} {
-				if bad == good[k] {
+			for _, bad := range values {
+				if bad == goodEvidence[k] {
 					continue
 				}
 				env := map[string]string{}
-				for kk, vv := range good {
+				for kk, vv := range goodEvidence {
 					env[kk] = vv
 				}
 				env[k] = bad
-				if k == "GO" {
-					env[k] = map[string]string{"failure": "false", "cancelled": "maybe", "skipped": "",
-						"success": "TRUE", "": ""}[bad]
+				exit, out := runEvidenceVerdict(t, verdict.Run, env)
+				if exit != 1 {
+					t.Errorf("%s=%q: exit %d, want 1\n%s", k, bad, exit, out)
+					continue
 				}
-				if run(env) {
-					t.Errorf("the evidence step passed with %s=%q; only the complete full pipeline is evidence", k, env[k])
+				want := "::error::" + label[k] + " is '" + bad + "', want '" + goodEvidence[k] + "'"
+				if !strings.Contains(out, want) {
+					t.Errorf("%s=%q: output does not say %q:\n%s", k, bad, want, out)
 				}
 			}
 		}
