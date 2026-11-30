@@ -1,7 +1,7 @@
 spec:
   id: release-ci-gates
   title: CI quality + security gates
-  version: "1.65.0"
+  version: "1.66.0"
   status: approved
   tier: 1
 
@@ -2467,19 +2467,16 @@ spec:
     - id: AC-52
       description: >-
         v1.30.0. The alert triage workflow, parsed as YAML, triggers on
-        pull_request and workflow_dispatch and nothing else, sets no
-        workflow-level permissions, and its assessment job has exactly
-        `contents: read` and `security-events: read`. Only the auto-fix job
-        may write contents or pull requests, and only the two issue jobs may
-        write issues. The assessment job's `if`, evaluated as a GitHub
-        expression, runs for a manual dispatch and for a pull request
-        Dependabot opened and triggered, and skips a pull request from
-        anyone else, one Dependabot opened that someone else updated, one
-        someone else opened that Dependabot updated, and the schedule. Every
-        other job needs the assessment job and has no status function in its
-        condition, so it is skipped with it.
+        pull_request and workflow_dispatch and nothing else. Until v1.66.0
+        this criterion also held the permissions, the assessment job's
+        condition and the other jobs' dependence on it; those are AC-183 to
+        AC-185.
       priority: critical
       references_constraints: [C-27]
+      inputs:
+        file: .github/workflows/claude-code-alerts.yml
+      expected_output:
+        triggers: [pull_request, workflow_dispatch]
     - id: AC-53
       description: >-
         v1.30.0. The alert triage workflow, run end to end by bash with the
@@ -5103,3 +5100,64 @@ spec:
           id_zero: "Error: alert_id must be a number"
           id_negative: "Error: alert_id must be a number"
           unknown_type: "Error: alert_type must be codeql or dependabot"
+    # v1.66.0. Split out of AC-52, one outcome each.
+    - id: AC-183
+      description: >-
+        v1.66.0. The alert triage workflow sets `permissions: {}` at the
+        workflow level, every job has its own permissions mapping (read-all
+        and write-all are refused), the assessment job has exactly
+        contents: read and security-events: read, only the auto-fix job may
+        write contents or pull requests, and only the two issue jobs may
+        write issues.
+      priority: critical
+      references_constraints: [C-27]
+      inputs:
+        file: .github/workflows/claude-code-alerts.yml
+      expected_output:
+        workflow_permissions: {}
+        jobs_without_a_block: 0
+        risk-assessment: {contents: read, security-events: read}
+        may_write:
+          contents: [auto-fix-low-risk]
+          pull-requests: [auto-fix-low-risk]
+          issues: [claude-code-fix, human-review-required]
+    - id: AC-184
+      description: >-
+        v1.66.0. The assessment job's `if`, evaluated as a GitHub expression,
+        runs for a manual dispatch and for a pull request Dependabot opened
+        and triggered, and skips each other case below.
+      priority: critical
+      references_constraints: [C-27]
+      inputs:
+        cases:
+          manual_dispatch: {event_name: workflow_dispatch, actor: maintainer}
+          dependabot_pull_request: {event_name: pull_request, actor: "dependabot[bot]", opened_by: "dependabot[bot]"}
+          ordinary_pull_request: {event_name: pull_request, actor: contributor, opened_by: contributor}
+          dependabot_pr_updated_by_someone_else: {event_name: pull_request, actor: contributor, opened_by: "dependabot[bot]"}
+          someone_elses_pr_updated_by_dependabot: {event_name: pull_request, actor: "dependabot[bot]", opened_by: contributor}
+          schedule: {event_name: schedule, actor: maintainer}
+      expected_output:
+        runs:
+          manual_dispatch: true
+          dependabot_pull_request: true
+          ordinary_pull_request: false
+          dependabot_pr_updated_by_someone_else: false
+          someone_elses_pr_updated_by_dependabot: false
+          schedule: false
+    - id: AC-185
+      description: >-
+        v1.66.0. Every job of the alert triage workflow other than the
+        assessment needs the assessment job and has no status function
+        (always, failure, cancelled, success) in its `if`, matched in any
+        letter case, so it is skipped when the assessment is. Until v1.66.0
+        the match was case-sensitive, so `Always()` passed; GitHub is
+        understood to match function names without regard to case, and the
+        case-insensitive match costs nothing if it does not.
+      priority: high
+      references_constraints: [C-27]
+      inputs:
+        file: .github/workflows/claude-code-alerts.yml
+        jobs: [auto-fix-low-risk, claude-code-fix, human-review-required]
+      expected_output:
+        needs_risk_assessment: true
+        status_functions_in_if: 0

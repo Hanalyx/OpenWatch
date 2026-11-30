@@ -759,6 +759,8 @@ func needsList(n yaml.Node) []string {
 }
 
 // @ac AC-52
+// AC-52: the alert triage workflow triggers on pull_request and
+// workflow_dispatch and nothing else.
 func TestCIGates_AlertTriageRunsOnlyForItsEvents(t *testing.T) {
 	t.Run("release-ci-gates/AC-52", func(t *testing.T) {
 		w := readWorkflow(t, "claude-code-alerts.yml")
@@ -771,7 +773,17 @@ func TestCIGates_AlertTriageRunsOnlyForItsEvents(t *testing.T) {
 		if strings.Join(triggers, ",") != "pull_request,workflow_dispatch" {
 			t.Errorf("claude-code-alerts.yml triggers on %v; want pull_request and workflow_dispatch only", triggers)
 		}
+	})
+}
 
+// @ac AC-183
+// AC-183: the alert triage workflow sets no workflow-level permissions,
+// every job has its own block, the assessment job has exactly contents: read
+// and security-events: read, only the auto-fix job may write contents or pull
+// requests, and only the two issue jobs may write issues.
+func TestCIGates_AlertTriagePermissionsAreScoped(t *testing.T) {
+	t.Run("release-ci-gates/AC-183", func(t *testing.T) {
+		w := readWorkflow(t, "claude-code-alerts.yml")
 		if w.Permissions.Kind != yaml.MappingNode || len(w.Permissions.Content) != 0 {
 			t.Errorf("claude-code-alerts.yml must set `permissions: {}` at the workflow level; a job left without its own block would inherit the rest")
 		}
@@ -799,7 +811,20 @@ func TestCIGates_AlertTriageRunsOnlyForItsEvents(t *testing.T) {
 		if len(got) != 2 || got["contents"] != "read" || got["security-events"] != "read" {
 			t.Errorf("risk-assessment permissions = %v, want exactly contents: read and security-events: read", got)
 		}
+	})
+}
 
+// @ac AC-184
+// AC-184: the assessment job's if, evaluated as a GitHub expression, runs for
+// a manual dispatch and for a pull request Dependabot opened and triggered,
+// and skips every other case below.
+func TestCIGates_AlertAssessmentRunsOnlyForDependabotOrDispatch(t *testing.T) {
+	t.Run("release-ci-gates/AC-184", func(t *testing.T) {
+		w := readWorkflow(t, "claude-code-alerts.yml")
+		assess, ok := w.Jobs["risk-assessment"]
+		if !ok {
+			t.Fatal("claude-code-alerts.yml has no risk-assessment job")
+		}
 		dependabot := "dependabot[bot]"
 		for _, c := range []struct {
 			name             string
@@ -825,7 +850,17 @@ func TestCIGates_AlertTriageRunsOnlyForItsEvents(t *testing.T) {
 			}
 		}
 
-		status := regexp.MustCompile(`\b(always|failure|cancelled|success)\s*\(`)
+	})
+}
+
+// @ac AC-185
+// AC-185: every other job of the alert triage workflow needs the assessment
+// job and has no status function in its if, in any letter case, so it is
+// skipped when the assessment is.
+func TestCIGates_AlertJobsAreSkippedWithTheAssessment(t *testing.T) {
+	t.Run("release-ci-gates/AC-185", func(t *testing.T) {
+		w := readWorkflow(t, "claude-code-alerts.yml")
+		status := regexp.MustCompile(`(?i)\b(always|failure|cancelled|success)\s*\(`)
 		for jn, job := range w.Jobs {
 			if jn == "risk-assessment" {
 				continue
