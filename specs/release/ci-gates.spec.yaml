@@ -1,7 +1,7 @@
 spec:
   id: release-ci-gates
   title: CI quality + security gates
-  version: "1.67.0"
+  version: "1.68.0"
   status: approved
   tier: 1
 
@@ -2526,23 +2526,28 @@ spec:
           dispatch_code_scanning_without_severity: "Error: the alert is incomplete or not open; it is not assessed"
     - id: AC-54
       description: >-
-        v1.35.0. The real-host gates, run by `scripts/test_release_status.py`
-        under `python3 -S` (classes RealHostGates and RealHostManifest). A tag
-        before 0.8.7 reports each gate N/A, naming C-28, without reading the
-        previous release. v0.9.0 and v0.9.0-rc.1 need all four tested
-        platforms. v0.8.7 needs `rhel9` and one of `ubuntu2404` or `debian12`,
-        and an AlmaLinux host does not satisfy the RHEL group. A host reporting
-        ID rocky, almalinux, ol or centos fails the RHEL platform, and so do a
-        wrong VERSION_ID (8.10, 10.0, 90) and a missing or empty host. 24.10
-        does not match 24.04. A mismatched artifact name or digest is STALE. An
-        upgrade from any version but the previous published release fails, an
-        undeterminable previous release is ERROR, and no previous release is
-        N/A. An install attestation never satisfies U3. A manifest error is
-        ERROR. The shipped manifest declares I3 and U3 blocking, `applies_from`
-        0.8.7, a host identity on every tested platform with `rhel9` at ID
-        rhel, and patch groups of RHEL and of Debian-family platforms.
+        v1.35.0. A tag before 0.8.7 reports each real-host gate, I3 and U3,
+        N/A, naming C-28 and v0.8.7, without reading the previous release.
+        Release tags parse to a version, a pre-release to its release, and
+        anything else to none. The cases live in scripts/test_release_status.py, run under python3 -S, class
+        RealHostGates. Until v1.68.0 this criterion held every real-host
+        outcome; those are AC-191 to AC-201. The old test counted the cases by
+        class and searched the runbook with line breaks fixed in place: ten
+        cases checked a verdict without its note, a changed N/A value passed,
+        moving the patch scope out of Stage 3 passed, and a rewrap failed it.
       priority: critical
       references_constraints: [C-28]
+      inputs:
+        gates: [I3, U3]
+        tag: v0.8.6
+        parse_cases:
+          valid: {"v0.9.0": [0, 9, 0], "v0.9.0-rc.1": [0, 9, 0], "0.8.7": [0, 8, 7]}
+          invalid: ["v0.9", "v0.9.0.1", "release-1", "", null, "v0.9.0 "]
+      expected_output:
+        verdict: N/A
+        note_contains: [release-ci-gates C-28, v0.8.7]
+        previous_release_lookups: 0
+        invalid_parse: none
     # v1.38.0. One outcome per criterion: AC-01, AC-03, AC-04 and AC-05 describe
     # the passing run, and AC-55 to AC-58 describe the failing run of the same
     # target. An exit_code of 2 is the status GNU make returns to its caller
@@ -5265,3 +5270,195 @@ spec:
         exit_code: 1
         output_contains: "Error: no assessed alert; not approving"
         gh_calls: 0
+    # v1.68.0. Split out of AC-54, one outcome each. The cases live in
+    # scripts/test_release_status.py, run under python3 -S; each Go test names the ones it needs.
+    - id: AC-191
+      description: >-
+        v1.68.0. A minor release and its candidates, v0.9.0 and v0.9.0-rc.1,
+        need a real host of all four tested platforms. Each platform without
+        one is MISSING, naming it, and all four pass.
+      priority: critical
+      references_constraints: [C-28]
+      inputs:
+        gate: I3
+        cases:
+          v0_9_0_none: {tag: v0.9.0, hosts: []}
+          v0_9_0_all: {tag: v0.9.0, hosts: [rhel9, el10, ubuntu2404, debian12]}
+          v0_9_0_three: {tag: v0.9.0, hosts: [rhel9, el10, ubuntu2404]}
+          rc_two: {tag: v0.9.0-rc.1, hosts: [rhel9, ubuntu2404]}
+      expected_output:
+        rows: ["Fresh install on a real host [rhel9]", "Fresh install on a real host [el10]", "Fresh install on a real host [ubuntu2404]", "Fresh install on a real host [debian12]"]
+        v0_9_0_none: {verdicts: [MISSING, MISSING, MISSING, MISSING], first_note: no host-clean-install attestation from a real rhel9 host}
+        v0_9_0_all: {verdicts: [PASS, PASS, PASS, PASS]}
+        v0_9_0_three: {verdicts: [PASS, PASS, PASS, MISSING]}
+        rc_two: {verdicts: [PASS, MISSING, PASS, MISSING], notes_contain: [a real el10 host, a real debian12 host]}
+    - id: AC-192
+      description: >-
+        v1.68.0. A patch release, v0.8.7, needs rhel9 and one of ubuntu2404 or
+        debian12. An AlmaLinux host does not satisfy the RHEL group, and a
+        wrong attestation in a group fails it rather than counting as absent.
+      priority: critical
+      references_constraints: [C-28]
+      inputs:
+        gate: I3
+        tag: v0.8.7
+        cases:
+          rhel_and_debian: [rhel9, debian12]
+          alma_and_ubuntu: [el10, ubuntu2404]
+          ubuntu_reporting_debian: [rhel9, "ubuntu2404 reporting ID=debian"]
+      expected_output:
+        rows: ["Fresh install on a real host [rhel9]", "Fresh install on a real host [ubuntu2404 or debian12]"]
+        rhel_and_debian: {verdicts: [PASS, PASS]}
+        alma_and_ubuntu: {rhel9: MISSING, note: no host-clean-install attestation from a real rhel9 host}
+        ubuntu_reporting_debian: {group_2: FAIL, note: "reports ID='debian'; ubuntu2404 needs ID='ubuntu'"}
+    - id: AC-193
+      description: >-
+        v1.68.0. A real host must report the platform it stands for. Each case
+        below FAILs and names what the host reported.
+      priority: critical
+      references_constraints: [C-28]
+      inputs:
+        gate: I3
+        tag: v0.8.7
+        cases:
+          rebuild_ids: {platform: rhel9, os_id: [rocky, almalinux, ol, centos]}
+          wrong_version: {platform: rhel9, version_id: ["8.10", "10.0", "90", "", null]}
+          ubuntu_24_10: {platform: ubuntu2404, version_id: "24.10"}
+          no_host_name: {host: ["", "  ", null, 7]}
+      expected_output:
+        verdict: FAIL
+        note_contains:
+          rebuild_ids: "needs ID='rhel'"
+          wrong_version: "reports VERSION_ID=<value>; rhel9 needs 9"
+          ubuntu_24_10: "reports VERSION_ID='24.10'; ubuntu2404 needs 24.04"
+          no_host_name: no host named
+    - id: AC-194
+      description: >-
+        v1.68.0. A real-host attestation whose artifact digest, or artifact
+        name, is not in the candidate's SHA256SUMS is STALE.
+      priority: high
+      references_constraints: [C-28, C-19]
+      inputs:
+        tag: v0.8.7
+        cases:
+          other_digest: {platform: rhel9, artifact_sha256: another digest}
+          other_name: {platform: rhel9, artifact: openwatch-0.8.7-1.x86_64.rpm}
+      expected_output:
+        verdict: STALE
+        note_contains: "names an artifact in this candidate's SHA256SUMS"
+    - id: AC-195
+      description: >-
+        v1.68.0. An upgrade passes only from the previous published release,
+        recorded as upgraded_from without the v; any other starting version
+        fails, naming the previous release.
+      priority: critical
+      references_constraints: [C-28]
+      inputs:
+        gate: U3
+        tag: v0.8.7
+        previous_release: v0.8.6
+        upgraded_from: ["0.8.6", "0.8.4", "v0.8.6", "", null]
+      expected_output:
+        "0.8.6": PASS
+        others: {verdict: FAIL, note_contains: "previous published release is '0.8.6'"}
+        previous_release_lookups: 1
+    - id: AC-196
+      description: >-
+        v1.68.0. When the previous published release cannot be determined,
+        each upgrade gate is ERROR, saying so.
+      priority: high
+      references_constraints: [C-28]
+      inputs:
+        gate: U3
+        tag: v0.8.7
+        previous_release: [unknown, not-a-version]
+      expected_output:
+        verdict: ERROR
+        note_contains: cannot determine the previous published release
+    - id: AC-197
+      description: >-
+        v1.68.0. With no published release before the candidate, each upgrade
+        gate is N/A, saying so.
+      priority: high
+      references_constraints: [C-28]
+      inputs:
+        gate: U3
+        tag: v0.8.7
+        previous_release: none
+      expected_output:
+        verdict: N/A
+        note_contains: no published release precedes this candidate
+    - id: AC-198
+      description: >-
+        v1.68.0. An install attestation never satisfies U3, and an install
+        gate never reads the previous release.
+      priority: high
+      references_constraints: [C-28]
+      inputs:
+        tag: v0.8.7
+        attestations: host-clean-install for rhel9 and debian12
+      expected_output:
+        U3: {verdict: MISSING, note_contains: no host-upgrade attestation from a real rhel9 host}
+        I3_previous_release_lookups: 0
+    - id: AC-199
+      description: >-
+        v1.68.0. A broken real-host manifest, a platform without a host
+        identity, or a tag that is not vX.Y.Z is ERROR with its cause, never a
+        pass; and evaluate() dispatches the real-host kind to these rules.
+      priority: critical
+      references_constraints: [C-28]
+      inputs:
+        cases:
+          patch_group_names_an_unknown_platform: {patch_groups: [[rhel9], [fedora]]}
+          applies_from_not_a_version: {applies_from: soon}
+          no_patch_groups: {patch_groups: []}
+          empty_patch_group: {patch_groups: [[]]}
+          tag_not_a_version: {tag: latest}
+          platform_without_identity: {platform: rhel9, host: absent}
+      expected_output:
+        verdict: ERROR
+        note_contains:
+          patch_group_names_an_unknown_platform: "patch group ['fedora'] names no tested platform"
+          applies_from_not_a_version: applies_from is not a version
+          no_patch_groups: declares no patch_groups
+          empty_patch_group: patch group [] names no tested platform
+          tag_not_a_version: "'latest' is not a vX.Y.Z tag"
+          platform_without_identity: rhel9 declares no [platform.host] identity
+    - id: AC-200
+      description: >-
+        v1.68.0. The shipped release/gates.toml declares I3 and U3 as blocking
+        real-host gates, applies_from 0.8.7, a host identity on every tested
+        platform with rhel9 at ID rhel, and patch groups of RHEL and of
+        Debian-family platforms. The cases live in scripts/test_release_status.py, run under python3 -S, class
+        RealHostManifest.
+      priority: high
+      references_constraints: [C-28]
+      inputs:
+        file: release/gates.toml
+      expected_output:
+        I3: {evidence: real-host, kind: host-clean-install, blocking: true}
+        U3: {evidence: real-host, kind: host-upgrade, blocking: true}
+        applies_from: [0, 8, 7]
+        tested_platforms: [rhel9, el10, ubuntu2404, debian12]
+        rhel9_os_id: rhel
+        patch_groups: [[rhel9], Debian-family platforms, package deb]
+    - id: AC-201
+      description: >-
+        v1.68.0. Stage 3 of `docs/runbooks/RELEASING.md`, read with white space
+        folded, tells the operator which real hosts each release type needs,
+        that the RHEL host must report ID=rhel, which attestation kinds and
+        fields to record, and that v0.8.6 and earlier report I3 and U3 as N/A.
+      priority: high
+      references_constraints: [C-28]
+      inputs:
+        file: docs/runbooks/RELEASING.md
+        section: "## Stage 3: Verification gate (every candidate, GA included)"
+      expected_output:
+        section_says:
+          - "**Which real hosts (gates I3 and U3, `release-ci-gates` C-28).**"
+          - "A release `vX.Y.0`, and each of its `-rc.N` candidates, needs a real host of every tested platform: RHEL 9, AlmaLinux 10, Ubuntu 24.04 LTS and Debian 12."
+          - "A patch release `vX.Y.Z` needs one RHEL 9 host and one Ubuntu 24.04 or Debian 12 host."
+          - "The RHEL host must be RHEL itself, `ID=rhel` in `/etc/os-release`."
+          - "`kind`: `host-clean-install` or `host-upgrade`;"
+          - "for an upgrade, `upgraded_from`: the previous release's version"
+          - v0.8.6 and earlier report I3 and U3 as N/A

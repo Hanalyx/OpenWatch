@@ -2403,8 +2403,9 @@ class RealHostGates(unittest.TestCase):
 
     def test_a_release_candidate_of_a_minor_release_needs_all_four(self):
         rows, _ = rh_rows(INSTALL, "v0.9.0-rc.1", [host_att("rhel9"), host_att("ubuntu2404")])
-        self.assertEqual(len(rows), 4)
-        self.assertEqual([r[2] for r in rows].count(rs.MISSING), 2)
+        self.assertEqual([r[2] for r in rows], [rs.PASS, rs.MISSING, rs.PASS, rs.MISSING])
+        self.assertIn("no host-clean-install attestation from a real el10 host", rows[1][3])
+        self.assertIn("no host-clean-install attestation from a real debian12 host", rows[3][3])
 
     def test_a_patch_release_needs_rhel_and_one_debian_family_host(self):
         rows, _ = rh_rows(INSTALL, "v0.8.7", [host_att("rhel9"), host_att("debian12")])
@@ -2419,6 +2420,7 @@ class RealHostGates(unittest.TestCase):
     def test_an_almalinux_host_does_not_stand_in_for_rhel_on_a_patch(self):
         rows, _ = rh_rows(INSTALL, "v0.8.7", [host_att("el10"), host_att("ubuntu2404")])
         self.assertEqual(rows[0][2], rs.MISSING)
+        self.assertIn("no host-clean-install attestation from a real rhel9 host", rows[0][3])
 
     def test_a_rebuild_reporting_another_id_cannot_satisfy_rhel(self):
         for os_id in ("rocky", "almalinux", "ol", "centos"):
@@ -2434,9 +2436,11 @@ class RealHostGates(unittest.TestCase):
                 rows, _ = rh_rows(INSTALL, "v0.8.7",
                                   [host_att("rhel9", os_version_id=ver), host_att("debian12")])
                 self.assertEqual(rows[0][2], rs.FAIL)
+                self.assertIn(f"reports VERSION_ID={ver!r}; rhel9 needs 9", rows[0][3])
         rows, _ = rh_rows(INSTALL, "v0.8.7",
                           [host_att("ubuntu2404", os_version_id="24.10")])
         self.assertEqual(rows[1][2], rs.FAIL, "24.04 is a release, not a prefix")
+        self.assertIn("reports VERSION_ID='24.10'; ubuntu2404 needs 24.04", rows[1][3])
 
     def test_a_real_host_attestation_names_the_host(self):
         for host in ("", "  ", None, 7):
@@ -2450,15 +2454,18 @@ class RealHostGates(unittest.TestCase):
         rows, _ = rh_rows(INSTALL, "v0.8.7",
                           [host_att("rhel9", artifact_sha256=OTHER_SHA), host_att("debian12")])
         self.assertEqual(rows[0][2], rs.STALE)
+        self.assertIn("names an artifact in this candidate's SHA256SUMS", rows[0][3])
         rows, _ = rh_rows(INSTALL, "v0.8.7",
                           [host_att("rhel9", artifact="openwatch-0.8.7-1.x86_64.rpm"),
                            host_att("debian12")])
         self.assertEqual(rows[0][2], rs.STALE, "the name and digest are one fact")
+        self.assertIn("names an artifact in this candidate's SHA256SUMS", rows[0][3])
 
     def test_a_wrong_attestation_outranks_an_absent_one_in_a_group(self):
         rows, _ = rh_rows(INSTALL, "v0.8.7",
                           [host_att("rhel9"), host_att("ubuntu2404", os_id="debian")])
         self.assertEqual(rows[1][2], rs.FAIL)
+        self.assertIn("reports ID='debian'; ubuntu2404 needs ID='ubuntu'", rows[1][3])
 
     def test_an_upgrade_starts_from_the_previous_published_release(self):
         atts = [host_att("rhel9", "host-upgrade"), host_att("debian12", "host-upgrade")]
@@ -2474,19 +2481,24 @@ class RealHostGates(unittest.TestCase):
 
     def test_an_unknown_previous_release_fails_closed(self):
         atts = [host_att("rhel9", "host-upgrade"), host_att("debian12", "host-upgrade")]
+        unknown = "cannot determine the previous published release"
         rows, _ = rh_rows(UPGRADE, "v0.8.7", atts, previous=None)
         self.assertEqual({r[2] for r in rows}, {rs.ERROR})
+        self.assertTrue(all(unknown in r[3] for r in rows), rows)
         rows, _ = rh_rows(UPGRADE, "v0.8.7", atts, previous=("not-a-version", "c" * 40))
         self.assertEqual({r[2] for r in rows}, {rs.ERROR})
+        self.assertTrue(all(unknown in r[3] for r in rows), rows)
 
     def test_no_previous_release_makes_the_upgrade_not_applicable(self):
         atts = [host_att("rhel9", "host-upgrade"), host_att("debian12", "host-upgrade")]
         rows, _ = rh_rows(UPGRADE, "v0.8.7", atts, previous=())
         self.assertEqual({r[2] for r in rows}, {rs.NA})
+        self.assertTrue(all("no published release precedes this candidate" in r[3] for r in rows), rows)
 
     def test_an_install_attestation_never_proves_an_upgrade(self):
         rows, _ = rh_rows(UPGRADE, "v0.8.7", [host_att("rhel9"), host_att("debian12")])
         self.assertEqual({r[2] for r in rows}, {rs.MISSING})
+        self.assertIn("no host-upgrade attestation from a real rhel9 host", rows[0][3])
         rows, calls = rh_rows(INSTALL, "v0.8.7", [host_att("rhel9")])
         self.assertEqual(calls, 0, "an install gate never reads the previous release")
 
@@ -2495,22 +2507,26 @@ class RealHostGates(unittest.TestCase):
         gates["real_host"]["patch_groups"] = [["rhel9"], ["fedora"]]
         rows, _ = rh_rows(INSTALL, "v0.8.7", [host_att("rhel9")], gates=gates)
         self.assertEqual([r[2] for r in rows], [rs.ERROR])
-        for broken in ({"applies_from": "soon", "patch_groups": [["rhel9"]]},
-                       {"applies_from": "0.8.7", "patch_groups": []},
-                       {"applies_from": "0.8.7", "patch_groups": [[]]}):
+        self.assertIn("patch group ['fedora'] names no tested platform", rows[0][3])
+        for broken, why in (({"applies_from": "soon", "patch_groups": [["rhel9"]]}, "applies_from is not a version"),
+                            ({"applies_from": "0.8.7", "patch_groups": []}, "declares no patch_groups"),
+                            ({"applies_from": "0.8.7", "patch_groups": [[]]}, "patch group [] names no tested platform")):
             with self.subTest(rule=broken):
                 gates = rh_gates()
                 gates["real_host"] = broken
                 rows, _ = rh_rows(INSTALL, "v0.8.7", [host_att("rhel9")], gates=gates)
                 self.assertEqual([r[2] for r in rows], [rs.ERROR])
+                self.assertIn(why, rows[0][3])
         rows, _ = rh_rows(INSTALL, "latest", [])
         self.assertEqual([r[2] for r in rows], [rs.ERROR])
+        self.assertIn("'latest' is not a vX.Y.Z tag", rows[0][3])
 
     def test_a_platform_without_a_host_identity_is_an_error(self):
         gates = rh_gates()
         del gates["platform"][0]["host"]
         rows, _ = rh_rows(INSTALL, "v0.8.7", [host_att("rhel9")], gates=gates)
         self.assertEqual(rows[0][2], rs.ERROR)
+        self.assertIn("rhel9 declares no [platform.host] identity", rows[0][3])
 
     def test_evaluate_dispatches_the_real_host_kind(self):
         # The branch in evaluate() is wired: an unknown kind would say so. A
