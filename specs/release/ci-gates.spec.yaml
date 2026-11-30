@@ -1,7 +1,7 @@
 spec:
   id: release-ci-gates
   title: CI quality + security gates
-  version: "1.48.0"
+  version: "1.49.0"
   status: approved
   tier: 1
 
@@ -2009,19 +2009,30 @@ spec:
         failure_report_calls: 0
     - id: AC-30
       description: >-
-        scripts/check-doc-stream.py passes on a stream with a passing package
-        result, a passing test and only permitted skips, and labels the result
-        partial. It fails, naming the problem, for a missing, empty, non-JSON or
-        non-object stream; zero or two package results, a failed one, or another
-        package; a build failure; a failed test; no passing test; a skip with no
-        message or any message outside the permitted set, including a missing
-        database or tool; and a permitted message that is not the skipped test's
-        own last logged line. Every permitted message appears as a t.Skip literal
-        in packaging/tests. In go-ci.yml the aggregate job fetches the
-        documentation results by exact name and runs this check on the
-        documentation path, without continue-on-error.
+        `scripts/check-doc-stream.py` passes a documentation stream with a
+        passing package result for packaging/tests, a passing test and only
+        permitted skips. The summary labels the run partial and counts each
+        permitted reason. Each permitted reason is accepted on its own, and a
+        permitted message logged by a test that passed is not a skip. Until
+        v1.49.0 this criterion also held every failure, the permitted
+        messages' source and the check's place in go-ci.yml. Those are
+        AC-110 to AC-112.
       priority: critical
       references_constraints: [C-18]
+      inputs:
+        command: python3 -S scripts/check-doc-stream.py --stream <file>
+        stream:
+          passed: [TestA]
+          skipped:
+            TestB: "set OPENWATCH_PACKAGING_BUILD=1 to run native package build tests (full make rpm/deb)"
+          package_result: pass
+      expected_output:
+        exit_code: 0
+        output_contains:
+          - "documentation path, PARTIAL validation of github.com/Hanalyx/openwatch/packaging/tests: 1 passed, 0 failed, 1 not run"
+          - "not run (1): set OPENWATCH_PACKAGING_BUILD=1 to run native package build tests (full make rpm/deb)"
+        each_permitted_reason_alone_exit_code: 0
+        passing_test_logging_a_permitted_message: "1 passed, 0 failed, 0 not run"
     - id: AC-31
       description: >-
         scripts/check-specter-partial.py passes fresh, well-formed results with a
@@ -3532,3 +3543,94 @@ spec:
         stream_written: /tmp/go-test-docs.json
         failure_report_calls: 1
         failure_report_arguments: ["packaging/tests (documentation path)", /tmp/go-test-docs.json]
+    # v1.49.0. Split out of AC-30. The checker is run directly on fixtures;
+    # until v1.49.0 its Python suite only asserted a non-zero exit.
+    - id: AC-110
+      description: >-
+        v1.49.0. Every way the documentation stream can be lost, broken or
+        carry a result this path does not accept fails the check with exit
+        1, and the diagnostic names the problem. A skip counts as permitted
+        only when the skipped test's own last logged line is a permitted
+        message, exactly. Each named case below is asserted. Until v1.49.0
+        no test checked the exit status: exit 2 for a failure passed.
+      priority: critical
+      references_constraints: [C-18]
+      inputs:
+        command: python3 -S scripts/check-doc-stream.py --stream <file>
+        cases:
+          missing: {stream: no file}
+          empty: {stream: blank lines only}
+          not_json: {stream: a truncated object}
+          not_an_object: {stream: "[1]"}
+          no_package_result: {package_results: 0}
+          two_package_results: {package_results: 2}
+          package_failed: {package_result: fail}
+          another_package: {package_result_for: example.com/other}
+          build_failure: {events: [build-fail, fail with FailedBuild]}
+          failed_test: {failed: [TestC]}
+          no_passing_test: {passed: []}
+          skip_without_a_message: {skipped: TestS, last_logged_line: none}
+          skip_for_a_missing_database: {skipped: TestS, last_logged_line: set OPENWATCH_TEST_DSN to run FIPS runtime test}
+          skip_for_a_missing_tool: {skipped: TestS, last_logged_line: git not available}
+          permitted_message_with_more_text: {skipped: TestS, last_logged_line: "set OPENWATCH_PACKAGING_BUILD=1 to run native package build tests (full make rpm/deb) (and more)"}
+          permitted_message_not_the_last_line: {skipped: TestS, logged: ["set OPENWATCH_PACKAGING_BUILD=1 to run native package build tests (full make rpm/deb)", git not available]}
+          permitted_message_in_another_test: {skipped: TestS, logged_by: TestA}
+      expected_output:
+        exit_code_in_every_case: 1
+        output_contains:
+          missing: is missing
+          empty: is empty
+          not_json: is not JSON
+          not_an_object: not a JSON object
+          no_package_result: want exactly one package result, got 0
+          two_package_results: want exactly one package result, got 2
+          package_failed: ended 'fail', want pass
+          another_package: this path tests only github.com/Hanalyx/openwatch/packaging/tests
+          build_failure: build failure reported
+          failed_test: "test failed: TestC"
+          no_passing_test: no test passed
+          skip_without_a_message: "TestS: (no skip message)"
+          skip_for_a_missing_database: "does not permit: TestS: set OPENWATCH_TEST_DSN to run FIPS runtime test"
+          skip_for_a_missing_tool: "does not permit: TestS: git not available"
+          permitted_message_with_more_text: "does not permit: TestS: set OPENWATCH_PACKAGING_BUILD=1 to run native package build tests (full make rpm/deb) (and more)"
+          permitted_message_not_the_last_line: "does not permit: TestS: git not available"
+          permitted_message_in_another_test: "TestS: (no skip message)"
+    - id: AC-111
+      description: >-
+        v1.49.0. The checker permits at least the native-build opt-in, and
+        every message it permits is the literal first argument of a `Skip`
+        call in the Go files of packaging/tests. The files are parsed, so a
+        message in a comment does not count. Until v1.49.0 the sources were
+        searched as text, and a skip literal that survived only in a comment
+        passed.
+      priority: critical
+      references_constraints: [C-18]
+      inputs:
+        script: scripts/check-doc-stream.py
+        names: PERMITTED
+        test_files: packaging/tests/*_test.go
+      expected_output:
+        permitted_includes: "set OPENWATCH_PACKAGING_BUILD=1 to run native package build tests (full make rpm/deb)"
+        permitted_messages_without_a_skip_call: 0
+    - id: AC-112
+      description: >-
+        v1.49.0. On the documentation path, the job behind the required check
+        fetches go-ci-docs-results by exact name into /tmp, then runs the
+        stream check on the stream the documentation job wrote, then runs the
+        partial `specter ingest` over that same stream. The check is the
+        step's only command, so a comment or an `echo` naming the script does
+        not count, and it sets no continue-on-error. Until v1.49.0 a check
+        moved after the ingest, a check on another file and an echoed command
+        all passed.
+      priority: critical
+      references_constraints: [C-18]
+      inputs:
+        file: .github/workflows/go-ci.yml
+        job: Quality + security gates
+        steps_gated_on: needs.changes.outputs.go == 'false'
+      expected_output:
+        order: [fetch go-ci-docs-results, check-doc-stream.py, specter ingest]
+        fetch_path: /tmp
+        check_command: python3 -S scripts/check-doc-stream.py --stream /tmp/go-test-docs.json
+        ingested_stream: /tmp/go-test-docs.json
+        continue_on_error_settings: 0

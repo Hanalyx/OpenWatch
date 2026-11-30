@@ -390,55 +390,8 @@ func runPythonTests(t *testing.T, script string) {
 	}
 }
 
-// @ac AC-30
-// AC-30: the documentation stream is checked as results, and only the
-// permitted skips pass.
-func TestCIGates_DocumentationStreamIsChecked(t *testing.T) {
-	t.Run("release-ci-gates/AC-30", func(t *testing.T) {
-		runPythonTests(t, "test_check_doc_stream.py")
-
-		// Each permitted message is still a literal t.Skip in packaging/tests,
-		// so an entry cannot outlive the skip it permits.
-		var src strings.Builder
-		files, _ := filepath.Glob(filepath.Join(appDir(t), "packaging", "tests", "*_test.go"))
-		for _, f := range files {
-			b, err := os.ReadFile(f)
-			if err != nil {
-				t.Fatal(err)
-			}
-			src.Write(b)
-		}
-		msgs := permittedSkips(t)
-		if len(msgs) == 0 {
-			t.Fatal("check-doc-stream.py permits no skip at all; the build opt-in at least must be permitted")
-		}
-		for _, m := range msgs {
-			if !strings.Contains(src.String(), `t.Skip("`+m+`")`) {
-				t.Errorf("permitted skip %q is not a t.Skip literal in packaging/tests", m)
-			}
-		}
-
-		gates := gatesJob(t, readGoCI(t))
-		fetched, checked := -1, -1
-		for i, s := range gates.Steps {
-			if strings.HasPrefix(s.Uses, "actions/download-artifact@") && s.With["name"] == "go-ci-docs-results" {
-				fetched = i
-				if s.If != docsGate {
-					t.Errorf("the documentation results are fetched under if %q, want %q", s.If, docsGate)
-				}
-			}
-			if strings.Contains(s.Run, "scripts/check-doc-stream.py") {
-				checked = i
-				if s.If != docsGate || s.Continue != nil || strings.Contains(s.Run, "|| true") {
-					t.Errorf("step %q must run on the documentation path and be able to fail the job", s.Name)
-				}
-			}
-		}
-		if fetched < 0 || checked < 0 || fetched > checked {
-			t.Errorf("the gates job must fetch go-ci-docs-results by name (step %d) and then check it (step %d)", fetched, checked)
-		}
-	})
-}
+// The stream check itself (AC-30, AC-110 to AC-112) is in
+// ci_gates_doc_stream_test.go.
 
 // @ac AC-31
 // AC-31: Specter takes the documentation path's results as partial: a fresh
