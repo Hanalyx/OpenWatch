@@ -19,6 +19,7 @@ directly with the inputs those functions would have returned.
 
 import contextlib
 import importlib.util
+import io
 import os
 import shutil
 import tempfile
@@ -1078,8 +1079,9 @@ class DocReviewInheritance(unittest.TestCase):
 
     def test_a_missing_prior_attestation_is_missing_evidence(self):
         problem = (rs.MISSING, "the v0.7.1 documentation review is not in release/attestations/")
-        status, _ = run_inherit(inheriting_att(FRESH, INHERIT), resolver(problem=problem))
+        status, note = run_inherit(inheriting_att(FRESH, INHERIT), resolver(problem=problem))
         self.assertEqual(status, rs.MISSING)
+        self.assertIn("the v0.7.1 documentation review is not in release/attestations/", note)
 
     def test_the_prior_review_must_still_hold_against_its_own_release(self):
         for broken, why in ((prior_att(performed_by="openwatch-agent"), "agent"),
@@ -1103,8 +1105,9 @@ class DocReviewInheritance(unittest.TestCase):
         self.assertIn("reviewed and inherited entries hash", note)
 
     def test_without_a_resolver_inheritance_is_not_accepted(self):
-        status, _ = rs.eval_doc_review(inheriting_att(FRESH, INHERIT), CAND, TAG, COMMIT, DIGESTS)
+        status, note = rs.eval_doc_review(inheriting_att(FRESH, INHERIT), CAND, TAG, COMMIT, DIGESTS)
         self.assertEqual(status, rs.ERROR)
+        self.assertIn("inherits from v0.7.1, and this evaluation cannot read the prior release's review", note)
 
     def test_a_chain_is_followed_back_to_a_full_review(self):
         # The prior itself inherits README.md from an older full review.
@@ -1130,16 +1133,17 @@ class DocReviewInheritance(unittest.TestCase):
         status, note = run_inherit(att, chain)
         self.assertEqual(status, rs.PASS, note)
 
-    def test_a_full_prior_review_is_verified_by_its_own_release_s_checker(self):
+    def test_a_verdict_the_prior_checker_accepts_stands(self):
         # The prior's original checker decides it, not today's rules: a verdict
-        # today's checker would refuse still stands if the original accepted it,
-        # and one the original refuses fails.
+        # today's checker would refuse still stands if the original accepted it.
         refused_today = prior_att(performed_by="openwatch-agent")
         status, note = run_inherit(inheriting_att(FRESH, INHERIT),
                                    resolver(prior=refused_today,
                                             p_eval=lambda a, d: (rs.PASS, "original: accepted")))
         self.assertEqual(status, rs.PASS, note)
         self.assertIn("original: accepted", note)
+
+    def test_a_verdict_the_prior_checker_refuses_fails(self):
         status, note = run_inherit(inheriting_att(FRESH, INHERIT),
                                    resolver(p_eval=lambda a, d: (rs.FAIL, "original: refused")))
         self.assertEqual(status, rs.FAIL)
@@ -1166,6 +1170,22 @@ class DocReviewInheritance(unittest.TestCase):
             mod = rs.load_tagged_checker(old)
             self.assertIsNotNone(mod)
             self.assertEqual(mod.MARK, "original")
+        finally:
+            os.chdir(cwd)
+            shutil.rmtree(repo, ignore_errors=True)
+
+    def test_a_checker_without_eval_doc_review_loads_none(self):
+        repo = Path(tempfile.mkdtemp(prefix="ow-tagged-"))
+        cwd = os.getcwd()
+        try:
+            _git(repo, "init", "-q")
+            _git(repo, "config", "user.email", "t@example.com")
+            _git(repo, "config", "user.name", "T")
+            (repo / "scripts").mkdir()
+            (repo / "scripts" / "release-status.py").write_text("MARK = 'newer'\n", encoding="utf-8")
+            _git(repo, "add", "-A")
+            _git(repo, "commit", "-qm", "a checker that cannot verify a review")
+            os.chdir(repo)
             self.assertIsNone(rs.load_tagged_checker("HEAD"),
                               "a checker without eval_doc_review cannot verify a review")
         finally:
@@ -1276,8 +1296,74 @@ class SkeletonCanInheritFromThePublishedReview(unittest.TestCase):
             self.assertEqual(parsed["inherits"]["attestation_sha256"],
                              hashlib.sha256(prior_file.read_bytes()).hexdigest())
             self.assertIn("names changed build-config.yml", out)
+            self.assertIn("# PROVISIONAL SPLIT.", out)
+            self.assertIn("There is no general waiver;", out)
+            self.assertIn("# C-22 covers only the v0.8.4 and v0.8.6 documents registered in", out)
         finally:
             shutil.rmtree(repo, ignore_errors=True)
+
+
+class AmendmentNote(unittest.TestCase):
+    """main() prints the candidate's own policy, the amendment and the checker
+    commit when D1 accepted a review under a rule the candidate's tagged
+    checker lacks (release-ci-gates C-21)."""
+
+    COMMIT = "4" * 40
+    HEAD = "5" * 40
+
+    def report(self, tagged_checker, dirty=""):
+        gates = Path(tempfile.mkdtemp(prefix="ow-gates-")) / "gates.toml"
+        gates.write_text("", encoding="utf-8")
+        saved = {n: getattr(rs, n) for n in ("GATES", "tag_commit", "evaluate", "sh", "sh_bytes",
+                                             "tagged_policy_version", "gate_definitions_differ",
+                                             "release_state")}
+
+        def fake_sh(*args, **kw):
+            if args[:3] == ("git", "rev-parse", "HEAD"):
+                return 0, self.HEAD
+            if args[:3] == ("git", "status", "--porcelain"):
+                return 0, dirty
+            raise AssertionError(args)
+        argv = sys.argv
+        out = io.StringIO()
+        try:
+            rs.GATES = gates
+            rs.tag_commit = lambda tag: self.COMMIT
+            rs.evaluate = lambda g, tag, commit, workdir=None: iter(
+                [("D1", "Documentation review", rs.PASS, f"1 inherited from v0.8.3 ({rs.DOC_INHERITANCE_RULE})")])
+            rs.sh = fake_sh
+            rs.sh_bytes = lambda *a: (0, tagged_checker)
+            rs.tagged_policy_version = lambda commit: "1.23.0"
+            rs.gate_definitions_differ = lambda commit: False
+            rs.release_state = lambda tag, info=None: "draft"
+            sys.argv = ["release-status.py", "--tag", "v0.8.4"]
+            with contextlib.redirect_stdout(out):
+                rc = rs.main()
+        finally:
+            sys.argv = argv
+            for n, v in saved.items():
+                setattr(rs, n, v)
+            shutil.rmtree(gates.parent, ignore_errors=True)
+        return rc, out.getvalue()
+
+    def test_a_later_rule_prints_the_policy_the_amendment_and_the_checker(self):
+        rc, out = self.report(b"an older checker without the rule")
+        self.assertEqual(rc, 0, out)
+        self.assertIn("NOTE: D1 used a policy amendment the candidate was not tagged under.", out)
+        self.assertIn(f"Candidate's own policy:  release-ci-gates 1.23.0 at {self.COMMIT}", out)
+        self.assertIn(f"Amendment applied:       {rs.DOC_INHERITANCE_RULE}", out)
+        self.assertIn(f"Checker commit:          {self.HEAD}\n", out)
+        self.assertNotIn("not a recordable run", out)
+
+    def test_local_changes_make_the_run_not_recordable(self):
+        rc, out = self.report(b"an older checker without the rule", dirty=" M scripts/release-status.py")
+        self.assertEqual(rc, 0, out)
+        self.assertIn(f"Checker commit:          {self.HEAD} (with local changes: not a recordable run)", out)
+
+    def test_no_note_when_the_tagged_checker_has_the_rule(self):
+        rc, out = self.report(f"DOC_INHERITANCE_RULE = \"{rs.DOC_INHERITANCE_RULE}\"".encode())
+        self.assertEqual(rc, 0, out)
+        self.assertNotIn("policy amendment", out)
 
 
 # ---- accepted documentation defects (release-ci-gates C-22, AC-41) ----
@@ -1348,6 +1434,7 @@ class DocReviewAcceptedDefects(unittest.TestCase):
         self.assertIn("not in release/doc-review-exceptions.toml", note)
         status, note = run_defect(defect_att(), exceptions={})
         self.assertEqual(status, rs.FAIL)
+        self.assertIn("exception 'x-nested' is not in release/doc-review-exceptions.toml", note)
 
     def test_the_exception_does_not_extend_to_another_candidate_document_or_version(self):
         for field, value in (("candidate_tag", "v0.8.5"), ("commit", "d" * 40),
@@ -1382,6 +1469,7 @@ class DocReviewAcceptedDefects(unittest.TestCase):
         self.assertIn("the registered scope alone is not the captain's acceptance", note)
         status, note = run_defect(defect_att(accepts=[acceptance(exception="other")]))
         self.assertEqual(status, rs.FAIL)
+        self.assertIn("no defect_acceptance entry in this attestation names 'x-nested'", note)
 
     def test_the_internal_acceptance_must_be_a_complete_human_record(self):
         for field, value, why in (("accepted_by", "openwatch-agent", "agent"),
@@ -1922,9 +2010,24 @@ class ChecksumSignatureIsVerified(unittest.TestCase):
         self.assertEqual(status, rs.FAIL)
         self.assertIn("not in security/KEYS", note)
 
+    def test_an_expired_or_revoked_key_fails_even_when_gpg_exits_0(self):
+        # gpg reports a signature that checks out but was made by an expired
+        # or a revoked key on a status line of its own, in place of GOODSIG.
+        # The note must give the reason the input warrants: "did not verify"
+        # would send the captain to look for a corrupted file. Each case
+        # checks its own reason, so a note that names only the right one
+        # still passes.
+        for token, reason in (("EXPKEYSIG", "expired"), ("REVKEYSIG", "revoked")):
+            with self.subTest(token=token):
+                status, note = rs.interpret_gpg_status(
+                    0, f"[GNUPG:] NEWSIG\n[GNUPG:] {token} 4AA0538FE239E50C Hanalyx LLC\n")
+                self.assertEqual(status, rs.FAIL)
+                self.assertIn(reason, note)
+
     def test_exit_zero_without_goodsig_is_not_a_pass(self):
-        status, _ = rs.interpret_gpg_status(0, "")
+        status, note = rs.interpret_gpg_status(0, "")
         self.assertEqual(status, rs.FAIL)
+        self.assertIn("did not verify", note)
 
     def test_missing_signature_asset_fails_before_any_download(self):
         release, blobs = draft_fixture()
@@ -2283,6 +2386,9 @@ def rh_rows(gate, tag, atts, previous=("v0.8.6", "c" * 40), gates=None):
     return rows, len(calls)
 
 
+MINOR_ROWS = [f"Fresh install on a real host [{p}]" for p in ("rhel9", "el10", "ubuntu2404", "debian12")]
+
+
 class RealHostGates(unittest.TestCase):
     def test_release_versions_parse_and_a_prerelease_is_its_release(self):
         self.assertEqual(rs.parse_release_version("v0.9.0"), (0, 9, 0))
@@ -2304,23 +2410,26 @@ class RealHostGates(unittest.TestCase):
 
     def test_a_minor_release_needs_every_tested_platform(self):
         rows, _ = rh_rows(INSTALL, "v0.9.0", [])
-        self.assertEqual([r[1] for r in rows],
-                         [f"Fresh install on a real host [{p}]"
-                          for p in ("rhel9", "el10", "ubuntu2404", "debian12")])
+        self.assertEqual([r[1] for r in rows], MINOR_ROWS)
         self.assertEqual({r[2] for r in rows}, {rs.MISSING})
         self.assertIn("no host-clean-install attestation from a real rhel9 host", rows[0][3])
 
-    def test_a_minor_release_passes_only_with_all_four(self):
-        atts = [host_att(p) for p in HOSTS]
-        rows, _ = rh_rows(INSTALL, "v0.9.0", atts)
+    def test_a_minor_release_passes_with_all_four(self):
+        rows, _ = rh_rows(INSTALL, "v0.9.0", [host_att(p) for p in HOSTS])
         self.assertEqual([r[2] for r in rows], [rs.PASS] * 4)
-        rows, _ = rh_rows(INSTALL, "v0.9.0", atts[:3])
+
+    def test_a_minor_release_missing_one_platform_reports_it(self):
+        rows, _ = rh_rows(INSTALL, "v0.9.0", [host_att(p) for p in HOSTS][:3])
+        self.assertEqual([r[1] for r in rows], MINOR_ROWS)
         self.assertEqual([r[2] for r in rows], [rs.PASS] * 3 + [rs.MISSING])
+        self.assertIn("no host-clean-install attestation from a real debian12 host", rows[3][3])
 
     def test_a_release_candidate_of_a_minor_release_needs_all_four(self):
         rows, _ = rh_rows(INSTALL, "v0.9.0-rc.1", [host_att("rhel9"), host_att("ubuntu2404")])
-        self.assertEqual(len(rows), 4)
-        self.assertEqual([r[2] for r in rows].count(rs.MISSING), 2)
+        self.assertEqual([r[1] for r in rows], MINOR_ROWS)
+        self.assertEqual([r[2] for r in rows], [rs.PASS, rs.MISSING, rs.PASS, rs.MISSING])
+        self.assertIn("no host-clean-install attestation from a real el10 host", rows[1][3])
+        self.assertIn("no host-clean-install attestation from a real debian12 host", rows[3][3])
 
     def test_a_patch_release_needs_rhel_and_one_debian_family_host(self):
         rows, _ = rh_rows(INSTALL, "v0.8.7", [host_att("rhel9"), host_att("debian12")])
@@ -2329,12 +2438,16 @@ class RealHostGates(unittest.TestCase):
                           "Fresh install on a real host [ubuntu2404 or debian12]"])
         self.assertEqual([r[2] for r in rows], [rs.PASS, rs.PASS])
         self.assertIn("deb", rows[1][3])
+
+    def test_a_patch_release_without_a_rhel_host_reports_rhel_missing(self):
         rows, _ = rh_rows(INSTALL, "v0.8.7", [host_att("ubuntu2404")])
         self.assertEqual([r[2] for r in rows], [rs.MISSING, rs.PASS])
+        self.assertIn("no host-clean-install attestation from a real rhel9 host", rows[0][3])
 
     def test_an_almalinux_host_does_not_stand_in_for_rhel_on_a_patch(self):
         rows, _ = rh_rows(INSTALL, "v0.8.7", [host_att("el10"), host_att("ubuntu2404")])
-        self.assertEqual(rows[0][2], rs.MISSING)
+        self.assertEqual([r[2] for r in rows], [rs.MISSING, rs.PASS])
+        self.assertIn("no host-clean-install attestation from a real rhel9 host", rows[0][3])
 
     def test_a_rebuild_reporting_another_id_cannot_satisfy_rhel(self):
         for os_id in ("rocky", "almalinux", "ol", "centos"):
@@ -2350,9 +2463,11 @@ class RealHostGates(unittest.TestCase):
                 rows, _ = rh_rows(INSTALL, "v0.8.7",
                                   [host_att("rhel9", os_version_id=ver), host_att("debian12")])
                 self.assertEqual(rows[0][2], rs.FAIL)
+                self.assertIn(f"reports VERSION_ID={ver!r}; rhel9 needs 9", rows[0][3])
         rows, _ = rh_rows(INSTALL, "v0.8.7",
                           [host_att("ubuntu2404", os_version_id="24.10")])
         self.assertEqual(rows[1][2], rs.FAIL, "24.04 is a release, not a prefix")
+        self.assertIn("reports VERSION_ID='24.10'; ubuntu2404 needs 24.04", rows[1][3])
 
     def test_a_real_host_attestation_names_the_host(self):
         for host in ("", "  ", None, 7):
@@ -2366,43 +2481,55 @@ class RealHostGates(unittest.TestCase):
         rows, _ = rh_rows(INSTALL, "v0.8.7",
                           [host_att("rhel9", artifact_sha256=OTHER_SHA), host_att("debian12")])
         self.assertEqual(rows[0][2], rs.STALE)
+        self.assertIn("names an artifact in this candidate's SHA256SUMS", rows[0][3])
         rows, _ = rh_rows(INSTALL, "v0.8.7",
                           [host_att("rhel9", artifact="openwatch-0.8.7-1.x86_64.rpm"),
                            host_att("debian12")])
         self.assertEqual(rows[0][2], rs.STALE, "the name and digest are one fact")
+        self.assertIn("names an artifact in this candidate's SHA256SUMS", rows[0][3])
 
     def test_a_wrong_attestation_outranks_an_absent_one_in_a_group(self):
         rows, _ = rh_rows(INSTALL, "v0.8.7",
                           [host_att("rhel9"), host_att("ubuntu2404", os_id="debian")])
-        self.assertEqual(rows[1][2], rs.FAIL)
+        self.assertEqual([r[2] for r in rows], [rs.PASS, rs.FAIL])
+        self.assertIn("reports ID='debian'; ubuntu2404 needs ID='ubuntu'", rows[1][3])
 
-    def test_an_upgrade_starts_from_the_previous_published_release(self):
+    def test_an_upgrade_from_the_previous_release_passes(self):
         atts = [host_att("rhel9", "host-upgrade"), host_att("debian12", "host-upgrade")]
         rows, calls = rh_rows(UPGRADE, "v0.8.7", atts)
         self.assertEqual([r[2] for r in rows], [rs.PASS, rs.PASS])
-        self.assertEqual(calls, 1)
+        self.assertEqual(calls, 1, "the previous release is looked up once per evaluation")
+
+    def test_an_upgrade_from_another_version_fails(self):
+        good = host_att("debian12", "host-upgrade")
         for wrong in ("0.8.4", "v0.8.6", "", None):
             with self.subTest(upgraded_from=wrong):
-                bad = [host_att("rhel9", "host-upgrade", upgraded_from=wrong), atts[1]]
-                rows, _ = rh_rows(UPGRADE, "v0.8.7", bad)
-                self.assertEqual(rows[0][2], rs.FAIL)
+                bad = [host_att("rhel9", "host-upgrade", upgraded_from=wrong), good]
+                rows, calls = rh_rows(UPGRADE, "v0.8.7", bad)
+                self.assertEqual([r[2] for r in rows], [rs.FAIL, rs.PASS])
                 self.assertIn("previous published release is '0.8.6'", rows[0][3])
+                self.assertEqual(calls, 1, "the previous release is looked up once per evaluation")
 
     def test_an_unknown_previous_release_fails_closed(self):
         atts = [host_att("rhel9", "host-upgrade"), host_att("debian12", "host-upgrade")]
+        unknown = "cannot determine the previous published release"
         rows, _ = rh_rows(UPGRADE, "v0.8.7", atts, previous=None)
         self.assertEqual({r[2] for r in rows}, {rs.ERROR})
+        self.assertTrue(all(unknown in r[3] for r in rows), rows)
         rows, _ = rh_rows(UPGRADE, "v0.8.7", atts, previous=("not-a-version", "c" * 40))
         self.assertEqual({r[2] for r in rows}, {rs.ERROR})
+        self.assertTrue(all(unknown in r[3] for r in rows), rows)
 
     def test_no_previous_release_makes_the_upgrade_not_applicable(self):
         atts = [host_att("rhel9", "host-upgrade"), host_att("debian12", "host-upgrade")]
         rows, _ = rh_rows(UPGRADE, "v0.8.7", atts, previous=())
         self.assertEqual({r[2] for r in rows}, {rs.NA})
+        self.assertTrue(all("no published release precedes this candidate" in r[3] for r in rows), rows)
 
     def test_an_install_attestation_never_proves_an_upgrade(self):
         rows, _ = rh_rows(UPGRADE, "v0.8.7", [host_att("rhel9"), host_att("debian12")])
         self.assertEqual({r[2] for r in rows}, {rs.MISSING})
+        self.assertIn("no host-upgrade attestation from a real rhel9 host", rows[0][3])
         rows, calls = rh_rows(INSTALL, "v0.8.7", [host_att("rhel9")])
         self.assertEqual(calls, 0, "an install gate never reads the previous release")
 
@@ -2411,22 +2538,26 @@ class RealHostGates(unittest.TestCase):
         gates["real_host"]["patch_groups"] = [["rhel9"], ["fedora"]]
         rows, _ = rh_rows(INSTALL, "v0.8.7", [host_att("rhel9")], gates=gates)
         self.assertEqual([r[2] for r in rows], [rs.ERROR])
-        for broken in ({"applies_from": "soon", "patch_groups": [["rhel9"]]},
-                       {"applies_from": "0.8.7", "patch_groups": []},
-                       {"applies_from": "0.8.7", "patch_groups": [[]]}):
+        self.assertIn("patch group ['fedora'] names no tested platform", rows[0][3])
+        for broken, why in (({"applies_from": "soon", "patch_groups": [["rhel9"]]}, "applies_from is not a version"),
+                            ({"applies_from": "0.8.7", "patch_groups": []}, "declares no patch_groups"),
+                            ({"applies_from": "0.8.7", "patch_groups": [[]]}, "patch group [] names no tested platform")):
             with self.subTest(rule=broken):
                 gates = rh_gates()
                 gates["real_host"] = broken
                 rows, _ = rh_rows(INSTALL, "v0.8.7", [host_att("rhel9")], gates=gates)
                 self.assertEqual([r[2] for r in rows], [rs.ERROR])
+                self.assertIn(why, rows[0][3])
         rows, _ = rh_rows(INSTALL, "latest", [])
         self.assertEqual([r[2] for r in rows], [rs.ERROR])
+        self.assertIn("'latest' is not a vX.Y.Z tag", rows[0][3])
 
     def test_a_platform_without_a_host_identity_is_an_error(self):
         gates = rh_gates()
         del gates["platform"][0]["host"]
         rows, _ = rh_rows(INSTALL, "v0.8.7", [host_att("rhel9")], gates=gates)
         self.assertEqual(rows[0][2], rs.ERROR)
+        self.assertIn("rhel9 declares no [platform.host] identity", rows[0][3])
 
     def test_evaluate_dispatches_the_real_host_kind(self):
         # The branch in evaluate() is wired: an unknown kind would say so. A

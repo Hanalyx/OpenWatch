@@ -20,12 +20,10 @@ import (
 const evidenceJobName = "Full test evidence"
 
 // @ac AC-33
-// AC-33: a pushed release tag runs go-ci.yml, and path selection sends it to
-// the full pipeline even when the change is documentation-only.
+// AC-33: go-ci.yml runs for a push to main, for a push of a release or
+// release-candidate tag, and for a pull request to main.
 func TestCIGates_ReleaseTagRunsTheFullPipeline(t *testing.T) {
 	t.Run("release-ci-gates/AC-33", func(t *testing.T) {
-		haveTool(t, "git")
-		haveTool(t, "bash")
 		raw, err := os.ReadFile(filepath.Join(appDir(t), ".github/workflows/go-ci.yml"))
 		if err != nil {
 			t.Fatal(err)
@@ -59,57 +57,51 @@ func TestCIGates_ReleaseTagRunsTheFullPipeline(t *testing.T) {
 				t.Errorf("no push tag pattern in %v matches %s; a release tag would run no Go CI", trig.On.Push.Tags, tag)
 			}
 		}
+	})
+}
 
-		var script string
-		for _, s := range readGoCI(t).Jobs["changes"].Steps {
-			if s.ID == "paths" {
-				script = s.Run
-			}
-		}
+// @ac AC-118
+// AC-118: a pushed tag takes the full pipeline even when its change is
+// documentation only. The detection step's script runs on a real repository
+// whose last commit edits README.md alone, under both shells GitHub uses. The
+// same change pushed to a branch gives go=false, the control that shows the
+// tag is what decided.
+func TestCIGates_ReleaseTagSelectsTheFullPipeline(t *testing.T) {
+	t.Run("release-ci-gates/AC-118", func(t *testing.T) {
+		haveTool(t, "git")
+		haveTool(t, "bash")
+		script := detectionScript(t)
 		dir := t.TempDir()
-		git := func(args ...string) string {
-			t.Helper()
-			cmd := exec.Command("git", args...)
-			cmd.Dir = dir
-			cmd.Env = append(os.Environ(), "GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@example.invalid",
-				"GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@example.invalid")
-			out, err := cmd.CombinedOutput()
-			if err != nil {
-				t.Fatalf("git %v: %v\n%s", args, err, out)
-			}
-			return strings.TrimSpace(string(out))
-		}
-		git("init", "-q")
-		if err := os.WriteFile(filepath.Join(dir, "README.md"), []byte("a\n"), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		git("add", "-A")
-		git("commit", "-q", "-m", "base")
-		base := git("rev-parse", "HEAD")
-		if err := os.WriteFile(filepath.Join(dir, "README.md"), []byte("b\n"), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		git("commit", "-q", "-am", "docs only")
-		head := git("rev-parse", "HEAD")
-
-		for _, c := range []struct {
-			refType, want string
-		}{{"tag", "true"}, {"branch", "false"}} {
-			out := filepath.Join(t.TempDir(), "github_output")
-			if err := os.WriteFile(out, nil, 0o644); err != nil {
-				t.Fatal(err)
-			}
-			cmd := exec.Command("bash", "-e", "-c", script)
-			cmd.Dir = dir
-			cmd.Env = append(os.Environ(), "GITHUB_OUTPUT="+out, "EVENT=push", "REF_TYPE="+c.refType,
-				"REF_NAME=v9.9.9", "PUSH_BEFORE="+base, "PUSH_AFTER="+head)
-			log, err := cmd.CombinedOutput()
-			if err != nil {
-				t.Fatalf("ref type %s: the step failed: %v\n%s", c.refType, err, log)
-			}
-			got, _ := os.ReadFile(out)
-			if f := strings.Fields(string(got)); len(f) != 1 || f[0] != "go="+c.want {
-				t.Errorf("documentation-only push with ref type %s: GITHUB_OUTPUT = %q, want go=%s\n%s", c.refType, got, c.want, log)
+		pathGit(t, dir, "init", "-q")
+		pathWrite(t, dir, "README.md", "a\n")
+		pathGit(t, dir, "add", "-A")
+		pathGit(t, dir, "commit", "-q", "-m", "base")
+		base := pathGit(t, dir, "rev-parse", "HEAD")
+		pathWrite(t, dir, "README.md", "b\n")
+		pathGit(t, dir, "commit", "-q", "-am", "docs only")
+		head := pathGit(t, dir, "rev-parse", "HEAD")
+		for _, shell := range detectionShells {
+			for _, c := range []struct{ refType, want string }{{"tag", "go=true"}, {"branch", "go=false"}} {
+				out := filepath.Join(t.TempDir(), "github_output")
+				if err := os.WriteFile(out, nil, 0o644); err != nil {
+					t.Fatal(err)
+				}
+				cmd := exec.Command("bash", append(shell, "-c", script)...)
+				cmd.Dir = dir
+				cmd.Env = append(os.Environ(), "GITHUB_OUTPUT="+out, "EVENT=push", "REF_TYPE="+c.refType,
+					"REF_NAME=v9.9.9", "PUSH_BEFORE="+base, "PUSH_AFTER="+head)
+				log, err := cmd.CombinedOutput()
+				if err != nil {
+					t.Fatalf("ref type %s (bash %v): the step failed: %v\n%s", c.refType, shell, err, log)
+				}
+				got, _ := os.ReadFile(out)
+				if f := strings.Fields(string(got)); len(f) != 1 || f[0] != c.want {
+					t.Errorf("documentation-only push, ref type %s (bash %v): GITHUB_OUTPUT = %q, want exactly %s\n%s",
+						c.refType, shell, got, c.want, log)
+				}
+				if c.refType == "tag" && !strings.Contains(string(log), "Full pipeline: release tag 'v9.9.9'") {
+					t.Errorf("ref type tag (bash %v): the step did not say the tag selected the full pipeline:\n%s", shell, log)
+				}
 			}
 		}
 	})
@@ -133,20 +125,58 @@ func evidenceJob(t *testing.T, wf ciWorkflow) (string, ciJob) {
 	return id, wf.Jobs[id]
 }
 
+// evidenceVerdict returns the evidence job's verdict step.
+func evidenceVerdict(t *testing.T) (ciStep, string) {
+	t.Helper()
+	wf := readGoCI(t)
+	_, job := evidenceJob(t, wf)
+	gatesID := ""
+	for id, j := range wf.Jobs {
+		if j.Name == requiredCheck {
+			gatesID = id
+		}
+	}
+	for _, s := range job.Steps {
+		if s.Env["GATES"] != "" {
+			return s, gatesID
+		}
+	}
+	t.Fatal("the evidence job has no step that reads the needed jobs' results")
+	return ciStep{}, ""
+}
+
+var goodEvidence = map[string]string{"CHANGES": "success", "GO": "true", "CHECKS": "success",
+	"SERVER": "success", "DOCS": "skipped", "GATES": "success"}
+
+func runEvidenceVerdict(t *testing.T, script string, env map[string]string) (int, string) {
+	t.Helper()
+	cmd := exec.Command("bash", "-e", "-c", script)
+	cmd.Env = append(os.Environ(), "GITHUB_SHA=0123456789abcdef")
+	for k, v := range env {
+		cmd.Env = append(cmd.Env, k+"="+v)
+	}
+	out, err := cmd.CombinedOutput()
+	if err == nil {
+		return 0, string(out)
+	}
+	exit, ok := err.(*exec.ExitError)
+	if !ok {
+		t.Fatalf("run the evidence step: %v", err)
+	}
+	return exit.ExitCode(), string(out)
+}
+
 // @ac AC-34
-// AC-34: the evidence job succeeds only when the whole full pipeline did.
+// AC-34: go-ci.yml has exactly one "Full test evidence" job. It needs every
+// job of the full pipeline, runs under always() on the full path only, and
+// sets no continue-on-error. Its verdict step binds each needed result and
+// the path verdict, and passes for a complete, successful full pipeline.
 func TestCIGates_FullTestEvidenceJobRequiresTheFullPipeline(t *testing.T) {
 	t.Run("release-ci-gates/AC-34", func(t *testing.T) {
 		haveTool(t, "bash")
 		wf := readGoCI(t)
 		_, job := evidenceJob(t, wf)
-
-		gatesID := ""
-		for id, j := range wf.Jobs {
-			if j.Name == requiredCheck {
-				gatesID = id
-			}
-		}
+		verdict, gatesID := evidenceVerdict(t)
 		for _, need := range []string{"changes", "checks", "server-tests", "docs-tests", gatesID} {
 			if !contains(job.needs(), need) {
 				t.Errorf("%q does not need %q (needs %v)", evidenceJobName, need, job.needs())
@@ -158,17 +188,10 @@ func TestCIGates_FullTestEvidenceJobRequiresTheFullPipeline(t *testing.T) {
 		if job.Continue != nil {
 			t.Errorf("%q sets continue-on-error", evidenceJobName)
 		}
-		var verdict *ciStep
-		for i, s := range job.Steps {
+		for _, s := range job.Steps {
 			if s.Continue != nil {
 				t.Errorf("step %q sets continue-on-error", s.Name)
 			}
-			if s.Env["GATES"] != "" {
-				verdict = &job.Steps[i]
-			}
-		}
-		if verdict == nil {
-			t.Fatal("the evidence job has no step that reads the needed jobs' results")
 		}
 		wantEnv := map[string]string{
 			"CHANGES": "${{ needs.changes.result }}",
@@ -183,36 +206,49 @@ func TestCIGates_FullTestEvidenceJobRequiresTheFullPipeline(t *testing.T) {
 				t.Errorf("verdict env %s = %q, want %q", k, verdict.Env[k], v)
 			}
 		}
+		exit, out := runEvidenceVerdict(t, verdict.Run, goodEvidence)
+		if exit != 0 {
+			t.Fatalf("a complete, successful full pipeline: exit %d, want 0\n%s", exit, out)
+		}
+		if !strings.Contains(out, "full test evidence: every full-path job succeeded on 0123456789abcdef") {
+			t.Errorf("the success line does not name the commit:\n%s", out)
+		}
+	})
+}
 
-		good := map[string]string{"CHANGES": "success", "GO": "true", "CHECKS": "success",
-			"SERVER": "success", "DOCS": "skipped", "GATES": "success"}
-		run := func(env map[string]string) bool {
-			cmd := exec.Command("bash", "-e", "-c", verdict.Run)
-			cmd.Env = append(os.Environ(), "GITHUB_SHA=0123456789abcdef")
-			for k, v := range env {
-				cmd.Env = append(cmd.Env, k+"="+v)
+// @ac AC-119
+// AC-119: the evidence step fails with exit 1 for every other result, and
+// its error names the job that was not as required. Each needed result is
+// set in turn to every other value, and the path verdict to anything but
+// true.
+func TestCIGates_FullTestEvidenceFailsWithoutTheFullPipeline(t *testing.T) {
+	t.Run("release-ci-gates/AC-119", func(t *testing.T) {
+		haveTool(t, "bash")
+		verdict, _ := evidenceVerdict(t)
+		label := map[string]string{"CHANGES": "changes", "GO": "go", "CHECKS": "checks", "SERVER": "server-tests",
+			"DOCS": "docs-tests", "GATES": "gates"}
+		for _, k := range sortedKeys(goodEvidence) {
+			values := []string{"failure", "cancelled", "skipped", "success", ""}
+			if k == "GO" {
+				values = []string{"false", "maybe", "", "TRUE"}
 			}
-			return cmd.Run() == nil
-		}
-		if !run(good) {
-			t.Fatal("the evidence step failed for a complete, successful full pipeline")
-		}
-		for k := range good {
-			for _, bad := range []string{"failure", "cancelled", "skipped", "success", ""} {
-				if bad == good[k] {
+			for _, bad := range values {
+				if bad == goodEvidence[k] {
 					continue
 				}
 				env := map[string]string{}
-				for kk, vv := range good {
+				for kk, vv := range goodEvidence {
 					env[kk] = vv
 				}
 				env[k] = bad
-				if k == "GO" {
-					env[k] = map[string]string{"failure": "false", "cancelled": "maybe", "skipped": "",
-						"success": "TRUE", "": ""}[bad]
+				exit, out := runEvidenceVerdict(t, verdict.Run, env)
+				if exit != 1 {
+					t.Errorf("%s=%q: exit %d, want 1\n%s", k, bad, exit, out)
+					continue
 				}
-				if run(env) {
-					t.Errorf("the evidence step passed with %s=%q; only the complete full pipeline is evidence", k, env[k])
+				want := "::error::" + label[k] + " is '" + bad + "', want '" + goodEvidence[k] + "'"
+				if !strings.Contains(out, want) {
+					t.Errorf("%s=%q: output does not say %q:\n%s", k, bad, want, out)
 				}
 			}
 		}
@@ -220,8 +256,10 @@ func TestCIGates_FullTestEvidenceJobRequiresTheFullPipeline(t *testing.T) {
 }
 
 // @ac AC-35
-// AC-35: the full-suite release gates read the evidence job, and the checker
-// refuses anything but a success of it.
+// AC-35: in release/gates.toml, Q1 and S1 to S7 read the "Full test evidence"
+// job of go-ci.yml, and no gate reads the "Quality + security gates" check,
+// which also passes on the documentation path. The checker's verdicts are
+// AC-120 to AC-125.
 func TestCIGates_ReleaseGatesReadFullTestEvidence(t *testing.T) {
 	t.Run("release-ci-gates/AC-35", func(t *testing.T) {
 		_, job := evidenceJob(t, readGoCI(t))
@@ -255,48 +293,147 @@ func TestCIGates_ReleaseGatesReadFullTestEvidence(t *testing.T) {
 			t.Errorf("gate %s is missing from gates.toml", id)
 		}
 
-		haveTool(t, "python3")
-		// The suite takes no test filter, so it runs whole; the evidence cases
-		// are counted by name so a deleted case is noticed.
-		cmd := exec.Command("python3", "-S", filepath.Join("scripts", "test_release_status.py"))
-		cmd.Dir = appDir(t)
-		out, err := cmd.CombinedOutput()
-		if err != nil {
-			t.Fatalf("test_release_status.py: %v\n%s", err, out)
-		}
-		passed := 0
-		for _, ln := range strings.Split(string(out), "\n") {
-			if strings.Contains(ln, ".FullTestEvidenceIsRequired.") && strings.HasSuffix(strings.TrimSpace(ln), "... ok") {
-				passed++
+	})
+}
+
+const evidenceCases = "FullTestEvidenceIsRequired"
+
+// @ac AC-120
+// AC-120: the release checker passes a full test evidence gate when the
+// evidence job succeeded on the commit: in one run, after a failure re-run to
+// success, and beside a documentation-path run of the same commit that
+// skipped the job.
+func TestCIGates_FullTestEvidenceGatePasses(t *testing.T) {
+	t.Run("release-ci-gates/AC-120", func(t *testing.T) {
+		scriptValue(t, statusScript, "PASS", "PASS")
+		requireCases(t, statusSuite, evidenceCases,
+			"test_a_full_run_with_the_evidence_job_succeeded_passes",
+			"test_a_failure_rerun_to_success_passes",
+			"test_a_documentation_path_run_beside_a_full_success_passes")
+	})
+}
+
+// @ac AC-121
+// AC-121: the gate FAILs for any evidence that is not a clean success: a
+// skipped job beside a successful aggregate, a failed, canceled, neutral,
+// timed-out or action-required job, a success re-run to failure, a success
+// in one run beside a failure in another in either order, a success of that
+// job name in another workflow beside a skipped one in go-ci.yml, and two
+// jobs of the name in one attempt.
+func TestCIGates_FullTestEvidenceGateFails(t *testing.T) {
+	t.Run("release-ci-gates/AC-121", func(t *testing.T) {
+		scriptValue(t, statusScript, "FAIL", "FAIL")
+		requireCases(t, statusSuite, evidenceCases,
+			"test_a_documentation_only_success_does_not_pass",
+			"test_failed_cancelled_or_other_evidence_fails",
+			"test_a_success_rerun_to_failure_fails",
+			"test_success_in_one_run_and_failure_in_another_fails",
+			"test_the_same_job_name_in_another_workflow_is_not_evidence",
+			"test_two_evidence_jobs_in_one_attempt_are_not_picked_from")
+	})
+}
+
+// @ac AC-122
+// AC-122: the gate is MISSING when a finished run of go-ci.yml has no
+// evidence job, when no run of go-ci.yml exists for the commit, and when the
+// only job of that name is in another workflow.
+func TestCIGates_FullTestEvidenceGateIsMissing(t *testing.T) {
+	t.Run("release-ci-gates/AC-122", func(t *testing.T) {
+		scriptValue(t, statusScript, "MISSING", "MISSING")
+		requireCases(t, statusSuite, evidenceCases,
+			"test_an_aggregate_success_without_any_evidence_job_is_missing",
+			"test_no_run_of_the_workflow_on_the_commit_is_missing",
+			"test_the_same_job_name_in_another_workflow_is_not_evidence")
+	})
+}
+
+// @ac AC-123
+// AC-123: the gate is PENDING while any run of go-ci.yml on the commit has
+// not finished: a re-run still running, a success beside a queued run, and a
+// running workflow that has not created the job yet.
+func TestCIGates_FullTestEvidenceGateIsPending(t *testing.T) {
+	t.Run("release-ci-gates/AC-123", func(t *testing.T) {
+		scriptValue(t, statusScript, "PENDING", "PENDING")
+		requireCases(t, statusSuite, evidenceCases,
+			"test_a_rerun_still_running_is_pending",
+			"test_success_beside_a_pending_run_is_pending")
+	})
+}
+
+// @ac AC-124
+// AC-124: the gate is ERROR when the runs or the jobs of a run cannot be read
+// from the API, never a PASS.
+func TestCIGates_FullTestEvidenceGateErrorsOnAnUnreadableAPI(t *testing.T) {
+	t.Run("release-ci-gates/AC-124", func(t *testing.T) {
+		scriptValue(t, statusScript, "ERROR", "ERROR")
+		requireCases(t, statusSuite, evidenceCases, "test_an_unreadable_api_is_an_error_not_a_pass")
+	})
+}
+
+// @ac AC-125
+// AC-125: the checker reports whether the gate definitions at the tag's
+// commit differ from the ones it is reading: False for the same bytes, True
+// for other bytes, and None when the commit's file cannot be read.
+func TestCIGates_DifferingGateDefinitionsAreReported(t *testing.T) {
+	t.Run("release-ci-gates/AC-125", func(t *testing.T) {
+		requireCases(t, statusSuite, evidenceCases, "test_differing_historical_gate_definitions_are_reported")
+	})
+}
+
+// stage3Text returns Stage 3 of the release runbook with every run of
+// white space folded to one space, so a statement survives a rewrap but not a
+// move to another stage.
+func stage3Text(t *testing.T) string {
+	t.Helper()
+	return strings.Join(strings.Fields(runbookStage(t, "Stage 3: Verification gate")), " ")
+}
+
+// @ac AC-36
+// AC-36: Stage 3 of the release runbook states the full test evidence rule:
+// "Full test evidence" must have succeeded on the candidate's own commit, a
+// green "Quality + security gates" check is not enough, pushing the tag runs
+// the full pipeline on the tagged commit, and how the checker weighs several
+// runs of one commit. Nothing in the runbook accepts a green go-ci on main.
+func TestCIGates_RunbookRequiresFullTestEvidence(t *testing.T) {
+	t.Run("release-ci-gates/AC-36", func(t *testing.T) {
+		stage := stage3Text(t)
+		for _, want := range []string{
+			"`Full test evidence` succeeded on the candidate's own commit.",
+			"gates Q1 and S1 to S7 read it",
+			`A green "Quality + security gates" check is not enough`,
+			"Pushing the tag runs the full pipeline on the tagged commit",
+			"Within one run, only the latest attempt counts.",
+			"a failure re-run to success passes and a success re-run to failure fails",
+			"any run still in progress makes the gate PENDING",
+			"makes it FAIL, even beside a success",
+		} {
+			if !strings.Contains(stage, want) {
+				t.Errorf("Stage 3 of RELEASING.md does not say %q", want)
 			}
 		}
-		if passed != 16 {
-			t.Errorf("FullTestEvidenceIsRequired: %d cases passed, want 16\n%s", passed, out)
+		book := strings.Join(strings.Fields(readAppFile(t, "docs/runbooks/RELEASING.md")), " ")
+		if strings.Contains(book, "`go-ci` green on `main` at the RC commit") {
+			t.Error("RELEASING.md still accepts a green go-ci on main as release evidence")
 		}
 	})
 }
 
-// @ac AC-36
-// AC-36: the runbook asks for full test evidence on the candidate's commit.
-func TestCIGates_RunbookRequiresFullTestEvidence(t *testing.T) {
-	t.Run("release-ci-gates/AC-36", func(t *testing.T) {
-		book := readAppFile(t, "docs/runbooks/RELEASING.md")
+// @ac AC-126
+// AC-126: Stage 3 of the release runbook says historical releases keep their
+// recorded decision, names v0.8.3's GO and the commit that recorded it, and
+// says an older tag cannot gain the evidence by re-running its workflow.
+func TestCIGates_RunbookKeepsHistoricalDecisions(t *testing.T) {
+	t.Run("release-ci-gates/AC-126", func(t *testing.T) {
+		stage := stage3Text(t)
 		for _, want := range []string{
-			"`Full test evidence` succeeded on the candidate's own commit",
-			`A green "Quality + security gates" check is not enough`,
-			"Pushing the tag runs the\n  full pipeline on the tagged commit",
-			"Within one run, only the latest attempt counts.",
-			"makes it FAIL, even beside a success",
 			"**Historical releases keep their recorded decision.**",
-			"v0.8.3's GO was recorded by",
-			"An older tag cannot gain the evidence either",
+			"v0.8.3's GO was recorded by `scripts/release-status.py` and `release/gates.toml` at `79f18f78`, and that record stands.",
+			"that does not revise the decision",
+			"An older tag cannot gain the evidence either: re-running its workflow runs the workflow file at that tag",
 		} {
-			if !strings.Contains(book, want) {
-				t.Errorf("RELEASING.md is missing %q", want)
+			if !strings.Contains(stage, want) {
+				t.Errorf("Stage 3 of RELEASING.md does not say %q", want)
 			}
-		}
-		if strings.Contains(book, "`go-ci` green on `main` at the RC commit") {
-			t.Error("RELEASING.md still accepts a green go-ci on main as release evidence")
 		}
 	})
 }

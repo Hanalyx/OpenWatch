@@ -681,6 +681,7 @@ class ReadinessFromCommit(unittest.TestCase):
                 for readiness in (True, False):
                     ok, msg = cs.check_result(path, probe=probe, readiness=readiness)
                     self.assertFalse(ok, f"readiness={readiness}: {msg}")
+                    self.assertIn(f"result records tree {str(tree)[:12]}, but commit", msg)
 
     def test_an_interrupt_while_exporting_leaves_no_export(self):
         # AC-45. The export directory is owned from the moment it exists, so
@@ -1125,19 +1126,26 @@ class ProcessGroups(unittest.TestCase):
         return lock
 
     def test_a_blocking_record_whose_groups_cannot_be_determined_is_not_reclaimed(self):
+        no_list = "has no non-empty unstopped_groups list"
         cases = {
-            "malformed": "{", "not an object": "[123]", "missing field": "{}",
-            "null list": '{"unstopped_groups": null}', "empty list": '{"unstopped_groups": []}',
-            "a string id": '{"unstopped_groups": ["4242"]}', "a boolean id": '{"unstopped_groups": [true]}',
-            "a float id": '{"unstopped_groups": [4242.0]}', "id 0": '{"unstopped_groups": [0]}',
-            "id 1": '{"unstopped_groups": [1]}', "a negative id": '{"unstopped_groups": [-1]}',
+            "malformed": ("{", "is not valid JSON"),
+            "not an object": ("[123]", no_list),
+            "missing field": ("{}", no_list),
+            "null list": ('{"unstopped_groups": null}', no_list),
+            "empty list": ('{"unstopped_groups": []}', no_list),
+            "a string id": ('{"unstopped_groups": ["4242"]}', "names invalid process group id(s) ['4242']"),
+            "a boolean id": ('{"unstopped_groups": [true]}', "names invalid process group id(s) [True]"),
+            "a float id": ('{"unstopped_groups": [4242.0]}', "names invalid process group id(s) [4242.0]"),
+            "id 0": ('{"unstopped_groups": [0]}', "names invalid process group id(s) [0]"),
+            "id 1": ('{"unstopped_groups": [1]}', "names invalid process group id(s) [1]"),
+            "a negative id": ('{"unstopped_groups": [-1]}', "names invalid process group id(s) [-1]"),
         }
-        for label, body in cases.items():
+        for label, (body, why) in cases.items():
             with self.subTest(label):
                 lock = self.lock_with_record(body)
                 ok, owner = lock.acquire()
                 self.assertFalse(ok, f"{label}: a record of unknown groups was reclaimed")
-                self.assertIn("invalid_record", owner)
+                self.assertIn(why, owner["invalid_record"])
         with self.subTest("unreadable"):
             lock = self.lock_with_record(None)
             (lock.dir / "unstopped.json").mkdir()

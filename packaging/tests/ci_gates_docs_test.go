@@ -45,159 +45,225 @@ func gatesJob(t *testing.T, wf ciWorkflow) ciJob {
 const docsGate = "needs.changes.outputs.go == 'false'"
 const fullGate = "needs.changes.outputs.go == 'true'"
 
+// pathCase is one change set handed to the "Detect Go-relevant changes" step.
+type pathCase struct {
+	name   string
+	event  string
+	change func(string)
+	base   func(base, head string) string // overrides the base
+	stubs  map[string]string              // command name -> script, put first on PATH
+}
+
+// detectionScript returns the run script of the changes job's paths step.
+func detectionScript(t *testing.T) string {
+	t.Helper()
+	for _, s := range readGoCI(t).Jobs["changes"].Steps {
+		if s.ID == "paths" {
+			return s.Run
+		}
+	}
+	t.Fatal("the changes job has no paths step")
+	return ""
+}
+
+func pathGit(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	cmd := exec.Command("git", args...)
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), "GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@example.invalid",
+		"GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@example.invalid")
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("git %v: %v\n%s", args, err, out)
+	}
+	return strings.TrimSpace(string(out))
+}
+
+func pathWrite(t *testing.T, dir, name, body string) {
+	t.Helper()
+	p := filepath.Join(dir, name)
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func pathEdit(t *testing.T, names ...string) func(string) {
+	return func(dir string) {
+		for _, n := range names {
+			pathWrite(t, dir, n, "changed "+n+"\n")
+		}
+	}
+}
+
+func pathMove(t *testing.T, from, to string) func(string) {
+	return func(dir string) { pathGit(t, dir, "mv", from, to) }
+}
+
+func pathRemove(t *testing.T, name string) func(string) {
+	return func(dir string) { pathGit(t, dir, "rm", "-q", name) }
+}
+
+// runPathCase builds a repository with a base commit and the case's change,
+// runs the detection script under the given bash flags, and returns the
+// lines it wrote to GITHUB_OUTPUT. A failing step is reported.
+func runPathCase(t *testing.T, script string, shell []string, c pathCase) []string {
+	t.Helper()
+	dir := t.TempDir()
+	pathGit(t, dir, "init", "-q")
+	for _, f := range []string{"internal/x/x.go", "docs/guides/A.md", "README.md",
+		".github/workflows/other.yml", "release/gates.toml"} {
+		pathWrite(t, dir, f, "base "+f+"\n")
+	}
+	pathGit(t, dir, "add", "-A")
+	pathGit(t, dir, "commit", "-q", "-m", "base")
+	base := pathGit(t, dir, "rev-parse", "HEAD")
+	if c.change != nil {
+		c.change(dir)
+		pathGit(t, dir, "add", "-A")
+		pathGit(t, dir, "commit", "-q", "--allow-empty", "-m", "change")
+	}
+	head := pathGit(t, dir, "rev-parse", "HEAD")
+	if c.base != nil {
+		base = c.base(base, head)
+	}
+	out := filepath.Join(t.TempDir(), "github_output")
+	if err := os.WriteFile(out, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command("bash", append(shell, "-c", script)...)
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), "GITHUB_OUTPUT="+out, "EVENT="+c.event,
+		"PR_BASE="+base, "PR_HEAD="+head, "PUSH_BEFORE="+base, "PUSH_AFTER="+head)
+	if len(c.stubs) != 0 {
+		bin := t.TempDir()
+		for name, body := range c.stubs {
+			if err := os.WriteFile(filepath.Join(bin, name), []byte(body), 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		cmd.Env = append(cmd.Env, "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	}
+	if log, err := cmd.CombinedOutput(); err != nil {
+		t.Errorf("%s (bash %v): the step failed instead of selecting a path: %v\n%s", c.name, shell, err, log)
+		return nil
+	}
+	got, _ := os.ReadFile(out)
+	return strings.Fields(string(got))
+}
+
+// GitHub runs an unconfigured step with `bash -e`, and a `shell: bash` step
+// with `-eo pipefail`. The verdict must not depend on which.
+var detectionShells = [][]string{{"-e"}, {"--noprofile", "--norc", "-eo", "pipefail"}}
+
+func requireVerdict(t *testing.T, want string, cases []pathCase) {
+	t.Helper()
+	haveTool(t, "git")
+	haveTool(t, "bash")
+	script := detectionScript(t)
+	for _, shell := range detectionShells {
+		for _, c := range cases {
+			if got := runPathCase(t, script, shell, c); len(got) != 1 || got[0] != want {
+				t.Errorf("%s (bash %v): GITHUB_OUTPUT lines = %q, want exactly %s", c.name, shell, got, want)
+			}
+		}
+	}
+}
+
 // @ac AC-28
-// AC-28: path selection fails closed, and sees deletions and both sides of
-// a rename. The production step's script is executed against real
-// repositories, not restated.
+// AC-28: path selection fails closed and sees every side of a change. Each
+// named case writes exactly one line, go=true, under both shells GitHub uses.
+// The match reads no pipe.
 func TestCIGates_PathSelectionFailsClosed(t *testing.T) {
 	t.Run("release-ci-gates/AC-28", func(t *testing.T) {
-		haveTool(t, "git")
-		haveTool(t, "bash")
-		wf := readGoCI(t)
-		var script string
-		for _, s := range wf.Jobs["changes"].Steps {
-			if s.ID == "paths" {
-				script = s.Run
-			}
-		}
-		if script == "" {
-			t.Fatal("the changes job has no paths step")
-		}
-		if regexp.MustCompile(`\|\s*grep`).MatchString(script) {
+		if regexp.MustCompile(`\|\s*grep`).MatchString(detectionScript(t)) {
 			t.Error("the paths step pipes into grep; under -o pipefail a SIGPIPE in the writer turns a match into a failure")
 		}
-
-		git := func(dir string, args ...string) string {
-			t.Helper()
-			cmd := exec.Command("git", args...)
-			cmd.Dir = dir
-			cmd.Env = append(os.Environ(), "GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@example.invalid",
-				"GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@example.invalid")
-			out, err := cmd.CombinedOutput()
-			if err != nil {
-				t.Fatalf("git %v: %v\n%s", args, err, out)
-			}
-			return strings.TrimSpace(string(out))
-		}
-		write := func(dir, name, body string) {
-			t.Helper()
-			p := filepath.Join(dir, name)
-			if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
-				t.Fatal(err)
-			}
-		}
-		// repo returns a repository with a base commit, and the commit after
-		// change() ran and everything was committed.
-		repo := func(change func(dir string)) (dir, base, head string) {
-			t.Helper()
-			dir = t.TempDir()
-			git(dir, "init", "-q")
-			for _, f := range []string{"internal/x/x.go", "docs/guides/A.md", "README.md",
-				".github/workflows/other.yml", "release/gates.toml"} {
-				write(dir, f, "base "+f+"\n")
-			}
-			git(dir, "add", "-A")
-			git(dir, "commit", "-q", "-m", "base")
-			base = git(dir, "rev-parse", "HEAD")
-			if change != nil {
-				change(dir)
-				git(dir, "add", "-A")
-				git(dir, "commit", "-q", "--allow-empty", "-m", "change")
-			}
-			head = git(dir, "rev-parse", "HEAD")
-			return dir, base, head
-		}
-		mv := func(from, to string) func(string) {
-			return func(dir string) { git(dir, "mv", from, to) }
-		}
-		edit := func(names ...string) func(string) {
-			return func(dir string) {
-				for _, n := range names {
-					write(dir, n, "changed "+n+"\n")
-				}
-			}
-		}
-		rm := func(name string) func(string) { return func(dir string) { git(dir, "rm", "-q", name) } }
-
 		const zero = "0000000000000000000000000000000000000000"
-		cases := []struct {
-			name   string
-			event  string
-			change func(string)
-			base   func(base, head string) string // overrides the base
-			want   string
-		}{
-			{"documentation-only pull request", "pull_request", edit("README.md", "docs/guides/A.md"), nil, "false"},
-			{"documentation-only push", "push", edit("CHANGELOG.md"), nil, "false"},
-			{"code change", "pull_request", edit("internal/x/x.go"), nil, "true"},
-			{"mixed code and documentation", "pull_request", edit("README.md", "internal/x/x.go"), nil, "true"},
-			{"deleted code file", "pull_request", rm("internal/x/x.go"), nil, "true"},
-			{"code file renamed into docs/", "pull_request", mv("internal/x/x.go", "docs/x.go"), nil, "true"},
-			{"documentation renamed into a code path", "pull_request", mv("docs/guides/A.md", "internal/x/A.md"), nil, "true"},
-			{"workflow change", "pull_request", edit(".github/workflows/other.yml"), nil, "true"},
-			{".github/scripts change", "push", edit(".github/scripts/install.sh"), nil, "true"},
-			{"release/gates.toml change", "pull_request", edit("release/gates.toml"), nil, "true"},
-			{"pull request listing no paths", "pull_request", nil, nil, "true"},
-			{"push listing no paths", "push", nil, nil, "true"},
-			{"all-zero push base", "push", edit("README.md"), func(string, string) string { return zero }, "true"},
-			{"base that does not exist", "pull_request", edit("README.md"),
-				func(string, string) string { return "1234567890abcdef1234567890abcdef12345678" }, "true"},
-			{"unknown event", "workflow_dispatch", edit("README.md"), nil, "true"},
-		}
-		// GitHub runs an unconfigured step with `bash -e`, and a `shell: bash`
-		// step with `-eo pipefail`. The verdict must not depend on which.
-		for _, shell := range [][]string{{"-e"}, {"--noprofile", "--norc", "-eo", "pipefail"}} {
-			for _, c := range cases {
-				dir, base, head := repo(c.change)
-				if c.base != nil {
-					base = c.base(base, head)
-				}
-				out := filepath.Join(t.TempDir(), "github_output")
-				if err := os.WriteFile(out, nil, 0o644); err != nil {
-					t.Fatal(err)
-				}
-				cmd := exec.Command("bash", append(shell, "-c", script)...)
-				cmd.Dir = dir
-				cmd.Env = append(os.Environ(), "GITHUB_OUTPUT="+out, "EVENT="+c.event,
-					"PR_BASE="+base, "PR_HEAD="+head, "PUSH_BEFORE="+base, "PUSH_AFTER="+head)
-				log, err := cmd.CombinedOutput()
-				if err != nil {
-					t.Errorf("%s (bash %v): the step failed instead of selecting a path: %v\n%s", c.name, shell, err, log)
-					continue
-				}
-				got, _ := os.ReadFile(out)
-				lines := strings.Fields(string(got))
-				if len(lines) != 1 || lines[0] != "go="+c.want {
-					t.Errorf("%s (bash %v): GITHUB_OUTPUT = %q, want exactly go=%s\n%s", c.name, shell, got, c.want, log)
-				}
-			}
-		}
+		requireVerdict(t, "go=true", []pathCase{
+			{"code change", "pull_request", pathEdit(t, "internal/x/x.go"), nil, nil},
+			{"mixed code and documentation", "pull_request", pathEdit(t, "README.md", "internal/x/x.go"), nil, nil},
+			{"deleted code file", "pull_request", pathRemove(t, "internal/x/x.go"), nil, nil},
+			{"code file renamed into docs/", "pull_request", pathMove(t, "internal/x/x.go", "docs/x.go"), nil, nil},
+			{"documentation renamed into a code path", "pull_request", pathMove(t, "docs/guides/A.md", "internal/x/A.md"), nil, nil},
+			{"workflow change", "pull_request", pathEdit(t, ".github/workflows/other.yml"), nil, nil},
+			{".github/scripts change", "push", pathEdit(t, ".github/scripts/install.sh"), nil, nil},
+			{"release/gates.toml change", "pull_request", pathEdit(t, "release/gates.toml"), nil, nil},
+			{"pull request listing no paths", "pull_request", nil, nil, nil},
+			{"push listing no paths", "push", nil, nil, nil},
+			{"all-zero push base", "push", pathEdit(t, "README.md"), func(string, string) string { return zero }, nil},
+			{"base that does not exist", "pull_request", pathEdit(t, "README.md"),
+				func(string, string) string { return "1234567890abcdef1234567890abcdef12345678" }, nil},
+			{"unknown event", "workflow_dispatch", pathEdit(t, "README.md"), nil, nil},
+			// A diff that fails after listing a documentation path. The
+			// listed path alone would select the documentation path; the
+			// failure must win.
+			{"git diff fails after listing a path", "pull_request", pathEdit(t, "README.md"), nil,
+				map[string]string{"git": "#!/bin/sh\necho README.md\nexit 1\n"}},
+			// grep exits 2 when the match itself fails, as for a broken
+			// pattern. That is neither a match nor a non-match.
+			{"the path match fails", "pull_request", pathEdit(t, "README.md"), nil,
+				map[string]string{"grep": "#!/bin/sh\nexit 2\n"}},
+		})
 	})
 }
 
+// @ac AC-108
+// AC-108: a change to documentation alone selects the documentation path:
+// exactly one line, go=false, for a pull request and for a push, under both
+// shells.
+func TestCIGates_DocumentationOnlyChangeSelectsTheDocumentationPath(t *testing.T) {
+	t.Run("release-ci-gates/AC-108", func(t *testing.T) {
+		requireVerdict(t, "go=false", []pathCase{
+			{"documentation-only pull request", "pull_request", pathEdit(t, "README.md", "docs/guides/A.md"), nil, nil},
+			{"documentation-only push", "push", pathEdit(t, "CHANGELOG.md"), nil, nil},
+		})
+	})
+}
+
+const (
+	docsStepName = "go test (race + json), packaging/tests, documentation path"
+	docsTestCall = "test -race -count=1 -json -timeout 900s ./packaging/tests/"
+	docsStream   = "go-test-docs.json"
+)
+
+// docsJob returns the one job that runs packaging/tests on the documentation
+// path, and its id.
+func docsJob(t *testing.T, wf ciWorkflow) (string, ciJob) {
+	t.Helper()
+	testRun := regexp.MustCompile(`(?m)^\s*go test\b.*\./packaging/tests/.*$`)
+	var id string
+	for jid, j := range wf.Jobs {
+		if testRun.MatchString(j.script()) && j.If == docsGate {
+			if id != "" {
+				t.Fatalf("jobs %q and %q both run the documentation path's tests", id, jid)
+			}
+			id = jid
+		}
+	}
+	if id == "" {
+		t.Fatalf("no job gated on %q runs go test on ./packaging/tests/", docsGate)
+	}
+	return id, wf.Jobs[id]
+}
+
+// The environment a job-level env block could set, which the step must
+// clear before go test runs.
+var docsHostileEnv = []string{"OPENWATCH_PACKAGING_BUILD=1", "OPENWATCH_TEST_DSN=postgres://example.invalid/x_test"}
+
 // @ac AC-29
 // AC-29: the documentation job runs the whole packaging/tests package, with
-// its prerequisites, without native builds or a database.
+// its prerequisites, without native builds or a database. Its test step is
+// run with a recording stand-in for go: when the tests pass it exits 0, runs
+// exactly one go test command on ./packaging/tests/ alone, with both opt-in
+// variables cleared even when the environment sets them, and writes the
+// stream the upload step keeps.
 func TestCIGates_DocumentationJobRunsThePackagingPackage(t *testing.T) {
 	t.Run("release-ci-gates/AC-29", func(t *testing.T) {
 		wf := readGoCI(t)
-		testRun := regexp.MustCompile(`(?m)^\s*go test\b.*\./packaging/tests/.*$`)
-		var id string
-		for jid, j := range wf.Jobs {
-			if testRun.MatchString(j.script()) && j.If == docsGate {
-				if id != "" {
-					t.Fatalf("jobs %q and %q both run the documentation path's tests", id, jid)
-				}
-				id = jid
-			}
-		}
-		if id == "" {
-			t.Fatalf("no job gated on %q runs go test on ./packaging/tests/", docsGate)
-		}
-		j := wf.Jobs[id]
+		id, j := docsJob(t, wf)
 		if !contains(j.needs(), "changes") {
 			t.Errorf("job %q does not need changes", id)
 		}
@@ -208,48 +274,90 @@ func TestCIGates_DocumentationJobRunsThePackagingPackage(t *testing.T) {
 			t.Errorf("job %q sets continue-on-error", id)
 		}
 		stage, test, upload := -1, -1, -1
+		var script string
 		for i, s := range j.Steps {
 			if s.Continue != nil {
 				t.Errorf("job %q step %q sets continue-on-error", id, s.Name)
 			}
-			if strings.Contains(s.Run, "internal/server/openapi_embed.yaml") && strings.Contains(s.Run, "internal/server/spa/index.html") {
+			switch {
+			case strings.Join(codeLines(s.Run), "") == "make internal/server/openapi_embed.yaml internal/server/spa/index.html":
 				stage = i
-			}
-			if testRun.MatchString(s.Run) {
-				test = i
-				line := testRun.FindString(s.Run)
-				for _, want := range []string{"-count=1", "-json"} {
-					if !strings.Contains(line, want) {
-						t.Errorf("the documentation test command lacks %s: %s", want, line)
-					}
-				}
-				if strings.Contains(line, "-run") {
-					t.Errorf("the documentation test command selects tests by name: %s", line)
-				}
-				if regexp.MustCompile(`\./(internal|cmd|scripts)/|\./\.\.\.`).MatchString(line) {
-					t.Errorf("the documentation test command names another package: %s", line)
-				}
-				if !regexp.MustCompile(`unset[^\n]*\bOPENWATCH_PACKAGING_BUILD\b`).MatchString(s.Run) ||
-					!regexp.MustCompile(`unset[^\n]*\bOPENWATCH_TEST_DSN\b`).MatchString(s.Run) {
-					t.Error("the documentation test step does not unset OPENWATCH_PACKAGING_BUILD and OPENWATCH_TEST_DSN")
-				}
-			}
-			if strings.HasPrefix(s.Uses, "actions/upload-artifact@") {
+			case s.Name == docsStepName:
+				test, script = i, s.Run
+			case strings.HasPrefix(s.Uses, "actions/upload-artifact@"):
 				upload = i
+				if s.If != "always()" {
+					t.Errorf("upload step %q runs under if %q, want always(); a failed run would lose its stream", s.Name, s.If)
+				}
 				if s.With["name"] != "go-ci-docs-results" || s.With["if-no-files-found"] != "error" {
 					t.Errorf("upload step %q: name=%q if-no-files-found=%q, want go-ci-docs-results and error",
 						s.Name, s.With["name"], s.With["if-no-files-found"])
 				}
+				if got := strings.TrimSpace(s.With["path"]); got != "/tmp/"+docsStream {
+					t.Errorf("upload step %q keeps %q, want /tmp/%s, the stream the test writes", s.Name, got, docsStream)
+				}
 			}
 		}
-		if stage < 0 || test < 0 || stage > test {
+		if test < 0 {
+			t.Fatalf("job %q has no step named %q", id, docsStepName)
+		}
+		if stage < 0 || stage > test {
 			t.Errorf("the embedded files must be staged (step %d) before the test (step %d)", stage, test)
 		}
-		if upload < 0 {
-			t.Error("the documentation job does not upload its stream")
+		if upload < test {
+			t.Errorf("the upload (step %d) must follow the test (step %d)", upload, test)
 		}
-		if strings.Contains(j.script(), "OPENWATCH_PACKAGING_BUILD=1") {
-			t.Error("the documentation job turns native builds on")
+
+		r := runHostedTestStepWith(t, script, hostedPackages, "0", docsHostileEnv)
+		if r.exit != 0 {
+			t.Errorf("exit %d, want 0\n%s", r.exit, r.out)
+		}
+		if want := []string{kensaListCall, docsTestCall}; !sameLines(r.goCalls, want) {
+			t.Errorf("go calls\n  got  %q\n  want %q", r.goCalls, want)
+		}
+		if want := []string{"unset|unset"}; !sameLines(r.testEnv, want) {
+			t.Errorf("OPENWATCH_PACKAGING_BUILD|OPENWATCH_TEST_DSN seen by go test = %q, want %q", r.testEnv, want)
+		}
+		if got := r.file(t, docsStream); got != standInOutput {
+			t.Errorf("%s = %q, want the output of go test", docsStream, got)
+		}
+		if len(r.reports) != 0 {
+			t.Errorf("the failure report ran on a passing run: %q", r.reports)
+		}
+	})
+}
+
+// @ac AC-109
+// AC-109: when go test fails on the documentation path, its step exits 1,
+// so the job fails. The stream of the failed run is still written for the
+// upload, and the failure report runs once on it.
+func TestCIGates_DocumentationJobFailsWhenTheTestsFail(t *testing.T) {
+	t.Run("release-ci-gates/AC-109", func(t *testing.T) {
+		_, j := docsJob(t, readGoCI(t))
+		var script string
+		for _, s := range j.Steps {
+			if s.Name == docsStepName {
+				script = s.Run
+			}
+		}
+		if script == "" {
+			t.Fatalf("no step named %q", docsStepName)
+		}
+		for _, testExit := range []string{"1", "2"} {
+			r := runHostedTestStepWith(t, script, hostedPackages, testExit, docsHostileEnv)
+			if r.exit != 1 {
+				t.Errorf("go test exit %s: step exit %d, want 1\n%s", testExit, r.exit, r.out)
+			}
+			if !contains(r.goCalls, docsTestCall) {
+				t.Errorf("go test exit %s: go test did not run, so the failure is not the one under test: %q", testExit, r.goCalls)
+			}
+			if got := r.file(t, docsStream); got != standInOutput {
+				t.Errorf("go test exit %s: %s = %q, want the output of the failed run", testExit, docsStream, got)
+			}
+			want := []string{"packaging/tests (documentation path) " + filepath.Join(r.tmp, docsStream)}
+			if !sameLines(r.reports, want) {
+				t.Errorf("go test exit %s: failure report calls\n  got  %q\n  want %q", testExit, r.reports, want)
+			}
 		}
 	})
 }
@@ -272,181 +380,114 @@ print(json.dumps(list(m.PERMITTED)))`
 	return msgs
 }
 
-func runPythonTests(t *testing.T, script string) {
+// The stream check itself (AC-30, AC-110 to AC-112) is in
+// ci_gates_doc_stream_test.go.
+
+// Specter on the documentation path (AC-31, AC-113 to AC-116) is in
+// ci_gates_specter_partial_test.go.
+
+// pythonStepRun is one run of the job's Python test step in a scratch
+// directory.
+type pythonStepRun struct {
+	exit  int
+	out   string
+	calls []string // arguments of each python3 call, in order
+	dir   string
+}
+
+// pythonTestStep returns the one step of the job behind the required check
+// that runs scripts/test_*.py.
+func pythonTestStep(t *testing.T) ciStep {
 	t.Helper()
-	haveTool(t, "python3")
-	cmd := exec.Command("python3", "-S", filepath.Join("scripts", script))
-	cmd.Dir = appDir(t)
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("%s: %v\n%s", script, err, out)
+	var found []ciStep
+	for _, s := range gatesJob(t, readGoCI(t)).Steps {
+		if strings.Contains(strings.Join(codeLines(s.Run), "\n"), "scripts/test_*.py") {
+			found = append(found, s)
+		}
 	}
+	if len(found) != 1 {
+		t.Fatalf("%d steps of %q run scripts/test_*.py, want 1", len(found), requiredCheck)
+	}
+	return found[0]
 }
 
-// @ac AC-30
-// AC-30: the documentation stream is checked as results, and only the
-// permitted skips pass.
-func TestCIGates_DocumentationStreamIsChecked(t *testing.T) {
-	t.Run("release-ci-gates/AC-30", func(t *testing.T) {
-		runPythonTests(t, "test_check_doc_stream.py")
-
-		// Each permitted message is still a literal t.Skip in packaging/tests,
-		// so an entry cannot outlive the skip it permits.
-		var src strings.Builder
-		files, _ := filepath.Glob(filepath.Join(appDir(t), "packaging", "tests", "*_test.go"))
-		for _, f := range files {
-			b, err := os.ReadFile(f)
-			if err != nil {
-				t.Fatal(err)
-			}
-			src.Write(b)
+// runPythonTestStep runs the step against a scripts/ folder holding the given
+// files. A stand-in for python3, first on PATH, records each call and then
+// runs the real interpreter.
+func runPythonTestStep(t *testing.T, files map[string]string) pythonStepRun {
+	t.Helper()
+	haveTool(t, "bash")
+	real, err := exec.LookPath("python3")
+	if err != nil {
+		t.Skipf("python3 not available: %v", err)
+	}
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "bin")
+	for _, d := range []string{bin, filepath.Join(dir, "scripts")} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
 		}
-		msgs := permittedSkips(t)
-		if len(msgs) == 0 {
-			t.Fatal("check-doc-stream.py permits no skip at all; the build opt-in at least must be permitted")
+	}
+	for name, body := range files {
+		if err := os.WriteFile(filepath.Join(dir, "scripts", name), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
 		}
-		for _, m := range msgs {
-			if !strings.Contains(src.String(), `t.Skip("`+m+`")`) {
-				t.Errorf("permitted skip %q is not a t.Skip literal in packaging/tests", m)
-			}
+	}
+	log := filepath.Join(dir, "python3.log")
+	stub := "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"" + log + "\"\nexec \"" + real + "\" \"$@\"\n"
+	if err := os.WriteFile(filepath.Join(bin, "python3"), []byte(stub), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command("bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", pythonTestStep(t).Run)
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	out, err := cmd.CombinedOutput()
+	r := pythonStepRun{out: string(out), calls: linesOf(t, log), dir: dir}
+	if err != nil {
+		exit, ok := err.(*exec.ExitError)
+		if !ok {
+			t.Fatalf("run the Python test step: %v", err)
 		}
-
-		gates := gatesJob(t, readGoCI(t))
-		fetched, checked := -1, -1
-		for i, s := range gates.Steps {
-			if strings.HasPrefix(s.Uses, "actions/download-artifact@") && s.With["name"] == "go-ci-docs-results" {
-				fetched = i
-				if s.If != docsGate {
-					t.Errorf("the documentation results are fetched under if %q, want %q", s.If, docsGate)
-				}
-			}
-			if strings.Contains(s.Run, "scripts/check-doc-stream.py") {
-				checked = i
-				if s.If != docsGate || s.Continue != nil || strings.Contains(s.Run, "|| true") {
-					t.Errorf("step %q must run on the documentation path and be able to fail the job", s.Name)
-				}
-			}
-		}
-		if fetched < 0 || checked < 0 || fetched > checked {
-			t.Errorf("the gates job must fetch go-ci-docs-results by name (step %d) and then check it (step %d)", fetched, checked)
-		}
-	})
+		r.exit = exit.ExitCode()
+	}
+	return r
 }
 
-// @ac AC-31
-// AC-31: Specter takes the documentation path's results as partial: a fresh
-// ingest, failed criteria rejected, no threshold sync. The full path is
-// unchanged.
-func TestCIGates_DocumentationPathSpecterIsPartial(t *testing.T) {
-	t.Run("release-ci-gates/AC-31", func(t *testing.T) {
-		runPythonTests(t, "test_check_specter_partial.py")
-
-		gates := gatesJob(t, readGoCI(t))
-		var docsIngest *ciStep
-		fullCheck, fullIngest, fullSync := false, false, false
-		for i, s := range gates.Steps {
-			if strings.Contains(s.Run, "specter sync") && s.If != fullGate {
-				t.Errorf("step %q runs specter sync under if %q; only the full path may", s.Name, s.If)
-			}
-			switch s.If {
-			case docsGate:
-				if strings.Contains(s.Run, "specter ingest") {
-					docsIngest = &gates.Steps[i]
-				}
-			case fullGate:
-				fullCheck = fullCheck || strings.Contains(s.Run, "scripts/check-test-streams.py")
-				fullSync = fullSync || strings.Contains(s.Run, "specter sync")
-				if strings.Contains(s.Run, "specter ingest") &&
-					strings.Contains(s.Run, "/tmp/go-test.json") && strings.Contains(s.Run, "/tmp/go-test-server.json") &&
-					strings.Contains(s.Run, "--junit") {
-					fullIngest = true
-				}
-			}
-		}
-		if !fullCheck || !fullIngest || !fullSync {
-			t.Errorf("the full path lost a step: stream check %v, ingest of both streams and vitest %v, sync %v",
-				fullCheck, fullIngest, fullSync)
-		}
-		if docsIngest == nil {
-			t.Fatal("no specter ingest step runs on the documentation path")
-		}
-		run := docsIngest.Run
-		rmAt := strings.Index(run, "rm -f .specter-results.json")
-		sinceAt := strings.Index(run, "since=")
-		ingestAt := strings.Index(run, "specter ingest")
-		checkAt := strings.Index(run, "scripts/check-specter-partial.py")
-		if rmAt < 0 || sinceAt < rmAt || ingestAt < sinceAt || checkAt < ingestAt {
-			t.Errorf("the documentation ingest must remove the old results, take the start time, ingest, then check, in that order:\n%s", run)
-		}
-		ingestLine := regexp.MustCompile(`specter ingest[^\n]*`).FindString(run)
-		if ingestLine != "specter ingest --go-test /tmp/go-test-docs.json" {
-			t.Errorf("the documentation ingest must read only the documentation stream, got %q", ingestLine)
-		}
-		if docsIngest.Continue != nil || strings.Contains(run, "|| true") {
-			t.Error("the documentation ingest step can fail without failing the job")
-		}
-	})
+// markScript writes a file named ran-<name> when it runs.
+func markScript(name string) string {
+	return "import pathlib\npathlib.Path('ran-" + name + "').write_text('x')\n"
 }
 
 // @ac AC-32
-// AC-32: every scripts/test_*.py runs in the aggregate job on both paths;
-// none found, or any failing, fails it.
+// AC-32: the job behind the required check runs every scripts/test_*.py,
+// on both paths, in one step with no condition. Run against a folder with
+// two test scripts and a helper, the step runs each test script once with
+// `python3 -S`, does not run the helper, and exits 0. The scripts that test
+// the two documentation-path checkers exist and match the glob.
 func TestCIGates_EveryPythonTestScriptRuns(t *testing.T) {
 	t.Run("release-ci-gates/AC-32", func(t *testing.T) {
-		haveTool(t, "bash")
-		haveTool(t, "python3")
-		gates := gatesJob(t, readGoCI(t))
-		var step *ciStep
-		for i, s := range gates.Steps {
-			if strings.Contains(s.Run, "scripts/test_*.py") {
-				if step != nil {
-					t.Fatalf("two steps run scripts/test_*.py: %q and %q", step.Name, s.Name)
-				}
-				step = &gates.Steps[i]
-			}
-		}
-		if step == nil {
-			t.Fatal("the gates job has no step that runs scripts/test_*.py by glob")
-		}
+		step := pythonTestStep(t)
 		if step.If != "" {
 			t.Errorf("the Python test step runs under if %q; it must run on both paths", step.If)
 		}
 		if step.Continue != nil {
 			t.Error("the Python test step sets continue-on-error")
 		}
-
-		run := func(files map[string]string) (bool, string, string) {
-			dir := t.TempDir()
-			if err := os.MkdirAll(filepath.Join(dir, "scripts"), 0o755); err != nil {
-				t.Fatal(err)
+		r := runPythonTestStep(t, map[string]string{"test_a.py": markScript("a"), "test_b.py": markScript("b"), "helper.py": "raise SystemExit(1)\n"})
+		if r.exit != 0 {
+			t.Errorf("exit %d, want 0\n%s", r.exit, r.out)
+		}
+		if want := []string{"-S scripts/test_a.py", "-S scripts/test_b.py"}; !sameLines(r.calls, want) {
+			t.Errorf("python3 calls = %q, want %q", r.calls, want)
+		}
+		for _, m := range []string{"ran-a", "ran-b"} {
+			if _, err := os.Stat(filepath.Join(r.dir, m)); err != nil {
+				t.Errorf("%s was not written: %v", m, err)
 			}
-			for name, body := range files {
-				if err := os.WriteFile(filepath.Join(dir, "scripts", name), []byte(body), 0o644); err != nil {
-					t.Fatal(err)
-				}
-			}
-			cmd := exec.Command("bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", step.Run)
-			cmd.Dir = dir
-			out, err := cmd.CombinedOutput()
-			return err == nil, string(out), dir
 		}
-		mark := func(name string) string {
-			return "import pathlib\npathlib.Path('ran-" + name + "').write_text('x')\n"
+		if !strings.Contains(r.out, "ran 2 Python test scripts") {
+			t.Errorf("output lacks %q:\n%s", "ran 2 Python test scripts", r.out)
 		}
-
-		if ok, out, _ := run(nil); ok {
-			t.Errorf("no scripts/test_*.py found, and the step passed:\n%s", out)
-		}
-		if ok, out, _ := run(map[string]string{"test_a.py": mark("a"), "test_b.py": mark("b"), "helper.py": "raise SystemExit(1)\n"}); !ok {
-			t.Errorf("two passing scripts (and a non-test file), and the step failed:\n%s", out)
-		}
-		ok, out, dir := run(map[string]string{"test_a.py": "raise SystemExit(1)\n", "test_b.py": mark("b")})
-		if ok {
-			t.Errorf("a failing script, and the step passed:\n%s", out)
-		}
-		if _, err := os.Stat(filepath.Join(dir, "ran-b")); err != nil {
-			t.Error("a script after the failing one did not run; every script must run before the step reports")
-		}
-
 		for _, name := range []string{"test_check_doc_stream.py", "test_check_specter_partial.py"} {
 			if m, _ := filepath.Match("test_*.py", name); !m {
 				t.Errorf("%s does not match the glob", name)
@@ -454,6 +495,32 @@ func TestCIGates_EveryPythonTestScriptRuns(t *testing.T) {
 			if _, err := os.Stat(filepath.Join(appDir(t), "scripts", name)); err != nil {
 				t.Errorf("%s is missing: %v", name, err)
 			}
+		}
+	})
+}
+
+// @ac AC-117
+// AC-117: the Python test step fails with exit 1 when the glob finds no
+// script, and when any script fails. A failing script is named, and every
+// later script still runs before the step reports.
+func TestCIGates_PythonTestStepFails(t *testing.T) {
+	t.Run("release-ci-gates/AC-117", func(t *testing.T) {
+		r := runPythonTestStep(t, nil)
+		if r.exit != 1 || !strings.Contains(r.out, "::error::no scripts/test_*.py found") {
+			t.Errorf("no scripts: exit %d, want 1 with \"no scripts/test_*.py found\"\n%s", r.exit, r.out)
+		}
+		r = runPythonTestStep(t, map[string]string{"test_a.py": "raise SystemExit(1)\n", "test_b.py": markScript("b")})
+		if r.exit != 1 {
+			t.Errorf("a failing script: exit %d, want 1\n%s", r.exit, r.out)
+		}
+		if !strings.Contains(r.out, "::error::scripts/test_a.py failed") {
+			t.Errorf("a failing script: output does not name it:\n%s", r.out)
+		}
+		if want := []string{"-S scripts/test_a.py", "-S scripts/test_b.py"}; !sameLines(r.calls, want) {
+			t.Errorf("a failing script: python3 calls = %q, want %q; every script must run", r.calls, want)
+		}
+		if _, err := os.Stat(filepath.Join(r.dir, "ran-b")); err != nil {
+			t.Error("a failing script: the script after it did not run")
 		}
 	})
 }

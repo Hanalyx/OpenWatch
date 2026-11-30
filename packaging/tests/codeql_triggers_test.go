@@ -32,6 +32,7 @@ type codeqlWorkflow struct {
 	} `yaml:"on"`
 	Jobs map[string]struct {
 		Name     string `yaml:"name"`
+		If       string `yaml:"if"`
 		Strategy struct {
 			Matrix struct {
 				Language []string `yaml:"language"`
@@ -70,6 +71,9 @@ func dailyCron(expr string) bool {
 
 // @spec release-ci-gates
 // @ac AC-27
+// AC-27: codeql.yml runs for pull requests to main, every day, on demand, and
+// for a push of a release or release-candidate tag, and not for a push to a
+// branch.
 func TestCodeQL_TriggersKeepReleaseGateEvidence(t *testing.T) {
 	t.Run("release-ci-gates/AC-27", func(t *testing.T) {
 		w, dispatch := readCodeQLWorkflow(t)
@@ -105,7 +109,17 @@ func TestCodeQL_TriggersKeepReleaseGateEvidence(t *testing.T) {
 				t.Errorf("no push tag pattern in %v matches %s, so its commit gets no CodeQL check run", w.On.Push.Tags, tag)
 			}
 		}
+	})
+}
 
+// @ac AC-107
+// AC-107: every release gate that reads a CodeQL "Analyze Code (<language>)"
+// check run names a run codeql.yml produces on a tag push: a job named
+// "Analyze Code" whose language matrix holds that language, with no job-level
+// condition that could skip it.
+func TestCodeQL_ReleaseGateChecksAreProduced(t *testing.T) {
+	t.Run("release-ci-gates/AC-107", func(t *testing.T) {
+		w, _ := readCodeQLWorkflow(t)
 		var gates struct {
 			Gate []struct {
 				ID       string `toml:"id"`
@@ -124,9 +138,13 @@ func TestCodeQL_TriggersKeepReleaseGateEvidence(t *testing.T) {
 			found++
 			lang := strings.TrimSuffix(strings.TrimPrefix(g.Check, "Analyze Code ("), ")")
 			produced := false
-			for _, j := range w.Jobs {
+			for id, j := range w.Jobs {
 				if j.Name == "Analyze Code" && contains(j.Strategy.Matrix.Language, lang) {
 					produced = true
+					if j.If != "" {
+						t.Errorf("job %s, which produces %q for gate %s, runs under if %q; a tag push it skips leaves the gate no check run",
+							id, g.Check, g.ID, j.If)
+					}
 				}
 			}
 			if !produced {

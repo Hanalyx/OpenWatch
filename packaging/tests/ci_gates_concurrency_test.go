@@ -221,71 +221,108 @@ func events(workflow string) []event {
 	}
 }
 
+// outcome is what one event gets from one workflow's concurrency setting.
+type outcome struct{ group, cancel string }
+
+// concurrencyOutcomes evaluates every workflow's setting for every event, and
+// returns each workflow's name and outcomes keyed by file and event label.
+func concurrencyOutcomes(t *testing.T) (map[string]string, map[string]map[string]outcome) {
+	t.Helper()
+	names := map[string]string{}
+	out := map[string]map[string]outcome{}
+	for _, file := range concurrencyWorkflows {
+		name, c := readConcurrency(t, file)
+		names[file] = name
+		out[file] = map[string]outcome{}
+		for _, e := range events(name) {
+			out[file][e.label] = outcome{render(t, c.Group, e.ctx), render(t, c.Cancel, e.ctx)}
+		}
+	}
+	return names, out
+}
+
 // @ac AC-42
-// AC-42: a newer head of the same pull request cancels the older run; every
-// other run, including each push to main and each tag, has a group of its own
-// and is never canceled.
+// AC-42: a pull request's runs share the group "<workflow>-pr-<number>" and
+// are cancellable, so a newer head cancels the older run; another pull
+// request has its own group.
 func TestCIGates_SupersededPRRunsAreCanceledAndNothingElse(t *testing.T) {
 	t.Run("release-ci-gates/AC-42", func(t *testing.T) {
-		groups := map[string]string{} // group -> "workflow: event"
+		names, got := concurrencyOutcomes(t)
 		for _, file := range concurrencyWorkflows {
-			name, c := readConcurrency(t, file)
-			got := map[string]string{}
-			for _, e := range events(name) {
-				group := render(t, c.Group, e.ctx)
-				cancel := render(t, c.Cancel, e.ctx)
-				got[e.label] = group
-				isPR := e.ctx["github.event_name"] == "pull_request"
-				if want := strconv.FormatBool(isPR); cancel != want {
-					t.Errorf("%s, %s: cancel-in-progress is %q, want %s", file, e.label, cancel, want)
+			name := names[file]
+			for label, want := range map[string]outcome{
+				"PR 12, first head":  {name + "-pr-12", "true"},
+				"PR 12, second head": {name + "-pr-12", "true"},
+				"PR 13":              {name + "-pr-13", "true"},
+			} {
+				if g := got[file][label]; g != want {
+					t.Errorf("%s, %s: group %q, cancel-in-progress %q; want %q, %q",
+						file, label, g.group, g.cancel, want.group, want.cancel)
 				}
-				if !strings.HasPrefix(group, name+"-") || strings.HasSuffix(group, "-") {
-					t.Errorf("%s, %s: group %q is not this workflow's", file, e.label, group)
-				}
-				// A shared group would let one workflow's runs cancel another's.
-				if prev, ok := groups[group]; ok && !strings.HasPrefix(prev, file+":") {
-					t.Errorf("%s, %s: group %q is shared with %s", file, e.label, group, prev)
-				}
-				groups[group] = file + ": " + e.label
-			}
-			if got["PR 12, first head"] != got["PR 12, second head"] {
-				t.Errorf("%s: two heads of one PR are in different groups (%q, %q), so the "+
-					"older run is never canceled", file, got["PR 12, first head"], got["PR 12, second head"])
-			}
-			if got["PR 12, first head"] == got["PR 13"] {
-				t.Errorf("%s: two PRs share group %q", file, got["PR 13"])
-			}
-			// Even with cancel-in-progress false, a shared group replaces a
-			// pending run, so no two non-PR runs may share one.
-			seen := map[string]string{}
-			for _, e := range events(name) {
-				if e.ctx["github.event_name"] == "pull_request" || e.label == "tag v0.9.0, rerun of the same run" {
-					continue
-				}
-				if prev, ok := seen[got[e.label]]; ok {
-					t.Errorf("%s: %s and %s share group %q, so one can replace the other",
-						file, prev, e.label, got[e.label])
-				}
-				seen[got[e.label]] = e.label
-			}
-			if got["tag v0.9.0"] != got["tag v0.9.0, rerun of the same run"] {
-				t.Errorf("%s: a rerun is in a different group from its own run", file)
 			}
 		}
 	})
 }
 
-// @ac AC-42
-// AC-42: the three workflows carry one identical setting, so they cannot drift.
+// @ac AC-153
+// AC-153: every run that is not a pull request has the group
+// "<workflow>-run-<run id>" and cancel-in-progress false, so no push to main,
+// tag, schedule or manual run shares a group with another or is canceled, and
+// a rerun stays in its own run's group.
+func TestCIGates_NonPRRunsHaveTheirOwnGroup(t *testing.T) {
+	t.Run("release-ci-gates/AC-153", func(t *testing.T) {
+		names, got := concurrencyOutcomes(t)
+		for _, file := range concurrencyWorkflows {
+			name := names[file]
+			for label, run := range map[string]string{
+				"push to main":                      "2001",
+				"next push to main":                 "2002",
+				"tag v0.9.0":                        "3001",
+				"tag v0.9.0, rerun of the same run": "3001",
+				"tag v0.9.1":                        "3002",
+				"schedule":                          "4001",
+				"manual run":                        "5001",
+			} {
+				want := outcome{name + "-run-" + run, "false"}
+				if g := got[file][label]; g != want {
+					t.Errorf("%s, %s: group %q, cancel-in-progress %q; want %q, %q",
+						file, label, g.group, g.cancel, want.group, want.cancel)
+				}
+			}
+		}
+	})
+}
+
+// @ac AC-154
+// AC-154: no concurrency group is shared between the three workflows, so one
+// workflow's runs never cancel or replace another's.
+func TestCIGates_ConcurrencyGroupsAreNotSharedBetweenWorkflows(t *testing.T) {
+	t.Run("release-ci-gates/AC-154", func(t *testing.T) {
+		_, got := concurrencyOutcomes(t)
+		owner := map[string]string{}
+		for _, file := range concurrencyWorkflows {
+			for label, o := range got[file] {
+				if prev, ok := owner[o.group]; ok && prev != file {
+					t.Errorf("%s, %s: group %q is also %s's", file, label, o.group, prev)
+				}
+				owner[o.group] = file
+			}
+		}
+	})
+}
+
+// @ac AC-155
+// AC-155: the three workflows carry one identical concurrency setting, so
+// they cannot drift. The interpreter's conditional idiom and a missing
+// context are checked too, since every other criterion here relies on it.
 func TestCIGates_ConcurrencyIsIdenticalAcrossWorkflows(t *testing.T) {
-	t.Run("release-ci-gates/AC-42", func(t *testing.T) {
+	t.Run("release-ci-gates/AC-155", func(t *testing.T) {
 		_, first := readConcurrency(t, concurrencyWorkflows[0])
 		for _, file := range concurrencyWorkflows[1:] {
 			if _, c := readConcurrency(t, file); c != first {
 				t.Errorf("%s concurrency %+v differs from %s %+v", file, c, concurrencyWorkflows[0], first)
 			}
 		}
-		// The interpreter itself: the conditional idiom and a missing context.
 		ctx := ghContext{"github.event_name": "push", "github.run_id": "7"}
 		if got := render(t, "${{ github.event_name == 'pull_request' && 'a' || format('r-{0}', github.run_id) }}", ctx); got != "r-7" {
 			t.Errorf("conditional idiom evaluated to %q", got)
