@@ -19,6 +19,7 @@ directly with the inputs those functions would have returned.
 
 import contextlib
 import importlib.util
+import io
 import os
 import shutil
 import tempfile
@@ -1078,8 +1079,9 @@ class DocReviewInheritance(unittest.TestCase):
 
     def test_a_missing_prior_attestation_is_missing_evidence(self):
         problem = (rs.MISSING, "the v0.7.1 documentation review is not in release/attestations/")
-        status, _ = run_inherit(inheriting_att(FRESH, INHERIT), resolver(problem=problem))
+        status, note = run_inherit(inheriting_att(FRESH, INHERIT), resolver(problem=problem))
         self.assertEqual(status, rs.MISSING)
+        self.assertIn("the v0.7.1 documentation review is not in release/attestations/", note)
 
     def test_the_prior_review_must_still_hold_against_its_own_release(self):
         for broken, why in ((prior_att(performed_by="openwatch-agent"), "agent"),
@@ -1103,8 +1105,9 @@ class DocReviewInheritance(unittest.TestCase):
         self.assertIn("reviewed and inherited entries hash", note)
 
     def test_without_a_resolver_inheritance_is_not_accepted(self):
-        status, _ = rs.eval_doc_review(inheriting_att(FRESH, INHERIT), CAND, TAG, COMMIT, DIGESTS)
+        status, note = rs.eval_doc_review(inheriting_att(FRESH, INHERIT), CAND, TAG, COMMIT, DIGESTS)
         self.assertEqual(status, rs.ERROR)
+        self.assertIn("inherits from v0.7.1, and this evaluation cannot read the prior release's review", note)
 
     def test_a_chain_is_followed_back_to_a_full_review(self):
         # The prior itself inherits README.md from an older full review.
@@ -1276,8 +1279,71 @@ class SkeletonCanInheritFromThePublishedReview(unittest.TestCase):
             self.assertEqual(parsed["inherits"]["attestation_sha256"],
                              hashlib.sha256(prior_file.read_bytes()).hexdigest())
             self.assertIn("names changed build-config.yml", out)
+            self.assertIn("# PROVISIONAL SPLIT.", out)
         finally:
             shutil.rmtree(repo, ignore_errors=True)
+
+
+class AmendmentNote(unittest.TestCase):
+    """main() prints the candidate's own policy, the amendment and the checker
+    commit when D1 accepted a review under a rule the candidate's tagged
+    checker lacks (release-ci-gates C-21)."""
+
+    COMMIT = "4" * 40
+    HEAD = "5" * 40
+
+    def report(self, tagged_checker, dirty=""):
+        gates = Path(tempfile.mkdtemp(prefix="ow-gates-")) / "gates.toml"
+        gates.write_text("", encoding="utf-8")
+        saved = {n: getattr(rs, n) for n in ("GATES", "tag_commit", "evaluate", "sh", "sh_bytes",
+                                             "tagged_policy_version", "gate_definitions_differ",
+                                             "release_state")}
+
+        def fake_sh(*args, **kw):
+            if args[:3] == ("git", "rev-parse", "HEAD"):
+                return 0, self.HEAD
+            if args[:3] == ("git", "status", "--porcelain"):
+                return 0, dirty
+            raise AssertionError(args)
+        argv = sys.argv
+        out = io.StringIO()
+        try:
+            rs.GATES = gates
+            rs.tag_commit = lambda tag: self.COMMIT
+            rs.evaluate = lambda g, tag, commit, workdir=None: iter(
+                [("D1", "Documentation review", rs.PASS, f"1 inherited from v0.8.3 ({rs.DOC_INHERITANCE_RULE})")])
+            rs.sh = fake_sh
+            rs.sh_bytes = lambda *a: (0, tagged_checker)
+            rs.tagged_policy_version = lambda commit: "1.23.0"
+            rs.gate_definitions_differ = lambda commit: False
+            rs.release_state = lambda tag, info=None: "draft"
+            sys.argv = ["release-status.py", "--tag", "v0.8.4"]
+            with contextlib.redirect_stdout(out):
+                rc = rs.main()
+        finally:
+            sys.argv = argv
+            for n, v in saved.items():
+                setattr(rs, n, v)
+            shutil.rmtree(gates.parent, ignore_errors=True)
+        return rc, out.getvalue()
+
+    def test_a_later_rule_prints_the_policy_the_amendment_and_the_checker(self):
+        rc, out = self.report(b"an older checker without the rule")
+        self.assertEqual(rc, 0, out)
+        self.assertIn("NOTE: D1 used a policy amendment the candidate was not tagged under.", out)
+        self.assertIn(f"Candidate's own policy:  release-ci-gates 1.23.0 at {self.COMMIT}", out)
+        self.assertIn(f"Amendment applied:       {rs.DOC_INHERITANCE_RULE}", out)
+        self.assertIn(f"Checker commit:          {self.HEAD}\n", out)
+        self.assertNotIn("not a recordable run", out)
+
+    def test_local_changes_make_the_run_not_recordable(self):
+        _, out = self.report(b"an older checker without the rule", dirty=" M scripts/release-status.py")
+        self.assertIn(f"Checker commit:          {self.HEAD} (with local changes: not a recordable run)", out)
+
+    def test_no_note_when_the_tagged_checker_has_the_rule(self):
+        rc, out = self.report(f"DOC_INHERITANCE_RULE = \"{rs.DOC_INHERITANCE_RULE}\"".encode())
+        self.assertEqual(rc, 0, out)
+        self.assertNotIn("policy amendment", out)
 
 
 # ---- accepted documentation defects (release-ci-gates C-22, AC-41) ----
