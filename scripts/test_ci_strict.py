@@ -681,6 +681,7 @@ class ReadinessFromCommit(unittest.TestCase):
                 for readiness in (True, False):
                     ok, msg = cs.check_result(path, probe=probe, readiness=readiness)
                     self.assertFalse(ok, f"readiness={readiness}: {msg}")
+                    self.assertIn(f"result records tree {str(tree)[:12]}, but commit", msg)
 
     def test_an_interrupt_while_exporting_leaves_no_export(self):
         # AC-45. The export directory is owned from the moment it exists, so

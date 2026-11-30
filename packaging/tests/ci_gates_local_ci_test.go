@@ -380,36 +380,72 @@ func TestCIGates_StaleResultsCannotPassACommit(t *testing.T) {
 }
 
 // @ac AC-47
-// AC-47: a development run says what it tested and is never readiness
-// evidence; a commit-mode result is readiness evidence for its commit only;
-// the development identity covers untracked and ignored contents; and make
-// has a target for each mode.
+// AC-47: a development run with an ignored source test on disk passes (exit
+// 0), records mode development, lists that file, and says it is not
+// readiness evidence; check-result accepts it for the same tree and refuses
+// it with --commit.
 func TestCIGates_ResultsNameWhatTheyTested(t *testing.T) {
 	t.Run("release-ci-gates/AC-47", func(t *testing.T) {
-		for _, name := range []string{
-			"test_a_development_run_says_what_it_tested_and_is_not_readiness",
-			"test_a_commit_result_is_readiness_evidence_for_head_only",
-			"test_the_development_identity_covers_untracked_and_ignored_contents",
-		} {
-			if !strictCase(t, "ReadinessFromCommit", name) {
-				t.Errorf("ReadinessFromCommit.%s did not pass", name)
-			}
-		}
-		mk := readAppFile(t, "Makefile")
-		if !regexp.MustCompile(`(?m)^ci-strict-commit:\n\tpython3 -S scripts/ci-strict\.py --commit`).MatchString(mk) {
-			t.Error("Makefile has no ci-strict-commit target running scripts/ci-strict.py --commit")
-		}
+		strictExitCode(t, "EXIT_COMPLETE", 0)
+		requireCases(t, strictSuite, "ReadinessFromCommit",
+			"test_a_development_run_says_what_it_tested_and_is_not_readiness")
 	})
 }
 
-// @ac AC-47
-// AC-47, the recorded tree: a commit result is accepted only when its tree is
-// its commit's git tree. Another commit's tree, a made-up tree or none is
-// refused, with and without --commit.
+// @ac AC-162
+// AC-162: a commit result passes check-result --commit after a working-tree
+// change, since it never tested the working tree, and is refused after a new
+// commit, as not HEAD.
+func TestCIGates_CommitResultIsEvidenceForHeadOnly(t *testing.T) {
+	t.Run("release-ci-gates/AC-162", func(t *testing.T) {
+		requireCases(t, strictSuite, "ReadinessFromCommit", "test_a_commit_result_is_readiness_evidence_for_head_only")
+	})
+}
+
+// @ac AC-163
+// AC-163: a commit result whose recorded tree is another commit's tree, a
+// made-up tree or absent is refused, with and without --commit, and the
+// refusal names the recorded tree and the commit's real one.
 func TestCIGates_CommitResultsMustRecordTheirTree(t *testing.T) {
-	t.Run("release-ci-gates/AC-47", func(t *testing.T) {
-		if !strictCase(t, "ReadinessFromCommit", "test_a_commit_result_must_record_its_commits_tree") {
-			t.Error("the recorded-tree case did not pass")
+	t.Run("release-ci-gates/AC-163", func(t *testing.T) {
+		requireCases(t, strictSuite, "ReadinessFromCommit", "test_a_commit_result_must_record_its_commits_tree")
+	})
+}
+
+// @ac AC-164
+// AC-164: the development identity changes with untracked contents and with
+// an ignored source file's contents, and not with dependencies or the
+// results file.
+func TestCIGates_DevelopmentIdentityCoversWhatItTested(t *testing.T) {
+	t.Run("release-ci-gates/AC-164", func(t *testing.T) {
+		requireCases(t, strictSuite, "ReadinessFromCommit",
+			"test_the_development_identity_covers_untracked_and_ignored_contents")
+	})
+}
+
+// @ac AC-165
+// AC-165: make ci-strict-commit runs python3 -S scripts/ci-strict.py --commit
+// and nothing else. The runner's exit 0 is make's exit 0, and its exits 1, 3
+// and 4 are make's exit 2.
+func TestCIGates_CIStrictCommitTargetRunsCommitMode(t *testing.T) {
+	t.Run("release-ci-gates/AC-165", func(t *testing.T) {
+		const command = strictCommand + " --commit"
+		sb := newMakeSandbox(t)
+		sb.standIn("python3", "go")
+		for _, c := range []struct{ runner, make int }{{0, 0}, {1, 2}, {3, 2}, {4, 2}} {
+			sb.reset()
+			fail := ""
+			if c.runner != 0 {
+				fail = command
+			}
+			res := sb.run("ci-strict-commit", fail, c.runner)
+			if res.exit != c.make {
+				t.Errorf("make ci-strict-commit with the runner exiting %d: exit %d, want %d\n%s%s",
+					c.runner, res.exit, c.make, res.stdout, res.stderr)
+			}
+			if got := sb.ran(false); !sameLines(got, []string{command}) {
+				t.Errorf("make ci-strict-commit with the runner exiting %d ran %q, want only %q", c.runner, got, command)
+			}
 		}
 	})
 }

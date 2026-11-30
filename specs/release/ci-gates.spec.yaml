@@ -1,7 +1,7 @@
 spec:
   id: release-ci-gates
   title: CI quality + security gates
-  version: "1.60.0"
+  version: "1.61.0"
   status: approved
   tier: 1
 
@@ -2363,16 +2363,25 @@ spec:
       description: >-
         v1.29.0. A development run with an ignored source test on disk passes,
         records mode development, lists that file, and says it is not
-        readiness evidence; check-result accepts it for the same tree and
-        refuses it with --commit. A commit result passes check-result --commit
-        after a working-tree change and is refused after a new commit. A
-        commit result whose recorded tree is another commit's tree, a made-up
-        tree or absent is refused, with and without --commit. The development
-        identity changes with untracked contents and with an ignored source
-        file's contents, and not with dependencies or the results file. The
-        Makefile's ci-strict-commit target runs scripts/ci-strict.py --commit.
+        readiness evidence, first and last; check-result accepts it for the
+        same tree and refuses it with --commit. The case lives in scripts/test_ci_strict.py, class ReadinessFromCommit.
+        Until v1.61.0 this criterion also held a commit result's readiness,
+        its recorded tree, the development identity and the
+        ci-strict-commit target; those are AC-162 to AC-165. The old tests
+        read the target as text and the recorded-tree case asserted only the
+        refusal, so a refusal for another reason passed it.
       priority: critical
       references_constraints: [C-26]
+      inputs:
+        command: python3 -S scripts/ci-strict.py
+        on_disk: an ignored, annotated credential_ac_test.go
+      expected_output:
+        exit_code: 0
+        result_mode: development
+        ignored_check_inputs_contains: the planted file
+        first_lines: ["DEVELOPMENT MODE", "Not readiness evidence for any commit"]
+        last_line_contains: not readiness evidence
+        check_result: {same_tree: accepted, with_commit: "refused: not readiness evidence"}
     - id: AC-48
       description: >-
         v1.29.0. With real processes: a descendant that outlives its command
@@ -4702,3 +4711,81 @@ spec:
         function: main in scripts/ci-strict.py
       expected_output:
         sigterm_handler_installed_before_run: true
+    # v1.61.0. Split out of AC-47, one outcome each. The cases live in
+    # scripts/test_ci_strict.py, class ReadinessFromCommit.
+    - id: AC-162
+      description: >-
+        v1.61.0. A commit result passes check-result --commit after a
+        working-tree change, since it never tested the working tree, and is
+        refused after a new commit.
+      priority: critical
+      references_constraints: [C-26]
+      inputs:
+        result: a COMPLETE commit run on HEAD
+        cases:
+          working_tree_changed: a new file written, not committed
+          new_commit: that file committed
+      expected_output:
+        working_tree_changed: {accepted: true, message_contains: only}
+        new_commit: {accepted: false, message_contains: not HEAD}
+    - id: AC-163
+      description: >-
+        v1.61.0. A commit result whose recorded tree is another commit's
+        tree, a made-up tree or absent is refused, with and without --commit,
+        and the refusal names the recorded tree and the commit's real tree.
+        Until v1.61.0 the case asserted only the refusal.
+      priority: critical
+      references_constraints: [C-26]
+      inputs:
+        result: a COMPLETE commit run on HEAD, its tree field replaced
+        cases:
+          another_commits_tree: HEAD~1's tree
+          made_up_tree: ffffffffffffffffffffffffffffffffffffffff
+          no_tree: null
+        check_result_modes: [--commit, without --commit]
+      expected_output:
+        accepted: false
+        message_contains: "result records tree <first 12 characters>, but commit"
+    - id: AC-164
+      description: >-
+        v1.61.0. The development identity, from `tree_identity` in a real git
+        repository, changes when an untracked file appears or changes and
+        when an ignored source file appears or changes, and does not change
+        for dependencies or the results file.
+      priority: high
+      references_constraints: [C-26]
+      inputs:
+        function: tree_identity in scripts/ci-strict.py
+        cases:
+          untracked_added: internal/x/untracked.go
+          untracked_changed: its contents edited
+          ignored_source_added: an ignored credential_ac_test.go
+          ignored_source_changed: its contents edited
+          dependencies_and_results: frontend/node_modules/x.js and .specter-results.json written
+      expected_output:
+        identity_changes:
+          untracked_added: true
+          untracked_changed: true
+          ignored_source_added: true
+          ignored_source_changed: true
+          dependencies_and_results: false
+    - id: AC-165
+      description: >-
+        v1.61.0. `make ci-strict-commit`, run in a private copy of the
+        Makefile with a recording stand-in for python3, runs `python3 -S
+        scripts/ci-strict.py --commit` and nothing else. The runner's exit 0
+        is make's exit 0, and its exits 1, 3 and 4 are make's exit 2. Until
+        v1.61.0 the target was read as text, so a recipe that swallowed the
+        runner's failure passed.
+      priority: high
+      references_constraints: [C-26]
+      inputs:
+        target: ci-strict-commit
+        runner_exit_codes: [0, 1, 3, 4]
+      expected_output:
+        commands_run: ["python3 -S scripts/ci-strict.py --commit"]
+        make_exit_code:
+          runner_exit_0: 0
+          runner_exit_1: 2
+          runner_exit_3: 2
+          runner_exit_4: 2
