@@ -1,7 +1,7 @@
 spec:
   id: release-ci-gates
   title: CI quality + security gates
-  version: "1.59.0"
+  version: "1.60.0"
   status: approved
   tier: 1
 
@@ -2324,26 +2324,41 @@ spec:
         v1.29.0. In a real git repository, with a stand-in gate that passes
         only when it finds an annotated test on disk, a commit run fails when
         the test is ignored by a pattern, untracked, or staged but not
-        committed, and passes once it is committed. The result records mode
-        commit, HEAD and HEAD's tree id. A commit run leaves the checkout's
-        status, worktrees, refs and HEAD unchanged and removes its export. A
-        failed export runs no gate and is INCOMPLETE. An `npm ci` that exits
-        non-zero runs no gate, records the dependencies as failed with its
-        exit code, keeps its stdout and stderr in the run directory, shows the
-        last lines, and is FAILED. A KeyboardInterrupt raised during the
-        export's clone, its checkout or its `npm ci` leaves no export
-        directory and releases the lock, and so do a real SIGINT and a real
-        SIGTERM sent to a separate process paused inside `npm ci`. The command
-        line installs the SIGTERM handler before it runs.
+        committed: the run exits 1, the result records mode commit and HEAD,
+        and the spec gate is failed, although the stand-in sees the planted
+        file. The cases live in scripts/test_ci_strict.py, class ReadinessFromCommit. Until v1.60.0 this
+        criterion also held the committed test, the checkout, a failed export,
+        a failed npm ci, interrupts and the SIGTERM handler; those are AC-156
+        to AC-161. The old tests named the cases but not the exit numbers, so
+        changing what FAILED or INCOMPLETE exits with passed.
       priority: critical
       references_constraints: [C-26]
+      inputs:
+        command: python3 -S scripts/ci-strict.py --commit
+        cases:
+          ignored: the annotated test matches a .gitignore pattern
+          untracked: the annotated test is on disk and not added
+          staged: the annotated test is staged and not committed
+      expected_output:
+        exit_code: 1
+        result_mode: commit
+        result_commit: HEAD
+        spec_gate: failed
     - id: AC-46
       description: >-
         v1.29.0, a preservation test. A .specter-results.json in the checkout
         naming the AC as passed, with the test absent from the commit, does
         not make a commit run pass, although the stand-in gate would trust it.
-      priority: high
+        The case lives in scripts/test_ci_strict.py, class ReadinessFromCommit.
+      priority: critical
       references_constraints: [C-26]
+      inputs:
+        command: python3 -S scripts/ci-strict.py --commit
+        checkout_file: .specter-results.json naming the AC as passed
+        test_in_commit: false
+      expected_output:
+        exit_code: 1
+        result_mode: commit
     - id: AC-47
       description: >-
         v1.29.0. A development run with an ignored source test on disk passes,
@@ -4595,3 +4610,95 @@ spec:
         interpreter:
           conditional_idiom: r-7
           missing_context: xy
+    # v1.60.0. Split out of AC-45, one outcome each. The cases live in
+    # scripts/test_ci_strict.py, class ReadinessFromCommit.
+    - id: AC-156
+      description: >-
+        v1.60.0. Once the annotated test is committed, a commit run passes. The
+        result records the export and the installed dependencies, HEAD's tree
+        id, and that it tested committed files only.
+      priority: critical
+      references_constraints: [C-26]
+      inputs:
+        command: python3 -S scripts/ci-strict.py --commit
+        annotated_test: committed
+      expected_output:
+        exit_code: 0
+        export_outcome: exported
+        dependencies: installed
+        result_tree: HEAD's tree id
+        tested_contains: committed files only
+    - id: AC-157
+      description: >-
+        v1.60.0. A commit run, with a staged file and an untracked file in the
+        checkout, leaves the checkout's status (ignored files included),
+        worktrees, refs and HEAD as they were, keeps the staged file, and
+        removes its export from the temporary folder.
+      priority: critical
+      references_constraints: [C-26]
+      inputs:
+        command: python3 -S scripts/ci-strict.py --commit
+        checkout: {staged: staged_ac_test.go, untracked: notes.txt}
+      expected_output:
+        status_worktrees_refs_head_changed: false
+        staged_file_exists: true
+        exports_left_in_temp: 0
+    - id: AC-158
+      description: >-
+        v1.60.0. When the export fails, a commit run runs no gate and is
+        INCOMPLETE, with the export recorded as failed and listed as missing.
+      priority: high
+      references_constraints: [C-26]
+      inputs:
+        command: python3 -S scripts/ci-strict.py --commit
+        export: fails
+      expected_output:
+        exit_code: 3
+        gates_run: 0
+        export_outcome: failed
+        unaccepted_missing_contains: export
+    - id: AC-159
+      description: >-
+        v1.60.0. An npm ci that exits non-zero in the export runs no gate,
+        records the dependencies as failed with its exit code, keeps its
+        stdout and stderr in the run's directory, shows its last lines, and
+        the run is FAILED. The case scripts npm ci; a case that runs real npm
+        exists in the suite and is not required here, since it needs npm on
+        the machine.
+      priority: high
+      references_constraints: [C-26]
+      inputs:
+        command: python3 -S scripts/ci-strict.py --commit
+        npm_ci: exits 23, printing "npm error simulated install failure" on stderr
+      expected_output:
+        exit_code: 1
+        verdict: failed
+        dependencies: "failed: npm ci exited 23"
+        npm_log_in_run_directory: true
+        output_contains: "  | npm error simulated install failure"
+        gates: not run
+    - id: AC-160
+      description: >-
+        v1.60.0. A KeyboardInterrupt raised during the export's clone, its
+        checkout or its npm ci leaves no export directory and releases the
+        lock, and so do a real SIGINT and a real SIGTERM sent to a separate
+        process paused inside npm ci.
+      priority: critical
+      references_constraints: [C-26]
+      inputs:
+        cases:
+          interrupt_during: [clone, checkout, npm ci]
+          real_signal_during_npm_ci: [SIGINT, SIGTERM]
+      expected_output:
+        export_directories_left: 0
+        lock_after: absent
+    - id: AC-161
+      description: >-
+        v1.60.0. The command line installs its SIGTERM handler before it runs
+        anything, so a SIGTERM at any point cleans up.
+      priority: high
+      references_constraints: [C-26]
+      inputs:
+        function: main in scripts/ci-strict.py
+      expected_output:
+        sigterm_handler_installed_before_run: true

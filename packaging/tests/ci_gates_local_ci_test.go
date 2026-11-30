@@ -297,53 +297,85 @@ func TestCIGates_GuidesNeverSaySafeToPush(t *testing.T) {
 }
 
 // @ac AC-45
-// AC-45 (bugs/OW-124): a commit-mode result tests the commit's files alone. A
-// test that is ignored, untracked, or staged but not committed cannot make it
-// pass; a committed one does; the checkout is left as it was; a failed export
-// runs no gate.
+// AC-45 (bugs/OW-124): in a real git repository, a test that is ignored,
+// untracked, or staged but not committed cannot make a commit run pass: the
+// run is FAILED (exit 1), records mode commit and HEAD, and reports the spec
+// gate failed, although the stand-in gate sees the planted file.
 func TestCIGates_CommitResultsComeFromTheCommit(t *testing.T) {
 	t.Run("release-ci-gates/AC-45", func(t *testing.T) {
-		for _, name := range []string{
-			"test_an_uncommitted_test_cannot_make_a_commit_result_pass",
-			"test_a_committed_test_does_pass_in_commit_mode",
-			"test_commit_mode_leaves_the_checkout_as_it_was",
-			"test_a_failed_export_runs_no_gate_and_is_incomplete",
-		} {
-			if !strictCase(t, "ReadinessFromCommit", name) {
-				t.Errorf("ReadinessFromCommit.%s did not pass", name)
-			}
-		}
+		strictExitCode(t, "EXIT_FAILED", 1)
+		requireCases(t, strictSuite, "ReadinessFromCommit", "test_an_uncommitted_test_cannot_make_a_commit_result_pass")
 	})
 }
 
-// @ac AC-45
-// AC-45, failure and interruption: a failed npm ci in the export runs no
-// gate, is FAILED, and keeps npm's output; an interrupt during the clone, the
-// checkout or npm ci, and a real SIGINT or SIGTERM, leave no export and
-// release the lock.
-func TestCIGates_CommitRunsFailClosedAndCleanUp(t *testing.T) {
-	t.Run("release-ci-gates/AC-45", func(t *testing.T) {
-		for _, name := range []string{
-			"test_a_failed_npm_ci_runs_no_gate_and_fails",
+// @ac AC-156
+// AC-156: once the test is committed, a commit run passes (exit 0) and its
+// result records the export, the installed dependencies, HEAD's tree id and
+// that it tested committed files only.
+func TestCIGates_CommittedTestPassesInCommitMode(t *testing.T) {
+	t.Run("release-ci-gates/AC-156", func(t *testing.T) {
+		strictExitCode(t, "EXIT_COMPLETE", 0)
+		requireCases(t, strictSuite, "ReadinessFromCommit", "test_a_committed_test_does_pass_in_commit_mode")
+	})
+}
+
+// @ac AC-157
+// AC-157: a commit run leaves the checkout's status, worktrees, refs and HEAD
+// as they were, keeps a staged file, and removes its export.
+func TestCIGates_CommitRunLeavesTheCheckoutAsItWas(t *testing.T) {
+	t.Run("release-ci-gates/AC-157", func(t *testing.T) {
+		requireCases(t, strictSuite, "ReadinessFromCommit", "test_commit_mode_leaves_the_checkout_as_it_was")
+	})
+}
+
+// @ac AC-158
+// AC-158: a failed export runs no gate and the run is INCOMPLETE (exit 3),
+// with the export recorded as failed and missing.
+func TestCIGates_FailedExportIsIncomplete(t *testing.T) {
+	t.Run("release-ci-gates/AC-158", func(t *testing.T) {
+		strictExitCode(t, "EXIT_INCOMPLETE", 3)
+		requireCases(t, strictSuite, "ReadinessFromCommit", "test_a_failed_export_runs_no_gate_and_is_incomplete")
+	})
+}
+
+// @ac AC-159
+// AC-159: an npm ci that exits non-zero in the export runs no gate, records
+// the dependencies as failed with its exit code, keeps its stdout and stderr
+// in the run's directory, shows the last lines, and the run is FAILED (exit 1).
+func TestCIGates_FailedNpmCIFailsTheCommitRun(t *testing.T) {
+	t.Run("release-ci-gates/AC-159", func(t *testing.T) {
+		strictExitCode(t, "EXIT_FAILED", 1)
+		requireCases(t, strictSuite, "ReadinessFromCommit", "test_a_failed_npm_ci_runs_no_gate_and_fails")
+	})
+}
+
+// @ac AC-160
+// AC-160: a KeyboardInterrupt during the export's clone, checkout or npm ci,
+// and a real SIGINT or SIGTERM sent to a separate process paused inside npm
+// ci, leave no export directory and release the lock.
+func TestCIGates_InterruptedCommitRunLeavesNoExport(t *testing.T) {
+	t.Run("release-ci-gates/AC-160", func(t *testing.T) {
+		requireCases(t, strictSuite, "ReadinessFromCommit",
 			"test_an_interrupt_while_exporting_leaves_no_export",
-			"test_a_real_signal_during_npm_ci_leaves_no_export",
-			"test_main_installs_the_sigterm_cleanup_before_running",
-		} {
-			if !strictCase(t, "ReadinessFromCommit", name) {
-				t.Errorf("ReadinessFromCommit.%s did not pass", name)
-			}
-		}
+			"test_a_real_signal_during_npm_ci_leaves_no_export")
+	})
+}
+
+// @ac AC-161
+// AC-161: the command line installs the SIGTERM handler before it runs.
+func TestCIGates_StrictMainInstallsTheSigtermHandlerFirst(t *testing.T) {
+	t.Run("release-ci-gates/AC-161", func(t *testing.T) {
+		requireCases(t, strictSuite, "ReadinessFromCommit", "test_main_installs_the_sigterm_cleanup_before_running")
 	})
 }
 
 // @ac AC-46
 // AC-46: a stale results file naming an AC as passed, for a test the commit
-// does not contain, cannot make a commit-mode result pass.
+// does not contain, cannot make a commit run pass: it is FAILED (exit 1).
 func TestCIGates_StaleResultsCannotPassACommit(t *testing.T) {
 	t.Run("release-ci-gates/AC-46", func(t *testing.T) {
-		if !strictCase(t, "ReadinessFromCommit", "test_a_stale_results_file_cannot_make_a_commit_result_pass") {
-			t.Error("the stale-results case did not pass")
-		}
+		strictExitCode(t, "EXIT_FAILED", 1)
+		requireCases(t, strictSuite, "ReadinessFromCommit", "test_a_stale_results_file_cannot_make_a_commit_result_pass")
 	})
 }
 
