@@ -45,136 +45,181 @@ func gatesJob(t *testing.T, wf ciWorkflow) ciJob {
 const docsGate = "needs.changes.outputs.go == 'false'"
 const fullGate = "needs.changes.outputs.go == 'true'"
 
+// pathCase is one change set handed to the "Detect Go-relevant changes" step.
+type pathCase struct {
+	name   string
+	event  string
+	change func(string)
+	base   func(base, head string) string // overrides the base
+	stubs  map[string]string              // command name -> script, put first on PATH
+}
+
+// detectionScript returns the run script of the changes job's paths step.
+func detectionScript(t *testing.T) string {
+	t.Helper()
+	for _, s := range readGoCI(t).Jobs["changes"].Steps {
+		if s.ID == "paths" {
+			return s.Run
+		}
+	}
+	t.Fatal("the changes job has no paths step")
+	return ""
+}
+
+func pathGit(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	cmd := exec.Command("git", args...)
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), "GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@example.invalid",
+		"GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@example.invalid")
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("git %v: %v\n%s", args, err, out)
+	}
+	return strings.TrimSpace(string(out))
+}
+
+func pathWrite(t *testing.T, dir, name, body string) {
+	t.Helper()
+	p := filepath.Join(dir, name)
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func pathEdit(t *testing.T, names ...string) func(string) {
+	return func(dir string) {
+		for _, n := range names {
+			pathWrite(t, dir, n, "changed "+n+"\n")
+		}
+	}
+}
+
+func pathMove(t *testing.T, from, to string) func(string) {
+	return func(dir string) { pathGit(t, dir, "mv", from, to) }
+}
+
+func pathRemove(t *testing.T, name string) func(string) {
+	return func(dir string) { pathGit(t, dir, "rm", "-q", name) }
+}
+
+// runPathCase builds a repository with a base commit and the case's change,
+// runs the detection script under the given bash flags, and returns the
+// lines it wrote to GITHUB_OUTPUT. A failing step is reported.
+func runPathCase(t *testing.T, script string, shell []string, c pathCase) []string {
+	t.Helper()
+	dir := t.TempDir()
+	pathGit(t, dir, "init", "-q")
+	for _, f := range []string{"internal/x/x.go", "docs/guides/A.md", "README.md",
+		".github/workflows/other.yml", "release/gates.toml"} {
+		pathWrite(t, dir, f, "base "+f+"\n")
+	}
+	pathGit(t, dir, "add", "-A")
+	pathGit(t, dir, "commit", "-q", "-m", "base")
+	base := pathGit(t, dir, "rev-parse", "HEAD")
+	if c.change != nil {
+		c.change(dir)
+		pathGit(t, dir, "add", "-A")
+		pathGit(t, dir, "commit", "-q", "--allow-empty", "-m", "change")
+	}
+	head := pathGit(t, dir, "rev-parse", "HEAD")
+	if c.base != nil {
+		base = c.base(base, head)
+	}
+	out := filepath.Join(t.TempDir(), "github_output")
+	if err := os.WriteFile(out, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command("bash", append(shell, "-c", script)...)
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), "GITHUB_OUTPUT="+out, "EVENT="+c.event,
+		"PR_BASE="+base, "PR_HEAD="+head, "PUSH_BEFORE="+base, "PUSH_AFTER="+head)
+	if len(c.stubs) != 0 {
+		bin := t.TempDir()
+		for name, body := range c.stubs {
+			if err := os.WriteFile(filepath.Join(bin, name), []byte(body), 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		cmd.Env = append(cmd.Env, "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	}
+	if log, err := cmd.CombinedOutput(); err != nil {
+		t.Errorf("%s (bash %v): the step failed instead of selecting a path: %v\n%s", c.name, shell, err, log)
+		return nil
+	}
+	got, _ := os.ReadFile(out)
+	return strings.Fields(string(got))
+}
+
+// GitHub runs an unconfigured step with `bash -e`, and a `shell: bash` step
+// with `-eo pipefail`. The verdict must not depend on which.
+var detectionShells = [][]string{{"-e"}, {"--noprofile", "--norc", "-eo", "pipefail"}}
+
+func requireVerdict(t *testing.T, want string, cases []pathCase) {
+	t.Helper()
+	haveTool(t, "git")
+	haveTool(t, "bash")
+	script := detectionScript(t)
+	for _, shell := range detectionShells {
+		for _, c := range cases {
+			if got := runPathCase(t, script, shell, c); len(got) != 1 || got[0] != want {
+				t.Errorf("%s (bash %v): GITHUB_OUTPUT lines = %q, want exactly %s", c.name, shell, got, want)
+			}
+		}
+	}
+}
+
 // @ac AC-28
-// AC-28: path selection fails closed, and sees deletions and both sides of
-// a rename. The production step's script is executed against real
-// repositories, not restated.
+// AC-28: path selection fails closed and sees every side of a change. Each
+// named case writes exactly one line, go=true, under both shells GitHub uses.
+// The match reads no pipe.
 func TestCIGates_PathSelectionFailsClosed(t *testing.T) {
 	t.Run("release-ci-gates/AC-28", func(t *testing.T) {
-		haveTool(t, "git")
-		haveTool(t, "bash")
-		wf := readGoCI(t)
-		var script string
-		for _, s := range wf.Jobs["changes"].Steps {
-			if s.ID == "paths" {
-				script = s.Run
-			}
-		}
-		if script == "" {
-			t.Fatal("the changes job has no paths step")
-		}
-		if regexp.MustCompile(`\|\s*grep`).MatchString(script) {
+		if regexp.MustCompile(`\|\s*grep`).MatchString(detectionScript(t)) {
 			t.Error("the paths step pipes into grep; under -o pipefail a SIGPIPE in the writer turns a match into a failure")
 		}
-
-		git := func(dir string, args ...string) string {
-			t.Helper()
-			cmd := exec.Command("git", args...)
-			cmd.Dir = dir
-			cmd.Env = append(os.Environ(), "GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@example.invalid",
-				"GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@example.invalid")
-			out, err := cmd.CombinedOutput()
-			if err != nil {
-				t.Fatalf("git %v: %v\n%s", args, err, out)
-			}
-			return strings.TrimSpace(string(out))
-		}
-		write := func(dir, name, body string) {
-			t.Helper()
-			p := filepath.Join(dir, name)
-			if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
-				t.Fatal(err)
-			}
-		}
-		// repo returns a repository with a base commit, and the commit after
-		// change() ran and everything was committed.
-		repo := func(change func(dir string)) (dir, base, head string) {
-			t.Helper()
-			dir = t.TempDir()
-			git(dir, "init", "-q")
-			for _, f := range []string{"internal/x/x.go", "docs/guides/A.md", "README.md",
-				".github/workflows/other.yml", "release/gates.toml"} {
-				write(dir, f, "base "+f+"\n")
-			}
-			git(dir, "add", "-A")
-			git(dir, "commit", "-q", "-m", "base")
-			base = git(dir, "rev-parse", "HEAD")
-			if change != nil {
-				change(dir)
-				git(dir, "add", "-A")
-				git(dir, "commit", "-q", "--allow-empty", "-m", "change")
-			}
-			head = git(dir, "rev-parse", "HEAD")
-			return dir, base, head
-		}
-		mv := func(from, to string) func(string) {
-			return func(dir string) { git(dir, "mv", from, to) }
-		}
-		edit := func(names ...string) func(string) {
-			return func(dir string) {
-				for _, n := range names {
-					write(dir, n, "changed "+n+"\n")
-				}
-			}
-		}
-		rm := func(name string) func(string) { return func(dir string) { git(dir, "rm", "-q", name) } }
-
 		const zero = "0000000000000000000000000000000000000000"
-		cases := []struct {
-			name   string
-			event  string
-			change func(string)
-			base   func(base, head string) string // overrides the base
-			want   string
-		}{
-			{"documentation-only pull request", "pull_request", edit("README.md", "docs/guides/A.md"), nil, "false"},
-			{"documentation-only push", "push", edit("CHANGELOG.md"), nil, "false"},
-			{"code change", "pull_request", edit("internal/x/x.go"), nil, "true"},
-			{"mixed code and documentation", "pull_request", edit("README.md", "internal/x/x.go"), nil, "true"},
-			{"deleted code file", "pull_request", rm("internal/x/x.go"), nil, "true"},
-			{"code file renamed into docs/", "pull_request", mv("internal/x/x.go", "docs/x.go"), nil, "true"},
-			{"documentation renamed into a code path", "pull_request", mv("docs/guides/A.md", "internal/x/A.md"), nil, "true"},
-			{"workflow change", "pull_request", edit(".github/workflows/other.yml"), nil, "true"},
-			{".github/scripts change", "push", edit(".github/scripts/install.sh"), nil, "true"},
-			{"release/gates.toml change", "pull_request", edit("release/gates.toml"), nil, "true"},
-			{"pull request listing no paths", "pull_request", nil, nil, "true"},
-			{"push listing no paths", "push", nil, nil, "true"},
-			{"all-zero push base", "push", edit("README.md"), func(string, string) string { return zero }, "true"},
-			{"base that does not exist", "pull_request", edit("README.md"),
-				func(string, string) string { return "1234567890abcdef1234567890abcdef12345678" }, "true"},
-			{"unknown event", "workflow_dispatch", edit("README.md"), nil, "true"},
-		}
-		// GitHub runs an unconfigured step with `bash -e`, and a `shell: bash`
-		// step with `-eo pipefail`. The verdict must not depend on which.
-		for _, shell := range [][]string{{"-e"}, {"--noprofile", "--norc", "-eo", "pipefail"}} {
-			for _, c := range cases {
-				dir, base, head := repo(c.change)
-				if c.base != nil {
-					base = c.base(base, head)
-				}
-				out := filepath.Join(t.TempDir(), "github_output")
-				if err := os.WriteFile(out, nil, 0o644); err != nil {
-					t.Fatal(err)
-				}
-				cmd := exec.Command("bash", append(shell, "-c", script)...)
-				cmd.Dir = dir
-				cmd.Env = append(os.Environ(), "GITHUB_OUTPUT="+out, "EVENT="+c.event,
-					"PR_BASE="+base, "PR_HEAD="+head, "PUSH_BEFORE="+base, "PUSH_AFTER="+head)
-				log, err := cmd.CombinedOutput()
-				if err != nil {
-					t.Errorf("%s (bash %v): the step failed instead of selecting a path: %v\n%s", c.name, shell, err, log)
-					continue
-				}
-				got, _ := os.ReadFile(out)
-				lines := strings.Fields(string(got))
-				if len(lines) != 1 || lines[0] != "go="+c.want {
-					t.Errorf("%s (bash %v): GITHUB_OUTPUT = %q, want exactly go=%s\n%s", c.name, shell, got, c.want, log)
-				}
-			}
-		}
+		requireVerdict(t, "go=true", []pathCase{
+			{"code change", "pull_request", pathEdit(t, "internal/x/x.go"), nil, nil},
+			{"mixed code and documentation", "pull_request", pathEdit(t, "README.md", "internal/x/x.go"), nil, nil},
+			{"deleted code file", "pull_request", pathRemove(t, "internal/x/x.go"), nil, nil},
+			{"code file renamed into docs/", "pull_request", pathMove(t, "internal/x/x.go", "docs/x.go"), nil, nil},
+			{"documentation renamed into a code path", "pull_request", pathMove(t, "docs/guides/A.md", "internal/x/A.md"), nil, nil},
+			{"workflow change", "pull_request", pathEdit(t, ".github/workflows/other.yml"), nil, nil},
+			{".github/scripts change", "push", pathEdit(t, ".github/scripts/install.sh"), nil, nil},
+			{"release/gates.toml change", "pull_request", pathEdit(t, "release/gates.toml"), nil, nil},
+			{"pull request listing no paths", "pull_request", nil, nil, nil},
+			{"push listing no paths", "push", nil, nil, nil},
+			{"all-zero push base", "push", pathEdit(t, "README.md"), func(string, string) string { return zero }, nil},
+			{"base that does not exist", "pull_request", pathEdit(t, "README.md"),
+				func(string, string) string { return "1234567890abcdef1234567890abcdef12345678" }, nil},
+			{"unknown event", "workflow_dispatch", pathEdit(t, "README.md"), nil, nil},
+			// A diff that fails after listing a documentation path. The
+			// listed path alone would select the documentation path; the
+			// failure must win.
+			{"git diff fails after listing a path", "pull_request", pathEdit(t, "README.md"), nil,
+				map[string]string{"git": "#!/bin/sh\necho README.md\nexit 1\n"}},
+			// grep exits 2 when the match itself fails, as for a broken
+			// pattern. That is neither a match nor a non-match.
+			{"the path match fails", "pull_request", pathEdit(t, "README.md"), nil,
+				map[string]string{"grep": "#!/bin/sh\nexit 2\n"}},
+		})
+	})
+}
+
+// @ac AC-108
+// AC-108: a change to documentation alone selects the documentation path:
+// exactly one line, go=false, for a pull request and for a push, under both
+// shells.
+func TestCIGates_DocumentationOnlyChangeSelectsTheDocumentationPath(t *testing.T) {
+	t.Run("release-ci-gates/AC-108", func(t *testing.T) {
+		requireVerdict(t, "go=false", []pathCase{
+			{"documentation-only pull request", "pull_request", pathEdit(t, "README.md", "docs/guides/A.md"), nil, nil},
+			{"documentation-only push", "push", pathEdit(t, "CHANGELOG.md"), nil, nil},
+		})
 	})
 }
 

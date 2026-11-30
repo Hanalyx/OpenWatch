@@ -1,7 +1,7 @@
 spec:
   id: release-ci-gates
   title: CI quality + security gates
-  version: "1.46.0"
+  version: "1.47.0"
   status: approved
   tier: 1
 
@@ -1926,17 +1926,43 @@ spec:
           v0.8.0-rc.6: true
     - id: AC-28
       description: >-
-        The "Detect Go-relevant changes" step's script, read from go-ci.yml and
-        executed against real git repositories, writes `go=true` to GITHUB_OUTPUT
-        for: a code change; a mixed code and documentation change; a deleted code
-        file; a code file renamed into docs/; a documentation file renamed into a
-        code path; a workflow change; a .github/scripts change; a
-        release/gates.toml change; a pull request and a push whose range lists no
-        paths; an all-zero push base; an unknown event; and a base that does not
-        exist. It writes `go=false` for a documentation-only pull request and push.
-        It writes exactly one verdict in every case, and the match reads no pipe.
+        The "Detect Go-relevant changes" step's script, read from go-ci.yml
+        and run against real git repositories, selects the full pipeline
+        whenever it cannot be sure the change is documentation only. Each
+        named case writes exactly one line to GITHUB_OUTPUT, `go=true`,
+        under both `bash -e` and `bash -eo pipefail`. The match reads no
+        pipe, because under pipefail a writer killed by SIGPIPE would turn a
+        match into a failure. Until v1.47.0 this criterion also held the
+        documentation-only result. That is AC-108. The cases for a diff that
+        fails after listing a path and for a match that fails are new in
+        v1.47.0: removing either rule from the script passed every test.
       priority: critical
       references_constraints: [C-18]
+      inputs:
+        step: Detect Go-relevant changes
+        repository_at_base: [internal/x/x.go, docs/guides/A.md, README.md, .github/workflows/other.yml, release/gates.toml]
+        cases:
+          code_change: {event: pull_request, changed: [internal/x/x.go]}
+          mixed_change: {event: pull_request, changed: [README.md, internal/x/x.go]}
+          code_file_deleted: {event: pull_request, deleted: internal/x/x.go}
+          code_file_renamed_into_docs: {event: pull_request, renamed: internal/x/x.go -> docs/x.go}
+          document_renamed_into_code: {event: pull_request, renamed: docs/guides/A.md -> internal/x/A.md}
+          workflow_change: {event: pull_request, changed: [.github/workflows/other.yml]}
+          github_scripts_change: {event: push, changed: [.github/scripts/install.sh]}
+          gates_manifest_change: {event: pull_request, changed: [release/gates.toml]}
+          pull_request_listing_no_paths: {event: pull_request, changed: []}
+          push_listing_no_paths: {event: push, changed: []}
+          all_zero_push_base: {event: push, base: "0000000000000000000000000000000000000000"}
+          base_that_does_not_exist: {event: pull_request, base: 1234567890abcdef1234567890abcdef12345678}
+          unknown_event: {event: workflow_dispatch}
+          diff_fails_after_listing_a_path: {event: pull_request, git_diff_prints: README.md, git_diff_exit_code: 1}
+          match_fails: {event: pull_request, changed: [README.md], grep_exit_code: 2}
+        shells: ["bash -e", "bash --noprofile --norc -eo pipefail"]
+      expected_output:
+        exit_code_in_every_case: 0
+        github_output_in_every_case: go=true
+        github_output_lines_in_every_case: 1
+        match_reads_a_pipe: false
     - id: AC-29
       description: >-
         go-ci.yml, parsed as YAML, has exactly one job whose script runs
@@ -3437,3 +3463,21 @@ spec:
         job_name: Analyze Code
         matrix_language_includes: javascript
         job_if: ""
+    # v1.47.0. Split out of AC-28.
+    - id: AC-108
+      description: >-
+        v1.47.0. A change to documentation alone selects the documentation
+        path. The step writes exactly one line, `go=false`, for a pull
+        request and for a push, under both shells.
+      priority: critical
+      references_constraints: [C-18]
+      inputs:
+        step: Detect Go-relevant changes
+        cases:
+          documentation_pull_request: {event: pull_request, changed: [README.md, docs/guides/A.md]}
+          documentation_push: {event: push, changed: [CHANGELOG.md]}
+        shells: ["bash -e", "bash --noprofile --norc -eo pipefail"]
+      expected_output:
+        exit_code_in_every_case: 0
+        github_output_in_every_case: go=false
+        github_output_lines_in_every_case: 1
