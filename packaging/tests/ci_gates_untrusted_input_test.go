@@ -431,22 +431,28 @@ func acted(calls string) []string {
 	return out
 }
 
+// hostileTitles are pull request titles that would run a command if they
+// were substituted into a script, each marking a file in dir when it runs.
+func hostileTitles(dir string) map[string]string {
+	return map[string]string{
+		"subst":    "chore(deps): bump lodash from 1 to 2 $(touch " + dir + "/pwned-subst)",
+		"backtick": "chore(deps): bump lodash from 1 to 2 `touch " + dir + "/pwned-backtick`",
+		"quote":    `chore(deps): bump x from 1"; touch ` + dir + `/pwned-quote; echo "`,
+		"fi":       `x"); fi; touch ` + dir + `/pwned-fi; if true; then X=$(echo "`,
+		"single":   `'; touch ` + dir + `/pwned-single; echo '`,
+		"pkg":      "chore(deps): bump $(touch${IFS}" + dir + "/pwned-pkg) from 1 to 2",
+	}
+}
+
 // @ac AC-51
+// AC-51: the alert triage workflow's own fetch and assessment scripts, run by
+// bash with the real assessor and a recording gh, treat a hostile pull
+// request title as data: no command runs, both steps exit 0 and nothing is
+// approved, merged or opened. The rig is first shown to see an injection.
 func TestCIGates_AlertTriageStepsTreatHostileTextAsData(t *testing.T) {
 	t.Run("release-ci-gates/AC-51", func(t *testing.T) {
 		w := readWorkflow(t, "claude-code-alerts.yml")
 		fetch := alertsStep(t, w, "risk-assessment", "Fetch Alert")
-
-		hostileTitles := func(dir string) map[string]string {
-			return map[string]string{
-				"subst":    "chore(deps): bump lodash from 1 to 2 $(touch " + dir + "/pwned-subst)",
-				"backtick": "chore(deps): bump lodash from 1 to 2 `touch " + dir + "/pwned-backtick`",
-				"quote":    `chore(deps): bump x from 1"; touch ` + dir + `/pwned-quote; echo "`,
-				"fi":       `x"); fi; touch ` + dir + `/pwned-fi; if true; then X=$(echo "`,
-				"single":   `'; touch ` + dir + `/pwned-single; echo '`,
-				"pkg":      "chore(deps): bump $(touch${IFS}" + dir + "/pwned-pkg) from 1 to 2",
-			}
-		}
 
 		// The rig detects injection: the fetch script with the title
 		// substituted the way GitHub substitutes an expression runs the
@@ -480,25 +486,16 @@ func TestCIGates_AlertTriageStepsTreatHostileTextAsData(t *testing.T) {
 			}
 		}
 
-		// Dispatch inputs are checked before gh is called.
-		for _, in := range []struct{ id, typ string }{
-			{"5; touch pwned-id", "codeql"},
-			{"5", "other"},
-			{"", "dependabot"},
-			{"0", "dependabot"},
-		} {
-			r := newStepRig(t)
-			res := runPipeline(t, r, w, map[string]string{"EVENT_NAME": "workflow_dispatch", "INPUT_ALERT_ID": in.id, "INPUT_ALERT_TYPE": in.typ})
-			if res.fetchExit == 0 {
-				t.Errorf("dispatch alert_id %q type %q was accepted:\n%s", in.id, in.typ, res.fetchOut)
-			}
-			if res.calls != "" {
-				t.Errorf("dispatch alert_id %q type %q reached gh:\n%s", in.id, in.typ, res.calls)
-			}
-		}
+	})
+}
 
-		// An alert description cannot write a second output. The assessor
-		// writes its own outputs too, under other names.
+// @ac AC-180
+// AC-180: an alert summary holding newlines, risk_level=LOW and other
+// output names writes each of the four outputs once, with the values the
+// assessment decided; the only other outputs are the assessor's own.
+func TestCIGates_AlertSummaryCannotWriteAnOutput(t *testing.T) {
+	t.Run("release-ci-gates/AC-180", func(t *testing.T) {
+		w := readWorkflow(t, "claude-code-alerts.yml")
 		assessorKeys := []string{"has_low_risk", "has_medium_risk", "has_high_risk", "low_risk_count", "medium_risk_count", "high_risk_count"}
 		for _, c := range []struct{ severity, want, autofix string }{
 			{"low", "LOW", "true"},
@@ -525,7 +522,17 @@ func TestCIGates_AlertTriageStepsTreatHostileTextAsData(t *testing.T) {
 			}
 		}
 
-		// Downstream steps pass the description to gh as literal text.
+	})
+}
+
+// @ac AC-181
+// AC-181: in the steps that approve, merge and open issues, an alert
+// description holding a command substitution, backticks and quotes starts
+// no command, and gh receives the description as literal text and the
+// alert id.
+func TestCIGates_AlertDescriptionReachesGhAsText(t *testing.T) {
+	t.Run("release-ci-gates/AC-181", func(t *testing.T) {
+		w := readWorkflow(t, "claude-code-alerts.yml")
 		for _, c := range []struct {
 			job   string
 			steps []string
@@ -561,6 +568,36 @@ func TestCIGates_AlertTriageStepsTreatHostileTextAsData(t *testing.T) {
 			}
 			if !strings.Contains(calls, "#5") {
 				t.Errorf("%s: gh did not receive the alert id:\n%s", c.job, calls)
+			}
+		}
+	})
+}
+
+// @ac AC-182
+// AC-182: a dispatch alert id that is not a positive integer, and an unknown
+// alert type, stop the fetch step with exit 1 and the reason before it calls
+// gh.
+func TestCIGates_DispatchInputsAreCheckedBeforeGh(t *testing.T) {
+	t.Run("release-ci-gates/AC-182", func(t *testing.T) {
+		w := readWorkflow(t, "claude-code-alerts.yml")
+		const badID, badType = "Error: alert_id must be a number", "Error: alert_type must be codeql or dependabot"
+		for _, in := range []struct{ id, typ, why string }{
+			{"5; touch pwned-id", "codeql", badID},
+			{"", "dependabot", badID},
+			{"0", "dependabot", badID},
+			{"-3", "dependabot", badID},
+			{"5", "other", badType},
+		} {
+			r := newStepRig(t)
+			res := runPipeline(t, r, w, map[string]string{"EVENT_NAME": "workflow_dispatch", "INPUT_ALERT_ID": in.id, "INPUT_ALERT_TYPE": in.typ})
+			if res.fetchExit != 1 || !strings.Contains(res.fetchOut, in.why) {
+				t.Errorf("dispatch alert_id %q type %q: fetch exited %d, want 1 with %q:\n%s", in.id, in.typ, res.fetchExit, in.why, res.fetchOut)
+			}
+			if res.calls != "" {
+				t.Errorf("dispatch alert_id %q type %q reached gh:\n%s", in.id, in.typ, res.calls)
+			}
+			if m := r.marked(); len(m) > 0 {
+				t.Errorf("dispatch alert_id %q ran a command (%v)", in.id, m)
 			}
 		}
 	})

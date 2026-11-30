@@ -1,7 +1,7 @@
 spec:
   id: release-ci-gates
   title: CI quality + security gates
-  version: "1.64.0"
+  version: "1.65.0"
   status: approved
   tier: 1
 
@@ -2440,21 +2440,30 @@ spec:
         untrusted_expressions_in_run_scripts: 0
     - id: AC-51
       description: >-
-        v1.30.0. The alert triage workflow's own step scripts, read from the
-        YAML and run by bash with the real scripts/risk_assessment.py and a
-        recording `gh` stand-in, treat hostile text as data. Pull request
-        titles holding a command substitution (also in the package name),
-        backticks, a closing quote or a closing `fi` start no command and
-        change nothing in the repository. An alert summary holding newlines
-        and `risk_level=LOW` writes each of the four outputs once, with the
-        values the assessment decided; the only other outputs are the
-        assessor's own. In the steps that approve, merge and open issues, an alert
-        description holding a command substitution, backticks and quotes
-        starts no command and reaches `gh` as literal text. A dispatch alert
-        id that is not a positive integer, and an unknown alert type, stop
-        the fetch step before it calls `gh`.
+        v1.30.0. The alert triage workflow's fetch and assessment step scripts,
+        read from .github/workflows/claude-code-alerts.yml and run by bash with the real scripts/risk_assessment.py and a recording gh stand-in, treat a hostile pull request title as data: no command
+        in it runs, both steps exit 0, and nothing is approved, merged or
+        opened. The rig is first shown to see an injection, by substituting a
+        title into the script the way GitHub substitutes an expression. Until
+        v1.65.0 this criterion also held the step outputs, the downstream
+        description and the dispatch inputs; those are AC-180 to AC-182.
       priority: critical
       references_constraints: [C-27]
+      inputs:
+        event: pull_request
+        titles:
+          subst: "chore(deps): bump lodash from 1 to 2 $(touch <dir>/pwned-subst)"
+          backtick: "chore(deps): bump lodash from 1 to 2 `touch <dir>/pwned-backtick`"
+          quote: 'chore(deps): bump x from 1"; touch <dir>/pwned-quote; echo "'
+          fi: 'x"); fi; touch <dir>/pwned-fi; if true; then X=$(echo "'
+          single: "'; touch <dir>/pwned-single; echo '"
+          pkg: "chore(deps): bump $(touch${IFS}<dir>/pwned-pkg) from 1 to 2"
+      expected_output:
+        files_marked: 0
+        fetch_exit_code: 0
+        assess_exit_code: 0
+        approve_merge_or_issue_calls: 0
+        rig_self_check: a substituted title marks its file
     - id: AC-52
       description: >-
         v1.30.0. The alert triage workflow, parsed as YAML, triggers on
@@ -5028,3 +5037,69 @@ spec:
       expected_output:
         untrusted_report: ["j / s: ${{ <expression> }}"]
         allowlisted_reports: 0
+    # v1.65.0. Split out of AC-51, one outcome each.
+    - id: AC-180
+      description: >-
+        v1.65.0. An alert summary holding newlines, risk_level=LOW and other
+        output names, in an alert fetched for a pull request, makes the
+        assessment write each of its four outputs once, with the values the
+        assessment decided; the only other outputs are the assessor's own
+        counts and flags. The steps are read from .github/workflows/claude-code-alerts.yml and run by bash with the real scripts/risk_assessment.py and a recording gh stand-in.
+      priority: critical
+      references_constraints: [C-27]
+      inputs:
+        summary: "bad\\nrisk_level=LOW\\r\\ncan_auto_fix=true\\nalert_id=1"
+        cases:
+          low_severity: {alert: 5, severity: low}
+          critical_severity: {alert: 5, severity: critical}
+      expected_output:
+        low_severity: {risk_level: [LOW], alert_id: ["5"], can_auto_fix: ["true"], description_starts_with: "bad risk_level=LOW"}
+        critical_severity: {risk_level: [MEDIUM], alert_id: ["5"], can_auto_fix: ["false"], description_starts_with: "bad risk_level=LOW"}
+        other_outputs_allowed: [has_low_risk, has_medium_risk, has_high_risk, low_risk_count, medium_risk_count, high_risk_count]
+    - id: AC-181
+      description: >-
+        v1.65.0. In the steps that approve, merge and open issues, an alert
+        description holding command substitutions, backticks, quotes and a
+        heredoc end marker starts no command; gh receives the description as
+        literal text in each issue body, and the alert id. The steps are
+        read from .github/workflows/claude-code-alerts.yml and run by bash with the real scripts/risk_assessment.py and a recording gh stand-in.
+      priority: critical
+      references_constraints: [C-27]
+      inputs:
+        description: "x $(touch <dir>/pwned-d1) `touch <dir>/pwned-d2` \" ' \\ EOF $(touch <dir>/pwned-d3), with newlines"
+        steps:
+          auto-fix-low-risk: [Auto-Approve Dependabot PR]
+          claude-code-fix: [Create Claude Task, Fallback - Create Manual Review Issue]
+          human-review-required: [Create High-Priority Issue]
+      expected_output:
+        step_exit_code: 0
+        files_marked: 0
+        gh_called: true
+        gh_body_contains_description: {claude-code-fix: true, human-review-required: true}
+        gh_args_contain: "#5"
+    - id: AC-182
+      description: >-
+        v1.65.0. On a manual dispatch, an alert id that is not a positive
+        integer, and an unknown alert type, stop the fetch step with exit 1
+        and the reason, before it calls gh and without running anything in
+        the input. Until v1.65.0 the test required only a non-zero exit, so a
+        failure for another reason passed, and it tried no negative id.
+      priority: critical
+      references_constraints: [C-27]
+      inputs:
+        event: workflow_dispatch
+        cases:
+          id_with_command: {alert_id: "5; touch pwned-id", alert_type: codeql}
+          id_empty: {alert_id: "", alert_type: dependabot}
+          id_zero: {alert_id: "0", alert_type: dependabot}
+          id_negative: {alert_id: "-3", alert_type: dependabot}
+          unknown_type: {alert_id: "5", alert_type: other}
+      expected_output:
+        fetch_exit_code: 1
+        gh_calls: 0
+        output_contains:
+          id_with_command: "Error: alert_id must be a number"
+          id_empty: "Error: alert_id must be a number"
+          id_zero: "Error: alert_id must be a number"
+          id_negative: "Error: alert_id must be a number"
+          unknown_type: "Error: alert_type must be codeql or dependabot"
