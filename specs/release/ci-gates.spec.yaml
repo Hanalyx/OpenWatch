@@ -1,7 +1,7 @@
 spec:
   id: release-ci-gates
   title: CI quality + security gates
-  version: "1.58.0"
+  version: "1.59.0"
   status: approved
   tier: 1
 
@@ -2298,17 +2298,27 @@ spec:
           - "not accurate: docs/guides/NESTED.md"
     - id: AC-42
       description: >-
-        The three workflows' concurrency settings are identical, and, evaluated
-        for each event: two heads of one pull request share a group and are
-        cancellable; two pull requests do not share one; two pushes to main,
-        two tags, a schedule and a manual run each get their own group and
-        cancel-in-progress false; a rerun stays in its run's group; and no
-        group is shared between workflows. Making non-pull-request runs share
-        the ref, grouping a pull request by head, dropping the workflow name,
-        cancelling always or never, letting one workflow drift, swapping the
-        operators of the conditional, or removing the block each fails.
-      priority: high
+        The concurrency setting of each of the three workflows, evaluated for a
+        pull_request event, gives the group "<workflow name>-pr-<pull request
+        number>" with cancel-in-progress true, so a newer head of a pull
+        request cancels the older run and another pull request has its own
+        group. Until v1.59.0 this criterion also held the other runs' groups,
+        the groups across workflows and the identical settings; those are
+        AC-153 to AC-155. The old tests checked the groups' shape, not their
+        values, so non-pull-request runs with the pr- prefix, which a pull
+        request of the same number as a run id would share, passed.
+      priority: critical
       references_constraints: [C-23]
+      inputs:
+        workflows: [.github/workflows/go-ci.yml, .github/workflows/codeql.yml, .github/workflows/package-smoke.yml]
+        events:
+          pr_12_first_head: {event_name: pull_request, number: 12, run_id: 1001}
+          pr_12_second_head: {event_name: pull_request, number: 12, run_id: 1002}
+          pr_13: {event_name: pull_request, number: 13, run_id: 1003}
+      expected_output:
+        pr_12_first_head: {group: "<workflow name>-pr-12", cancel_in_progress: "true"}
+        pr_12_second_head: {group: "<workflow name>-pr-12", cancel_in_progress: "true"}
+        pr_13: {group: "<workflow name>-pr-13", cancel_in_progress: "true"}
     - id: AC-45
       description: >-
         v1.29.0. In a real git repository, with a stand-in gate that passes
@@ -4524,3 +4534,64 @@ spec:
         inheriting_output_contains:
           - There is no general waiver;
           - "# C-22 covers only the v0.8.4 and v0.8.6 documents registered in"
+    # v1.59.0. Split out of AC-42, one outcome each.
+    - id: AC-153
+      description: >-
+        v1.59.0. For every event that is not a pull request, each workflow's
+        concurrency setting gives the group "<workflow name>-run-<run id>"
+        with cancel-in-progress false. No push to main, tag, schedule or
+        manual run shares a group with another or is canceled, and a rerun
+        stays in its own run's group.
+      priority: critical
+      references_constraints: [C-23]
+      inputs:
+        workflows: [.github/workflows/go-ci.yml, .github/workflows/codeql.yml, .github/workflows/package-smoke.yml]
+        events:
+          push_to_main: {event_name: push, ref: refs/heads/main, run_id: 2001}
+          next_push_to_main: {event_name: push, ref: refs/heads/main, run_id: 2002}
+          tag_v0_9_0: {event_name: push, ref: refs/tags/v0.9.0, run_id: 3001}
+          tag_v0_9_0_rerun: {event_name: push, ref: refs/tags/v0.9.0, run_id: 3001}
+          tag_v0_9_1: {event_name: push, ref: refs/tags/v0.9.1, run_id: 3002}
+          schedule: {event_name: schedule, ref: refs/heads/main, run_id: 4001}
+          manual_run: {event_name: workflow_dispatch, ref: refs/heads/main, run_id: 5001}
+      expected_output:
+        cancel_in_progress: "false"
+        group:
+          push_to_main: "<workflow name>-run-2001"
+          next_push_to_main: "<workflow name>-run-2002"
+          tag_v0_9_0: "<workflow name>-run-3001"
+          tag_v0_9_0_rerun: "<workflow name>-run-3001"
+          tag_v0_9_1: "<workflow name>-run-3002"
+          schedule: "<workflow name>-run-4001"
+          manual_run: "<workflow name>-run-5001"
+    - id: AC-154
+      description: >-
+        v1.59.0. No concurrency group that the events of AC-42 and AC-153
+        produce is shared between the three workflows, so one workflow's runs
+        never cancel or replace another's. Two workflows with the same name
+        fail it.
+      priority: high
+      references_constraints: [C-23]
+      inputs:
+        workflows: [.github/workflows/go-ci.yml, .github/workflows/codeql.yml, .github/workflows/package-smoke.yml]
+        events: the ten events of AC-42 and AC-153
+      expected_output:
+        groups_shared_between_workflows: 0
+    - id: AC-155
+      description: >-
+        v1.59.0. The three workflows carry one identical concurrency setting,
+        group and cancel-in-progress, text for text, so they cannot drift.
+        The test's expression interpreter, which AC-42 to AC-154 rely on,
+        evaluates the conditional idiom and a missing context as GitHub does.
+      priority: high
+      references_constraints: [C-23]
+      inputs:
+        workflows: [.github/workflows/go-ci.yml, .github/workflows/codeql.yml, .github/workflows/package-smoke.yml]
+        interpreter_cases:
+          conditional_idiom: {expression: "${{ github.event_name == 'pull_request' && 'a' || format('r-{0}', github.run_id) }}", event_name: push, run_id: 7}
+          missing_context: {expression: "x${{ github.missing }}y"}
+      expected_output:
+        settings_differing_from_go_ci: 0
+        interpreter:
+          conditional_idiom: r-7
+          missing_context: xy
