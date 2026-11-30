@@ -127,9 +127,16 @@ func TestCIGates_PartialSpecterResultsFailEachDefect(t *testing.T) {
 // specterStandIn stands in for specter in the ingest step. It records
 // whether an earlier results file was still there and its arguments, then
 // writes the results the case asks for.
+//
+// It waits a tenth of a second before writing. A file's modification time
+// comes from the kernel's coarse clock, which can trail `date +%s.%N` by a
+// clock tick, so a file written within a few milliseconds of the step's
+// start time can carry an earlier time than it. A real ingest takes far
+// longer than a tick. Without the wait, AC-114 failed in 29 of 40 runs.
 const specterStandIn = `#!/bin/sh
 printf '%s\n' "$*" >> "$STUB_LOG"
 if [ -e .specter-results.json ]; then echo present >> "$STUB_LOG.old"; else echo absent >> "$STUB_LOG.old"; fi
+sleep 0.1
 if [ -n "$STUB_RESULTS" ]; then printf '%s' "$STUB_RESULTS" > .specter-results.json; fi
 exit 0
 `
