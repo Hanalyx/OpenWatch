@@ -1,7 +1,7 @@
 spec:
   id: release-ci-gates
   title: CI quality + security gates
-  version: "1.61.0"
+  version: "1.62.0"
   status: approved
   tier: 1
 
@@ -2384,22 +2384,23 @@ spec:
         check_result: {same_tree: accepted, with_commit: "refused: not readiness evidence"}
     - id: AC-48
       description: >-
-        v1.29.0. With real processes: a descendant that outlives its command
+        v1.29.0. With real processes, a descendant that outlives its command
         and takes a second to exit after SIGTERM is gone before run() or
-        capture() returns, and capture() returns when the command exits, not
-        when the descendant would. A descendant that ignores SIGTERM is killed
-        after the grace period. A KeyboardInterrupt during run() stops the
-        group before it propagates, and a second SIGINT during that wait does
-        not cut it short. A SIGTERM that lands while a finished command's
-        group is being stopped still stops the run, once the group is gone. A
-        SIGHUP sent while a SIGTERM's cleanup waits for a process does not cut
-        it short: that process is gone before the lock is released, and the
-        exit code is SIGTERM's. A SIGHUP during the final cleanup does not
-        replace an interrupt already ending the run. main() handles, and
-        cleanup defers, the same three signals. The real Probe has every
-        method the tests' stand-in provides.
+        capture() returns, and capture() returns when its command exits, with
+        the command's own output, not when the descendant would. The cases
+        live in scripts/test_ci_strict.py, class ProcessGroups. Until v1.62.0 this criterion also held the
+        SIGTERM-ignoring descendant, interrupts, signals during cleanup, the
+        signal set and the real Probe; those are AC-166 to AC-172.
       priority: critical
       references_constraints: [C-26]
+      inputs:
+        descendant: outlives its shell; exits one second after SIGTERM
+        cases:
+          run: the shell exits 3 and leaves the descendant behind
+          capture: the shell prints "ok", exits 0 and leaves the descendant behind
+      expected_output:
+        run: {return_code: 3, descendant_alive_after_return: false, seconds_to_return_under: 30}
+        capture: {return: [0, "ok"], descendant_alive_after_return: false, seconds_to_return_under: 30}
     - id: AC-49
       description: >-
         v1.29.0. When a process group survives SIGKILL, it is recorded in the
@@ -4789,3 +4790,97 @@ spec:
           runner_exit_1: 2
           runner_exit_3: 2
           runner_exit_4: 2
+    # v1.62.0. Split out of AC-48, one outcome each. The cases live in
+    # scripts/test_ci_strict.py, class ProcessGroups.
+    - id: AC-166
+      description: >-
+        v1.62.0. A descendant that ignores SIGTERM is killed with SIGKILL once
+        the grace period has passed, not before, and is not recorded as a
+        survivor.
+      priority: critical
+      references_constraints: [C-26]
+      inputs:
+        descendant: ignores SIGTERM
+        grace_period_seconds: 0.5
+      expected_output:
+        seconds_before_kill_at_least: 0.5
+        descendant_alive_after_return: false
+        unstopped_groups: []
+    - id: AC-167
+      description: >-
+        v1.62.0. A KeyboardInterrupt during run() stops the command's process
+        group before the interrupt propagates, and a second SIGINT sent during
+        that wait does not cut it short.
+      priority: critical
+      references_constraints: [C-26]
+      inputs:
+        cases:
+          interrupt: KeyboardInterrupt while a command with a slow descendant runs
+          second_sigint: another SIGINT while the group is being stopped
+      expected_output:
+        raises: KeyboardInterrupt
+        descendant_alive_when_it_propagates: false
+    - id: AC-168
+      description: >-
+        v1.62.0. A SIGTERM that lands while a finished command's process group
+        is being stopped still stops the run, once the group is gone.
+      priority: high
+      references_constraints: [C-26]
+      inputs:
+        signal: SIGTERM, during the stop of a finished command's group
+      expected_output:
+        raises: SystemExit
+        exit_code: 143
+        descendant_alive_when_it_raises: false
+    - id: AC-169
+      description: >-
+        v1.62.0. A SIGHUP sent while a SIGTERM's cleanup waits for npm ci's
+        process does not cut that cleanup short: the run exits with SIGTERM's
+        code, the process is gone, the lock is released and the export is
+        removed. The run is a separate process paused inside npm ci.
+      priority: critical
+      references_constraints: [C-26]
+      inputs:
+        command: python3 -S scripts/ci-strict.py --commit, paused inside npm ci
+        signals: [SIGTERM, then SIGHUP while cleanup waits]
+      expected_output:
+        exit_code: 143
+        npm_ci_process_alive_after_exit: false
+        lock_after: absent
+        export_directories_left: 0
+    - id: AC-170
+      description: >-
+        v1.62.0. A SIGHUP during the final cleanup does not replace an
+        interrupt already ending the run: the KeyboardInterrupt still
+        propagates and the lock is released.
+      priority: high
+      references_constraints: [C-26]
+      inputs:
+        run: ending on a KeyboardInterrupt
+        signal: SIGHUP during the final cleanup
+      expected_output:
+        raises: KeyboardInterrupt
+        lock_after: absent
+    - id: AC-171
+      description: >-
+        v1.62.0. main() handles, and cleanup defers, the same three signals.
+      priority: high
+      references_constraints: [C-26]
+      inputs:
+        constant: TERMINATING in scripts/ci-strict.py
+      expected_output:
+        signals: [SIGINT, SIGTERM, SIGHUP]
+    - id: AC-172
+      description: >-
+        v1.62.0. The real Probe has every method the tests' stand-in provides,
+        and its process, port and command lookups answer on this machine, so
+        a method missing from Probe cannot fail only in a real run.
+      priority: high
+      references_constraints: [C-26]
+      inputs:
+        classes: [Probe in scripts/ci-strict.py, FakeProbe in scripts/test_ci_strict.py]
+      expected_output:
+        methods_missing_from_probe: []
+        pid_alive_of_own_process: true
+        tcp_open_127_0_0_1_port_9: false
+        which_sh: found

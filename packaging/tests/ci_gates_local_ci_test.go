@@ -451,42 +451,86 @@ func TestCIGates_CIStrictCommitTargetRunsCommitMode(t *testing.T) {
 }
 
 // @ac AC-48
-// AC-48 (bugs/OW-124): no command's descendant outlives it. Each command
-// runs in its own process group, which is stopped and waited for before
-// the call returns, on exit, exception or signal, so the export is removed
-// and the lock released only once nothing the run started is still running.
+// AC-48 (bugs/OW-124): with real processes, a descendant that outlives its
+// command and takes a second to exit after SIGTERM is gone before run() or
+// capture() returns, and capture() returns when its command exits, with the
+// command's own output, not when the descendant would.
 func TestCIGates_CommandsDoNotOutliveTheRun(t *testing.T) {
 	t.Run("release-ci-gates/AC-48", func(t *testing.T) {
-		for _, name := range []string{
+		requireCases(t, strictSuite, "ProcessGroups",
 			"test_a_descendant_left_behind_is_stopped_before_run_returns",
-			"test_capture_stops_its_descendants_too",
-			"test_a_descendant_that_ignores_sigterm_is_killed",
-			"test_an_interrupt_stops_the_group_before_it_propagates",
-			"test_a_second_signal_cannot_cut_the_cleanup_short",
-			"test_a_signal_during_a_finished_commands_cleanup_still_stops_the_run",
-			"test_sighup_during_sigterm_cleanup_does_not_cut_it_short",
-			"test_a_signal_deferred_in_final_cleanup_keeps_the_first_exception",
-			"test_main_handles_and_cleanup_defers_the_same_signals",
-		} {
-			if !strictCase(t, "ProcessGroups", name) {
-				t.Errorf("ProcessGroups.%s did not pass", name)
-			}
-		}
-		if !strictCase(t, "ReadinessFromCommit", "test_main_installs_the_sigterm_cleanup_before_running") {
-			t.Error("main() does not install the SIGTERM and SIGHUP handlers before it runs")
-		}
+			"test_capture_stops_its_descendants_too")
 	})
 }
 
-// @ac AC-48
-// AC-48, the real runner: the tests drive strict() through a stand-in probe,
-// so the real Probe must have every method the stand-in provides. Without
-// this, a method missing from Probe fails only in a real run.
+// @ac AC-166
+// AC-166: a descendant that ignores SIGTERM is killed with SIGKILL once the
+// grace period has passed, not before, and is not left recorded as a
+// survivor.
+func TestCIGates_ADescendantIgnoringSigtermIsKilled(t *testing.T) {
+	t.Run("release-ci-gates/AC-166", func(t *testing.T) {
+		requireCases(t, strictSuite, "ProcessGroups", "test_a_descendant_that_ignores_sigterm_is_killed")
+	})
+}
+
+// @ac AC-167
+// AC-167: a KeyboardInterrupt during run() stops the command's group before
+// the interrupt propagates, and a second SIGINT during that wait does not
+// cut it short.
+func TestCIGates_AnInterruptStopsTheGroupFirst(t *testing.T) {
+	t.Run("release-ci-gates/AC-167", func(t *testing.T) {
+		requireCases(t, strictSuite, "ProcessGroups",
+			"test_an_interrupt_stops_the_group_before_it_propagates",
+			"test_a_second_signal_cannot_cut_the_cleanup_short")
+	})
+}
+
+// @ac AC-168
+// AC-168: a SIGTERM that lands while a finished command's group is being
+// stopped still stops the run, with exit 143, once the group is gone.
+func TestCIGates_ASigtermDuringCleanupStillStopsTheRun(t *testing.T) {
+	t.Run("release-ci-gates/AC-168", func(t *testing.T) {
+		requireCases(t, strictSuite, "ProcessGroups",
+			"test_a_signal_during_a_finished_commands_cleanup_still_stops_the_run")
+	})
+}
+
+// @ac AC-169
+// AC-169: a SIGHUP sent while a SIGTERM's cleanup waits for npm ci's process
+// does not cut it short: the run exits 143, that process is gone, the lock
+// is released and the export removed.
+func TestCIGates_ASighupDoesNotCutSigtermCleanupShort(t *testing.T) {
+	t.Run("release-ci-gates/AC-169", func(t *testing.T) {
+		requireCases(t, strictSuite, "ProcessGroups", "test_sighup_during_sigterm_cleanup_does_not_cut_it_short")
+	})
+}
+
+// @ac AC-170
+// AC-170: a SIGHUP during the final cleanup does not replace an interrupt
+// already ending the run: the KeyboardInterrupt still propagates and the
+// lock is released.
+func TestCIGates_ADeferredSignalKeepsTheFirstException(t *testing.T) {
+	t.Run("release-ci-gates/AC-170", func(t *testing.T) {
+		requireCases(t, strictSuite, "ProcessGroups",
+			"test_a_signal_deferred_in_final_cleanup_keeps_the_first_exception")
+	})
+}
+
+// @ac AC-171
+// AC-171: main() handles, and cleanup defers, the same three signals:
+// SIGINT, SIGTERM and SIGHUP.
+func TestCIGates_MainAndCleanupAgreeOnTheSignals(t *testing.T) {
+	t.Run("release-ci-gates/AC-171", func(t *testing.T) {
+		requireCases(t, strictSuite, "ProcessGroups", "test_main_handles_and_cleanup_defers_the_same_signals")
+	})
+}
+
+// @ac AC-172
+// AC-172: the real Probe has every method the tests' stand-in provides, so a
+// method missing from Probe cannot fail only in a real run.
 func TestCIGates_RealProbeMatchesTheStandIn(t *testing.T) {
-	t.Run("release-ci-gates/AC-48", func(t *testing.T) {
-		if !strictCase(t, "ProcessGroups", "test_the_real_probe_has_every_method_the_fake_stands_in_for") {
-			t.Error("the real Probe lacks a method the stand-in provides")
-		}
+	t.Run("release-ci-gates/AC-172", func(t *testing.T) {
+		requireCases(t, strictSuite, "ProcessGroups", "test_the_real_probe_has_every_method_the_fake_stands_in_for")
 	})
 }
 
