@@ -1,7 +1,7 @@
 spec:
   id: release-ci-gates
   title: CI quality + security gates
-  version: "1.47.0"
+  version: "1.48.0"
   status: approved
   tier: 1
 
@@ -1965,16 +1965,48 @@ spec:
         match_reads_a_pipe: false
     - id: AC-29
       description: >-
-        go-ci.yml, parsed as YAML, has exactly one job whose script runs
-        `go test` on `./packaging/tests/` alone for the documentation path. It
-        needs `changes`, runs only when the verdict is `false`, has no services and
-        sets no continue-on-error. Its steps stage the embedded spec and the SPA
-        stub before the test, its test command uses `-count=1` and `-json`, names
-        no `-run` filter and no other package, unsets OPENWATCH_PACKAGING_BUILD and
-        OPENWATCH_TEST_DSN, and it uploads the stream by exact artifact name with
-        if-no-files-found error.
+        go-ci.yml, parsed as YAML, has exactly one job that runs `go test` on
+        `./packaging/tests/` for the documentation path. It needs `changes`,
+        runs only when the verdict is `false`, has no services and sets no
+        continue-on-error. It stages the embedded spec and the SPA stub
+        before the test, and uploads the test's stream on every outcome, by
+        exact artifact name, failing when the file is missing. The test step
+        is run with a recording stand-in for `go`, with both opt-in variables
+        set in its environment as a job-level env block could set them. When
+        the tests pass it exits 0, runs one `go test` command on
+        `./packaging/tests/` alone with `-count=1`, `-json` and no `-run`
+        filter, clears both variables before that command, and writes the
+        stream the upload keeps. Until v1.48.0 the test step was only read,
+        so a stream written to another path than the upload's, or variables
+        cleared after the test, passed. The failing run is AC-109.
       priority: critical
       references_constraints: [C-18]
+      inputs:
+        file: .github/workflows/go-ci.yml
+        step: go test (race + json), packaging/tests, documentation path
+        environment:
+          OPENWATCH_PACKAGING_BUILD: "1"
+          OPENWATCH_TEST_DSN: postgres://example.invalid/x_test
+        go_test_exit_code: 0
+      expected_output:
+        jobs_running_the_documentation_tests: 1
+        job_if: needs.changes.outputs.go == 'false'
+        job_needs_includes: changes
+        job_services: 0
+        continue_on_error_settings: 0
+        step_order: [stage the embedded files, the test, the upload]
+        exit_code: 0
+        go_test_command: go test -race -count=1 -json -timeout 900s ./packaging/tests/
+        seen_by_go_test:
+          OPENWATCH_PACKAGING_BUILD: unset
+          OPENWATCH_TEST_DSN: unset
+        stream_written: /tmp/go-test-docs.json
+        upload:
+          if: always()
+          name: go-ci-docs-results
+          path: /tmp/go-test-docs.json
+          if_no_files_found: error
+        failure_report_calls: 0
     - id: AC-30
       description: >-
         scripts/check-doc-stream.py passes on a stream with a passing package
@@ -3481,3 +3513,22 @@ spec:
         exit_code_in_every_case: 0
         github_output_in_every_case: go=false
         github_output_lines_in_every_case: 1
+    # v1.48.0. Split out of AC-29.
+    - id: AC-109
+      description: >-
+        v1.48.0. When `go test` fails on the documentation path, its step
+        exits 1, so the job fails. The stream of the failed run is still
+        written for the upload, and the failure report runs once on it. The
+        test drives a test failure (exit 1) and a build failure (exit 2).
+      priority: critical
+      references_constraints: [C-18]
+      inputs:
+        file: .github/workflows/go-ci.yml
+        step: go test (race + json), packaging/tests, documentation path
+        go_test_exit_code: 1
+      expected_output:
+        exit_code: 1
+        go_test_ran: true
+        stream_written: /tmp/go-test-docs.json
+        failure_report_calls: 1
+        failure_report_arguments: ["packaging/tests (documentation path)", /tmp/go-test-docs.json]

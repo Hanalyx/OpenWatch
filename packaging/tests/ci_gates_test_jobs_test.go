@@ -41,6 +41,7 @@ if [ "$1" = list ]; then
   exit 0
 fi
 if [ "$1" = test ]; then
+  printf '%s|%s\n' "${OPENWATCH_PACKAGING_BUILD-unset}" "${OPENWATCH_TEST_DSN-unset}" >> "$STUB_LOG.env"
   echo '{"Action":"start","Package":"stand-in"}'
   exit "${STUB_TEST_EXIT:-0}"
 fi
@@ -57,6 +58,7 @@ type stepRun struct {
 	out     string
 	goCalls []string // one line per `go` call: its arguments
 	reports []string // one line per report call: its arguments
+	testEnv []string // per `go test` call: OPENWATCH_PACKAGING_BUILD|OPENWATCH_TEST_DSN, "unset" if absent
 	tmp     string   // the folder that stands in for /tmp
 }
 
@@ -94,6 +96,13 @@ func hostedStep(t *testing.T, wf shapeWorkflow, job, name string) shapeStep {
 // `go list ./...` prints; testExit is how `go test` ends.
 func runHostedTestStep(t *testing.T, script string, packages []string, testExit string) stepRun {
 	t.Helper()
+	return runHostedTestStepWith(t, script, packages, testExit, nil)
+}
+
+// runHostedTestStepWith is runHostedTestStep with extra environment, as a
+// job-level env block would set it.
+func runHostedTestStepWith(t *testing.T, script string, packages []string, testExit string, extra []string) stepRun {
+	t.Helper()
 	haveTool(t, "bash")
 	dir := t.TempDir()
 	if strings.HasPrefix(dir, appDir(t)+string(filepath.Separator)) {
@@ -128,6 +137,7 @@ func runHostedTestStep(t *testing.T, script string, packages []string, testExit 
 		"PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"),
 		"STUB_LOG="+log, "STUB_REPORT="+report, "STUB_PACKAGES="+pkgs,
 		"STUB_KENSA="+filepath.Join(dir, "kensa"), "STUB_TEST_EXIT="+testExit)
+	cmd.Env = append(cmd.Env, extra...)
 	out, err := cmd.CombinedOutput()
 	res := stepRun{out: string(out), tmp: tmp}
 	if err != nil {
@@ -139,6 +149,7 @@ func runHostedTestStep(t *testing.T, script string, packages []string, testExit 
 	}
 	res.goCalls = linesOf(t, log)
 	res.reports = linesOf(t, report)
+	res.testEnv = linesOf(t, log+".env")
 	return res
 }
 

@@ -223,26 +223,47 @@ func TestCIGates_DocumentationOnlyChangeSelectsTheDocumentationPath(t *testing.T
 	})
 }
 
+const (
+	docsStepName = "go test (race + json), packaging/tests, documentation path"
+	docsTestCall = "test -race -count=1 -json -timeout 900s ./packaging/tests/"
+	docsStream   = "go-test-docs.json"
+)
+
+// docsJob returns the one job that runs packaging/tests on the documentation
+// path, and its id.
+func docsJob(t *testing.T, wf ciWorkflow) (string, ciJob) {
+	t.Helper()
+	testRun := regexp.MustCompile(`(?m)^\s*go test\b.*\./packaging/tests/.*$`)
+	var id string
+	for jid, j := range wf.Jobs {
+		if testRun.MatchString(j.script()) && j.If == docsGate {
+			if id != "" {
+				t.Fatalf("jobs %q and %q both run the documentation path's tests", id, jid)
+			}
+			id = jid
+		}
+	}
+	if id == "" {
+		t.Fatalf("no job gated on %q runs go test on ./packaging/tests/", docsGate)
+	}
+	return id, wf.Jobs[id]
+}
+
+// The environment a job-level env block could set, which the step must
+// clear before go test runs.
+var docsHostileEnv = []string{"OPENWATCH_PACKAGING_BUILD=1", "OPENWATCH_TEST_DSN=postgres://example.invalid/x_test"}
+
 // @ac AC-29
 // AC-29: the documentation job runs the whole packaging/tests package, with
-// its prerequisites, without native builds or a database.
+// its prerequisites, without native builds or a database. Its test step is
+// run with a recording stand-in for go: when the tests pass it exits 0, runs
+// exactly one go test command on ./packaging/tests/ alone, with both opt-in
+// variables cleared even when the environment sets them, and writes the
+// stream the upload step keeps.
 func TestCIGates_DocumentationJobRunsThePackagingPackage(t *testing.T) {
 	t.Run("release-ci-gates/AC-29", func(t *testing.T) {
 		wf := readGoCI(t)
-		testRun := regexp.MustCompile(`(?m)^\s*go test\b.*\./packaging/tests/.*$`)
-		var id string
-		for jid, j := range wf.Jobs {
-			if testRun.MatchString(j.script()) && j.If == docsGate {
-				if id != "" {
-					t.Fatalf("jobs %q and %q both run the documentation path's tests", id, jid)
-				}
-				id = jid
-			}
-		}
-		if id == "" {
-			t.Fatalf("no job gated on %q runs go test on ./packaging/tests/", docsGate)
-		}
-		j := wf.Jobs[id]
+		id, j := docsJob(t, wf)
 		if !contains(j.needs(), "changes") {
 			t.Errorf("job %q does not need changes", id)
 		}
@@ -253,48 +274,90 @@ func TestCIGates_DocumentationJobRunsThePackagingPackage(t *testing.T) {
 			t.Errorf("job %q sets continue-on-error", id)
 		}
 		stage, test, upload := -1, -1, -1
+		var script string
 		for i, s := range j.Steps {
 			if s.Continue != nil {
 				t.Errorf("job %q step %q sets continue-on-error", id, s.Name)
 			}
-			if strings.Contains(s.Run, "internal/server/openapi_embed.yaml") && strings.Contains(s.Run, "internal/server/spa/index.html") {
+			switch {
+			case strings.Join(codeLines(s.Run), "") == "make internal/server/openapi_embed.yaml internal/server/spa/index.html":
 				stage = i
-			}
-			if testRun.MatchString(s.Run) {
-				test = i
-				line := testRun.FindString(s.Run)
-				for _, want := range []string{"-count=1", "-json"} {
-					if !strings.Contains(line, want) {
-						t.Errorf("the documentation test command lacks %s: %s", want, line)
-					}
-				}
-				if strings.Contains(line, "-run") {
-					t.Errorf("the documentation test command selects tests by name: %s", line)
-				}
-				if regexp.MustCompile(`\./(internal|cmd|scripts)/|\./\.\.\.`).MatchString(line) {
-					t.Errorf("the documentation test command names another package: %s", line)
-				}
-				if !regexp.MustCompile(`unset[^\n]*\bOPENWATCH_PACKAGING_BUILD\b`).MatchString(s.Run) ||
-					!regexp.MustCompile(`unset[^\n]*\bOPENWATCH_TEST_DSN\b`).MatchString(s.Run) {
-					t.Error("the documentation test step does not unset OPENWATCH_PACKAGING_BUILD and OPENWATCH_TEST_DSN")
-				}
-			}
-			if strings.HasPrefix(s.Uses, "actions/upload-artifact@") {
+			case s.Name == docsStepName:
+				test, script = i, s.Run
+			case strings.HasPrefix(s.Uses, "actions/upload-artifact@"):
 				upload = i
+				if s.If != "always()" {
+					t.Errorf("upload step %q runs under if %q, want always(); a failed run would lose its stream", s.Name, s.If)
+				}
 				if s.With["name"] != "go-ci-docs-results" || s.With["if-no-files-found"] != "error" {
 					t.Errorf("upload step %q: name=%q if-no-files-found=%q, want go-ci-docs-results and error",
 						s.Name, s.With["name"], s.With["if-no-files-found"])
 				}
+				if got := strings.TrimSpace(s.With["path"]); got != "/tmp/"+docsStream {
+					t.Errorf("upload step %q keeps %q, want /tmp/%s, the stream the test writes", s.Name, got, docsStream)
+				}
 			}
 		}
-		if stage < 0 || test < 0 || stage > test {
+		if test < 0 {
+			t.Fatalf("job %q has no step named %q", id, docsStepName)
+		}
+		if stage < 0 || stage > test {
 			t.Errorf("the embedded files must be staged (step %d) before the test (step %d)", stage, test)
 		}
-		if upload < 0 {
-			t.Error("the documentation job does not upload its stream")
+		if upload < test {
+			t.Errorf("the upload (step %d) must follow the test (step %d)", upload, test)
 		}
-		if strings.Contains(j.script(), "OPENWATCH_PACKAGING_BUILD=1") {
-			t.Error("the documentation job turns native builds on")
+
+		r := runHostedTestStepWith(t, script, hostedPackages, "0", docsHostileEnv)
+		if r.exit != 0 {
+			t.Errorf("exit %d, want 0\n%s", r.exit, r.out)
+		}
+		if want := []string{kensaListCall, docsTestCall}; !sameLines(r.goCalls, want) {
+			t.Errorf("go calls\n  got  %q\n  want %q", r.goCalls, want)
+		}
+		if want := []string{"unset|unset"}; !sameLines(r.testEnv, want) {
+			t.Errorf("OPENWATCH_PACKAGING_BUILD|OPENWATCH_TEST_DSN seen by go test = %q, want %q", r.testEnv, want)
+		}
+		if got := r.file(t, docsStream); got != standInOutput {
+			t.Errorf("%s = %q, want the output of go test", docsStream, got)
+		}
+		if len(r.reports) != 0 {
+			t.Errorf("the failure report ran on a passing run: %q", r.reports)
+		}
+	})
+}
+
+// @ac AC-109
+// AC-109: when go test fails on the documentation path, its step exits 1,
+// so the job fails. The stream of the failed run is still written for the
+// upload, and the failure report runs once on it.
+func TestCIGates_DocumentationJobFailsWhenTheTestsFail(t *testing.T) {
+	t.Run("release-ci-gates/AC-109", func(t *testing.T) {
+		_, j := docsJob(t, readGoCI(t))
+		var script string
+		for _, s := range j.Steps {
+			if s.Name == docsStepName {
+				script = s.Run
+			}
+		}
+		if script == "" {
+			t.Fatalf("no step named %q", docsStepName)
+		}
+		for _, testExit := range []string{"1", "2"} {
+			r := runHostedTestStepWith(t, script, hostedPackages, testExit, docsHostileEnv)
+			if r.exit != 1 {
+				t.Errorf("go test exit %s: step exit %d, want 1\n%s", testExit, r.exit, r.out)
+			}
+			if !contains(r.goCalls, docsTestCall) {
+				t.Errorf("go test exit %s: go test did not run, so the failure is not the one under test: %q", testExit, r.goCalls)
+			}
+			if got := r.file(t, docsStream); got != standInOutput {
+				t.Errorf("go test exit %s: %s = %q, want the output of the failed run", testExit, docsStream, got)
+			}
+			want := []string{"packaging/tests (documentation path) " + filepath.Join(r.tmp, docsStream)}
+			if !sameLines(r.reports, want) {
+				t.Errorf("go test exit %s: failure report calls\n  got  %q\n  want %q", testExit, r.reports, want)
+			}
 		}
 	})
 }
