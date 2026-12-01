@@ -38,10 +38,17 @@ type authTestUser struct {
 // caller's test will assign the admin role to mirror production.
 func seedAuthUser(t *testing.T, svc *users.Service, username string, adminPolicy bool) authTestUser {
 	t.Helper()
+	return seedAuthUserEmail(t, svc, username, username+"@example.com", adminPolicy)
+}
+
+// seedAuthUserEmail is seedAuthUser with an explicit email, for a test that
+// must tell the stored email apart from one derived from the username.
+func seedAuthUserEmail(t *testing.T, svc *users.Service, username, email string, adminPolicy bool) authTestUser {
+	t.Helper()
 	pw := "test-passphrase-strong-zZ-" + username
 	u, err := svc.CreateUser(context.Background(), users.CreateParams{
 		Username:    username,
-		Email:       username + "@example.com",
+		Email:       email,
 		Password:    pw,
 		AdminPolicy: adminPolicy,
 	})
@@ -464,16 +471,18 @@ func TestAuthMe_ReturnsCallerIdentity(t *testing.T) {
 	t.Run("api-auth/AC-10", func(t *testing.T) {
 		url, pool := freshAPIServer(t)
 		usrSvc := users.NewService(pool, nil)
+		// Each email is unrelated to its username, so a handler that
+		// derives the email from the username fails.
 		cases := []struct {
-			name, username, role string
-			adminPolicy          bool
+			name, username, email, role string
+			adminPolicy                 bool
 		}{
-			{"auditor", "ac10", "auditor", false},
-			{"admin", "ac10admin", "admin", true},
+			{"auditor", "ac10", "audit.desk@example.net", "auditor", false},
+			{"admin", "ac10admin", "admin.contact@example.org", "admin", true},
 		}
 		for _, tc := range cases {
 			t.Run(tc.name, func(t *testing.T) {
-				u := seedAuthUser(t, usrSvc, tc.username, tc.adminPolicy)
+				u := seedAuthUserEmail(t, usrSvc, tc.username, tc.email, tc.adminPolicy)
 				if err := usrSvc.AssignRole(context.Background(), u.ID, auth.RoleID(tc.role), nil); err != nil {
 					t.Fatalf("assign role %s: %v", tc.role, err)
 				}
@@ -495,10 +504,12 @@ func TestAuthMe_ReturnsCallerIdentity(t *testing.T) {
 				if err := json.Unmarshal(raw, &got); err != nil {
 					t.Fatalf("decode %s: %v", raw, err)
 				}
+				// id is {generated: users.id} in the spec: bound here from
+				// the user the seed created.
 				want := map[string]string{
 					"id":       u.ID.String(),
 					"username": tc.username,
-					"email":    tc.username + "@example.com",
+					"email":    tc.email,
 					"role":     tc.role,
 				}
 				for field, v := range want {
@@ -526,18 +537,19 @@ func TestAuthMe_AnonymousIsRefused(t *testing.T) {
 		if resp.StatusCode != http.StatusUnauthorized {
 			t.Fatalf("status = %d, want 401; body=%s", resp.StatusCode, raw)
 		}
-		// The canonical envelope (ErrorEnvelope): one top-level "error"
-		// object carrying every required field, not a custom shape.
-		var top map[string]json.RawMessage
-		if err := json.Unmarshal(raw, &top); err != nil {
-			t.Fatalf("decode %s: %v", raw, err)
+		// The canonical envelope (ErrorEnvelope): an "error" object holding
+		// every field the schema requires, each of its declared type. The
+		// schema allows other keys and an empty human_message, and AC-16
+		// promises neither, so this test does not reject them.
+		var env struct {
+			Error map[string]any `json:"error"`
 		}
-		if len(top) != 1 || top["error"] == nil {
+		if err := json.Unmarshal(raw, &env); err != nil || env.Error == nil {
 			t.Fatalf("body is not an error envelope: %s", raw)
 		}
-		var e map[string]any
-		if err := json.Unmarshal(top["error"], &e); err != nil {
-			t.Fatalf("decode error object %s: %v", top["error"], err)
+		e := env.Error
+		if _, ok := e["human_message"].(string); !ok {
+			t.Errorf("error.human_message = %v, want a string; body=%s", e["human_message"], raw)
 		}
 		if e["code"] != "auth.required" {
 			t.Errorf("error.code = %v, want auth.required", e["code"])
@@ -547,9 +559,6 @@ func TestAuthMe_AnonymousIsRefused(t *testing.T) {
 		}
 		if e["retryable"] != false {
 			t.Errorf("error.retryable = %v, want false", e["retryable"])
-		}
-		if m, ok := e["human_message"].(string); !ok || m == "" {
-			t.Errorf("error.human_message = %v, want a non-empty string", e["human_message"])
 		}
 	})
 }

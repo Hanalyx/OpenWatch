@@ -126,8 +126,18 @@ this shape. The model is `api-auth` AC-10 (success) and AC-16 (rejection).
 - **`expected_output`** gives `status` as a number (`401`, not `"401"`), the
   `schema` the contract declares for that status, the promised `body` fields
   with their values in the contract's nesting (`error: {code: auth.required}`),
-  and the fields that must be `absent`. A value the starting state generates,
-  such as a new user's id, is written as a path into `inputs` (`caller.id`).
+  and the fields that must be `absent`.
+- **References.** A value that starts with `$` is a path into `inputs`,
+  looked up first in the named case and then in the shared inputs
+  (`email: $caller.email`). Any other value is a literal. A reference that
+  does not resolve is an error, so a misspelled one is caught.
+- **Generated values.** A value the setup creates, such as a new user's id,
+  is declared where the case defines it as `{generated: <source>}`
+  (`id: {generated: users.id}`). The test binds it when it creates the
+  value and compares the response with what it bound.
+- **Independent fixtures.** Give each promised value a fixture that no other
+  input can produce. An email that is the username plus a domain cannot show
+  that the handler returns the stored email.
 - **The test** checks the schema's required fields and every value under
   `expected_output`, in every named case. Show with a mutation run that it
   fails when each promised value breaks.

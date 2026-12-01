@@ -124,7 +124,8 @@ spec:
         v1.4.0 - GET /api/v1/auth/me (getAuthMe) with the session cookie that
         the caller's login set returns 200 with the caller's own id, username,
         email and role, and no is_admin field, for an admin and a non-admin
-        caller alike. The anonymous request is AC-16.
+        caller alike. The anonymous request is AC-16. A Bearer caller is out
+        of scope here.
       priority: critical
       references_constraints: [C-08]
       inputs:
@@ -135,17 +136,25 @@ spec:
           credentials: openwatch_session cookie set by POST /api/v1/auth/login for the caller
         cases:
           auditor:
-            caller: {username: ac10, email: ac10@example.com, role: auditor}
+            caller:
+              id: {generated: users.id}
+              username: ac10
+              email: audit.desk@example.net
+              role: auditor
           admin:
-            caller: {username: ac10admin, email: ac10admin@example.com, role: admin}
+            caller:
+              id: {generated: users.id}
+              username: ac10admin
+              email: admin.contact@example.org
+              role: admin
       expected_output:
         status: 200
         schema: AuthMeResponse
         body:
-          id: caller.id
-          username: caller.username
-          email: caller.email
-          role: caller.role
+          id: $caller.id
+          username: $caller.username
+          email: $caller.email
+          role: $caller.role
         absent: [is_admin]
     - id: AC-11
       description: POST /auth/mfa:enroll with a session for a user who is NOT yet enrolled returns 200 with provisioning_uri; second call after VerifyMFA confirms enrollment.
