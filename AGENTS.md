@@ -110,6 +110,30 @@ place for the rest of the file, so a few literals are written with `\x28`,
 (SP-OW-083). And Specter does not scan `.test.tsx` at all, so `make spec-check`
 does that check locally (SP-OW-082). Both are temporary.
 
+### Concrete criteria for an API operation
+
+A criterion about an HTTP operation carries `inputs` and `expected_output` in
+this shape. The model is `api-auth` AC-10 (success) and AC-16 (rejection).
+
+- **One outcome per criterion.** A criterion describes a success or a
+  rejection, never both. A rejection gets its own id.
+- **`inputs`** names the `operation` (the OpenAPI `operationId`), the `request`
+  (method, path, and the credentials sent, or `none`), the `caller`, and any
+  other starting state, with concrete values.
+- **Named cases.** Several inputs that share one promise go under
+  `inputs.cases`, one named case each. Add a case when it can fail on its
+  own, as the admin caller does for `role`.
+- **`expected_output`** gives `status` as a number (`401`, not `"401"`), the
+  `schema` the contract declares for that status, the promised `body` fields
+  with their values in the contract's nesting (`error: {code: auth.required}`),
+  and the fields that must be `absent`. A value the starting state generates,
+  such as a new user's id, is written as a path into `inputs` (`caller.id`).
+- **The test** checks the schema's required fields and every value under
+  `expected_output`, in every named case. Show with a mutation run that it
+  fails when each promised value breaks.
+- Do not add `outcome`, `comparison` or other proposed Specter keys while the
+  pin is 0.15.3; its schema rejects them.
+
 CI runs one gate, `scripts/specter-gate.py`, which `make spec-check` runs too so
 the two cannot drift. It pins the Specter version from `.specter-version`,
 rejects every annotation ERROR and WARNING (info is not blocking), and requires

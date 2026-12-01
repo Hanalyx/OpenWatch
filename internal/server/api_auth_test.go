@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Hanalyx/openwatch/internal/auth"
 	"github.com/Hanalyx/openwatch/internal/identity"
 	"github.com/Hanalyx/openwatch/internal/users"
 	"github.com/google/uuid"
@@ -456,42 +457,99 @@ func TestAuthRefresh_ReuseCascadeRevokes(t *testing.T) {
 }
 
 // @ac AC-10
-// AC-10: GET /auth/me requires a valid session/bearer.
-func TestAuthMe_RequiresIdentity(t *testing.T) {
+// AC-10: GET /auth/me with the caller's session cookie returns 200 with the
+// caller's own id, username, email and role, and no is_admin field. The admin
+// case matters most for is_admin: admin status must come from the role.
+func TestAuthMe_ReturnsCallerIdentity(t *testing.T) {
 	t.Run("api-auth/AC-10", func(t *testing.T) {
 		url, pool := freshAPIServer(t)
 		usrSvc := users.NewService(pool, nil)
-		u := seedAuthUser(t, usrSvc, "ac10", false)
-		_ = usrSvc.AssignRole(context.Background(), u.ID, "auditor", nil)
+		cases := []struct {
+			name, username, role string
+			adminPolicy          bool
+		}{
+			{"auditor", "ac10", "auditor", false},
+			{"admin", "ac10admin", "admin", true},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				u := seedAuthUser(t, usrSvc, tc.username, tc.adminPolicy)
+				if err := usrSvc.AssignRole(context.Background(), u.ID, auth.RoleID(tc.role), nil); err != nil {
+					t.Fatalf("assign role %s: %v", tc.role, err)
+				}
+				resp := login(t, url, map[string]string{"username": u.Username, "password": u.Password})
+				cookie := pickSessionCookie(resp)
+				resp.Body.Close()
+				if cookie == nil {
+					t.Fatal("login set no session cookie")
+				}
+				req, _ := http.NewRequest("GET", url+"/api/v1/auth/me", nil)
+				req.AddCookie(cookie)
+				resp = doReq(t, req)
+				defer resp.Body.Close()
+				raw, _ := io.ReadAll(resp.Body)
+				if resp.StatusCode != http.StatusOK {
+					t.Fatalf("status = %d, want 200; body=%s", resp.StatusCode, raw)
+				}
+				var got map[string]any
+				if err := json.Unmarshal(raw, &got); err != nil {
+					t.Fatalf("decode %s: %v", raw, err)
+				}
+				want := map[string]string{
+					"id":       u.ID.String(),
+					"username": tc.username,
+					"email":    tc.username + "@example.com",
+					"role":     tc.role,
+				}
+				for field, v := range want {
+					if got[field] != v {
+						t.Errorf("%s = %v, want %q; body=%s", field, got[field], v, raw)
+					}
+				}
+				if v, ok := got["is_admin"]; ok {
+					t.Errorf("is_admin = %v is present; admin status must come from role", v)
+				}
+			})
+		}
+	})
+}
 
-		// Anonymous → 401.
+// @ac AC-16
+// AC-16: GET /auth/me with no session cookie and no Authorization header
+// returns 401 with the canonical error envelope and error.code auth.required.
+func TestAuthMe_AnonymousIsRefused(t *testing.T) {
+	t.Run("api-auth/AC-16", func(t *testing.T) {
+		url, _ := freshAPIServer(t)
 		resp := doGet(t, url+"/api/v1/auth/me")
-		resp.Body.Close()
-		if resp.StatusCode != http.StatusUnauthorized {
-			t.Fatalf("anonymous status = %d, want 401", resp.StatusCode)
-		}
-
-		// With cookie → 200 + identity body.
-		resp = login(t, url, map[string]string{"username": u.Username, "password": u.Password})
-		cookie := pickSessionCookie(resp)
-		resp.Body.Close()
-		req, _ := http.NewRequest("GET", url+"/api/v1/auth/me", nil)
-		req.AddCookie(cookie)
-		resp = doReq(t, req)
 		defer resp.Body.Close()
-		if resp.StatusCode != http.StatusOK {
-			t.Fatalf("me status = %d", resp.StatusCode)
+		raw, _ := io.ReadAll(resp.Body)
+		if resp.StatusCode != http.StatusUnauthorized {
+			t.Fatalf("status = %d, want 401; body=%s", resp.StatusCode, raw)
 		}
-		var got struct {
-			Username string `json:"username"`
-			Role     string `json:"role"`
+		// The canonical envelope (ErrorEnvelope): one top-level "error"
+		// object carrying every required field, not a custom shape.
+		var top map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &top); err != nil {
+			t.Fatalf("decode %s: %v", raw, err)
 		}
-		_ = json.NewDecoder(resp.Body).Decode(&got)
-		if got.Username != u.Username {
-			t.Errorf("username = %q, want %q", got.Username, u.Username)
+		if len(top) != 1 || top["error"] == nil {
+			t.Fatalf("body is not an error envelope: %s", raw)
 		}
-		if got.Role != "auditor" {
-			t.Errorf("role = %q, want auditor", got.Role)
+		var e map[string]any
+		if err := json.Unmarshal(top["error"], &e); err != nil {
+			t.Fatalf("decode error object %s: %v", top["error"], err)
+		}
+		if e["code"] != "auth.required" {
+			t.Errorf("error.code = %v, want auth.required", e["code"])
+		}
+		if e["fault"] != "client" {
+			t.Errorf("error.fault = %v, want client", e["fault"])
+		}
+		if e["retryable"] != false {
+			t.Errorf("error.retryable = %v, want false", e["retryable"])
+		}
+		if m, ok := e["human_message"].(string); !ok || m == "" {
+			t.Errorf("error.human_message = %v, want a non-empty string", e["human_message"])
 		}
 	})
 }
