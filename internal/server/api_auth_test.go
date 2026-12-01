@@ -11,10 +11,10 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/url"
-	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -145,32 +145,22 @@ func TestAuthLogin_WrongPassword(t *testing.T) {
 		resp := doReq(t, req)
 		defer resp.Body.Close()
 		raw, _ := io.ReadAll(resp.Body)
-		// Failure messages name the status and field, never the body: a
-		// login that wrongly succeeds returns tokens.
+		// Failure messages give the status, the field and the JSON type
+		// found, never a value: a login that wrongly succeeds returns
+		// tokens, and a wrong value can nest one.
 		if resp.StatusCode != http.StatusUnauthorized {
 			t.Fatalf("status = %d, want 401; got %s", resp.StatusCode, bodySummary(raw))
 		}
 		// Exact key lookup: a struct would match "Error" as well as "error".
-		var top map[string]json.RawMessage
-		if err := json.Unmarshal(raw, &top); err != nil {
-			t.Fatalf("body is not a JSON object: %v", err)
+		top := jsonObject(t, "body", raw)
+		if _, ok := top["error"]; !ok {
+			t.Fatalf("body has no \"error\" key; got %s", bodySummary(raw))
 		}
-		var e map[string]any
-		if err := json.Unmarshal(top["error"], &e); err != nil || e == nil {
-			t.Fatalf("body has no \"error\" object; got %s", bodySummary(raw))
-		}
-		if _, ok := e["human_message"].(string); !ok {
-			t.Errorf("error.human_message is %T, want a string", e["human_message"])
-		}
-		if e["code"] != "auth.invalid_credentials" {
-			t.Errorf("error.code = %v, want auth.invalid_credentials", e["code"])
-		}
-		if e["fault"] != "client" {
-			t.Errorf("error.fault = %v, want client", e["fault"])
-		}
-		if e["retryable"] != false {
-			t.Errorf("error.retryable = %v, want false", e["retryable"])
-		}
+		e := jsonObject(t, "body.error", top["error"])
+		jsonString(t, "error", e, "human_message")
+		wantValue(t, "error", e, "code", "auth.invalid_credentials")
+		wantValue(t, "error", e, "fault", "client")
+		wantValue(t, "error", e, "retryable", false)
 
 		// auditRowsFor waits until the row count for this request settles.
 		if rows := auditRowsFor(t, pool, corr, "auth.login.failure"); len(rows) != 1 {
@@ -183,7 +173,7 @@ func TestAuthLogin_WrongPassword(t *testing.T) {
 			t.Fatalf("read audit detail: %v", err)
 		}
 		if reason != "wrong_password" {
-			t.Errorf("auth.login.failure detail.reason = %q, want wrong_password", reason)
+			t.Errorf("auth.login.failure detail.reason is not wrong_password")
 		}
 	})
 }
@@ -437,8 +427,48 @@ func postRefresh(t *testing.T, url, token string) (int, []byte) {
 	return resp.StatusCode, raw
 }
 
-// The helpers below never print a response body: an auth response can
-// hold access and refresh tokens, and a failure message is saved in logs.
+// The helpers below never print a value the server sent: an auth
+// response can hold access and refresh tokens, a wrong value can nest
+// one, and a failure message is saved in logs. They print the field name
+// and the JSON type found instead.
+
+// jsonKind names the JSON type of a decoded value.
+func jsonKind(v any) string {
+	switch v.(type) {
+	case nil:
+		return "null"
+	case string:
+		return "a string"
+	case bool:
+		return "a boolean"
+	case float64:
+		return "a number"
+	case map[string]any:
+		return "an object"
+	case []any:
+		return "an array"
+	}
+	return "an unknown type"
+}
+
+// wantValue fails unless obj[key] is exactly want, a string or a boolean.
+func wantValue(t *testing.T, what string, obj map[string]json.RawMessage, key string, want any) {
+	t.Helper()
+	var v any
+	raw, ok := obj[key]
+	if !ok || json.Unmarshal(raw, &v) != nil {
+		t.Errorf("%s.%s is missing", what, key)
+		return
+	}
+	if v == want {
+		return
+	}
+	if jsonKind(v) == jsonKind(want) {
+		t.Errorf("%s.%s is %s other than the promised %v", what, key, jsonKind(v), want)
+		return
+	}
+	t.Errorf("%s.%s is %s, want %s (%v)", what, key, jsonKind(v), jsonKind(want), want)
+}
 
 // jsonObject decodes raw as a JSON object, keyed exactly. A struct would
 // match keys without regard to case.
@@ -461,7 +491,7 @@ func jsonString(t *testing.T, what string, obj map[string]json.RawMessage, key s
 	}
 	s, ok := v.(string)
 	if !ok {
-		t.Fatalf("%s.%s is %T, want a string", what, key, v)
+		t.Fatalf("%s.%s is %s, want a string", what, key, jsonKind(v))
 	}
 	return s
 }
@@ -491,35 +521,27 @@ func checkErrorEnvelope(t *testing.T, what string, raw []byte) string {
 	code := jsonString(t, what+".error", e, "code")
 	jsonString(t, what+".error", e, "human_message")
 	if f := jsonString(t, what+".error", e, "fault"); !api.ErrorEnvelopeErrorFault(f).Valid() {
-		t.Errorf("%s.error.fault = %q, not a value ErrorEnvelope declares", what, f)
+		t.Errorf("%s.error.fault is a string ErrorEnvelope does not declare", what)
 	}
 	var r any
 	_ = json.Unmarshal(e["retryable"], &r)
 	if _, ok := r.(bool); !ok {
-		t.Errorf("%s.error.retryable is %T, want a boolean", what, r)
+		t.Errorf("%s.error.retryable is %s, want a boolean", what, jsonKind(r))
 	}
 	return code
 }
 
-// bodySummary describes a body for a failure message without its values:
-// the error code when it is an error envelope, else its top-level keys.
+// bodySummary describes a body for a failure message by its shape only:
+// whether it is a JSON object, and whether it has an "error" key.
 func bodySummary(raw []byte) string {
 	var top map[string]json.RawMessage
-	if json.Unmarshal(raw, &top) != nil {
+	if json.Unmarshal(raw, &top) != nil || top == nil {
 		return "a body that is not a JSON object"
 	}
-	var env struct {
-		Code *string `json:"code"`
+	if _, ok := top["error"]; ok {
+		return "an object with an \"error\" key"
 	}
-	if e, ok := top["error"]; ok && json.Unmarshal(e, &env) == nil && env.Code != nil {
-		return "error.code " + *env.Code
-	}
-	keys := make([]string, 0, len(top))
-	for k := range top {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	return "a body with keys " + strings.Join(keys, ", ")
+	return "an object without an \"error\" key"
 }
 
 // @ac AC-08
@@ -530,7 +552,9 @@ func TestAuthRefresh_Rotates(t *testing.T) {
 	t.Run("api-auth/AC-08", func(t *testing.T) {
 		url, pool := freshAPIServer(t)
 		usrSvc := users.NewService(pool, nil)
-		u := seedAuthUser(t, usrSvc, "ac08", false)
+		// inputs.account: the email is unrelated to the username, so a
+		// handler that derives one from the other fails.
+		u := seedAuthUserEmail(t, usrSvc, "ac08", "rotation.owner@example.org", false)
 		if err := usrSvc.AssignRole(context.Background(), u.ID, "viewer", nil); err != nil {
 			t.Fatalf("assign role: %v", err)
 		}
@@ -555,9 +579,19 @@ func TestAuthRefresh_Rotates(t *testing.T) {
 		if _, ok := top["user"]; !ok {
 			t.Fatal("body has no \"user\" key")
 		}
+		// body.user identifies the account whose token was rotated:
+		// id ({generated: users.id}, bound at seeding), username, email
+		// and role, each referenced from inputs.account.
 		user := stringFields(t, "body.user", top["user"], "id", "username", "email", "role")
-		if _, err := uuid.Parse(user["id"]); err != nil {
-			t.Errorf("body.user.id is not a UUID")
+		for field, want := range map[string]string{
+			"id":       u.ID.String(),
+			"username": "ac08",
+			"email":    "rotation.owner@example.org",
+			"role":     "viewer",
+		} {
+			if user[field] != want {
+				t.Errorf("body.user.%s is not the rotated account's %s", field, field)
+			}
 		}
 		for _, k := range []string{"access_token", "refresh_token"} {
 			if got[k] == "" {
@@ -569,15 +603,19 @@ func TestAuthRefresh_Rotates(t *testing.T) {
 		}
 		// The new access token must be one the server would accept for the
 		// fixture user: signed by the server's key, for this user and role.
+		// The verifier's error can quote a token header, so only its kind
+		// is reported.
 		claims, err := identity.VerifyJWT(got["access_token"])
-		if err != nil {
-			t.Fatalf("new access_token does not verify: %v", err)
+		if errors.Is(err, identity.ErrJWTExpired) {
+			t.Fatal("new access_token does not verify: expired")
+		} else if err != nil {
+			t.Fatal("new access_token does not verify: invalid")
 		}
 		if claims.Subject != u.ID.String() {
-			t.Errorf("new access_token subject = %s, want the fixture user %s", claims.Subject, u.ID)
+			t.Error("new access_token subject is not the fixture user")
 		}
 		if claims.Role != "viewer" {
-			t.Errorf("new access_token role = %q, want viewer", claims.Role)
+			t.Error("new access_token role is not viewer")
 		}
 
 		// State of the presented token, read before the follow-up call,

@@ -139,13 +139,15 @@ spec:
       description: POST /auth/logout with a valid session cookie revokes the session (subsequent GET /auth/me returns 401); emits auth.logout audit.
       priority: critical
     - id: AC-08
-      description: POST /auth/refresh with a valid refresh token returns a new (access_token, refresh_token) pair; the old refresh token becomes invalid for any subsequent /auth/refresh call.
+      description: POST /auth/refresh with a valid refresh token returns a new (access_token, refresh_token) pair and a user object that identifies the account whose token was rotated; the old refresh token becomes invalid for any subsequent /auth/refresh call.
       priority: critical
       references_constraints: [C-04]
       inputs:
         operation: postAuthRefresh
         account:
+          id: {generated: users.id}
           username: ac08
+          email: rotation.owner@example.org
           role: viewer
         login:
           access_token: {generated: postAuthLogin.access_token}
@@ -163,6 +165,11 @@ spec:
         body:
           access_token: {generated: postAuthRefresh.access_token, differs_from: $login.access_token}
           refresh_token: {generated: postAuthRefresh.refresh_token, differs_from: $login.refresh_token}
+          user:
+            id: $account.id
+            username: $account.username
+            email: $account.email
+            role: $account.role
         state:
           refresh_tokens:
             - token: $login.refresh_token

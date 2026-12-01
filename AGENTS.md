@@ -172,8 +172,9 @@ stored state).
   request, since that request can change it. It checks each field's
   declared type and enum, since Go decodes JSON `null` into a string without
   error, and it verifies a returned token with the server's own verifier.
-  Its failure messages name the status and the field, never a token or a
-  body that may hold one.
+  Its failure messages give the status, the field and the JSON type found,
+  never a value the server sent: a body can hold a token, and a wrong value
+  can nest one.
 - Do not add `outcome`, `comparison` or other proposed Specter keys while the
   pin is 0.15.3; its schema rejects them.
 
