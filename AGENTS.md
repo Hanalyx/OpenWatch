@@ -165,7 +165,11 @@ stored state).
   `schema` it must get, for a promise about what happens next (AC-08).
 - **Independent fixtures.** Give each promised value a fixture that no other
   input can produce. An email that is the username plus a domain cannot show
-  that the handler returns the stored email.
+  that the handler returns the stored email. A value that depends on who
+  calls or which account the request names, such as a role, needs at least
+  two cases that differ in it: with one case, a handler that always returns
+  that case's value passes. AC-08 uses a viewer and an ops_lead account,
+  and both sign in before either refreshes.
 - **The test** checks the schema's required fields and every value under
   `expected_output`, in every named case. Show with a mutation run that it
   fails when each promised value breaks. It reads `state` before any `then`

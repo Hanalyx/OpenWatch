@@ -546,112 +546,130 @@ func bodySummary(raw []byte) string {
 
 // @ac AC-08
 // AC-08: a refresh with the login's refresh token returns a new access and
-// refresh token, marks the presented token as rotated to the new one, and
-// leaves the presented token unusable for a later refresh.
+// refresh token and the profile of the account that supplied the token,
+// marks the presented token as rotated to the new one, and leaves the
+// presented token unusable for a later refresh.
 func TestAuthRefresh_Rotates(t *testing.T) {
 	t.Run("api-auth/AC-08", func(t *testing.T) {
 		url, pool := freshAPIServer(t)
 		usrSvc := users.NewService(pool, nil)
-		// inputs.account: the email is unrelated to the username, so a
-		// handler that derives one from the other fails.
-		u := seedAuthUserEmail(t, usrSvc, "ac08", "rotation.owner@example.org", false)
-		if err := usrSvc.AssignRole(context.Background(), u.ID, "viewer", nil); err != nil {
-			t.Fatalf("assign role: %v", err)
+		// inputs.cases: two accounts with different roles. Each email is
+		// unrelated to its username, so a handler that derives one from the
+		// other fails. Both accounts sign in before either refreshes, so a
+		// handler that answers with a fixed profile or role, or with the
+		// latest sign-in, fails at least one case.
+		cases := []struct{ name, username, email, role string }{
+			{"viewer", "ac08", "rotation.owner@example.org", "viewer"},
+			{"ops_lead", "ac08lead", "night.shift@example.net", "ops_lead"},
 		}
-
-		resp := login(t, url, map[string]string{"username": u.Username, "password": u.Password})
-		raw, _ := io.ReadAll(resp.Body)
-		resp.Body.Close()
-		if resp.StatusCode != http.StatusOK {
-			t.Fatalf("login status = %d, want 200; got %s", resp.StatusCode, bodySummary(raw))
-		}
-		lg := stringFields(t, "login", raw, "access_token", "refresh_token")
-
-		status, raw := postRefresh(t, url, lg["refresh_token"])
-		if status != http.StatusOK {
-			t.Fatalf("refresh status = %d, want 200; got %s", status, bodySummary(raw))
-		}
-		// AuthLoginResponse requires access_token, refresh_token and user,
-		// and user (AuthMeResponse) requires id (a UUID), username, email
-		// and role. Each must be a JSON string; null is not one.
-		got := stringFields(t, "body", raw, "access_token", "refresh_token")
-		top := jsonObject(t, "body", raw)
-		if _, ok := top["user"]; !ok {
-			t.Fatal("body has no \"user\" key")
-		}
-		// body.user identifies the account whose token was rotated:
-		// id ({generated: users.id}, bound at seeding), username, email
-		// and role, each referenced from inputs.account.
-		user := stringFields(t, "body.user", top["user"], "id", "username", "email", "role")
-		for field, want := range map[string]string{
-			"id":       u.ID.String(),
-			"username": "ac08",
-			"email":    "rotation.owner@example.org",
-			"role":     "viewer",
-		} {
-			if user[field] != want {
-				t.Errorf("body.user.%s is not the rotated account's %s", field, field)
+		accounts := make([]authTestUser, len(cases))
+		logins := make([]map[string]string, len(cases))
+		for i, tc := range cases {
+			u := seedAuthUserEmail(t, usrSvc, tc.username, tc.email, false)
+			if err := usrSvc.AssignRole(context.Background(), u.ID, auth.RoleID(tc.role), nil); err != nil {
+				t.Fatalf("assign role %s: %v", tc.role, err)
 			}
-		}
-		for _, k := range []string{"access_token", "refresh_token"} {
-			if got[k] == "" {
-				t.Errorf("%s is empty", k)
+			resp := login(t, url, map[string]string{"username": u.Username, "password": u.Password})
+			raw, _ := io.ReadAll(resp.Body)
+			resp.Body.Close()
+			if resp.StatusCode != http.StatusOK {
+				t.Fatalf("%s login status = %d, want 200; got %s", tc.name, resp.StatusCode, bodySummary(raw))
 			}
-			if got[k] == lg[k] {
-				t.Errorf("%s is the login's %s, want a new one", k, k)
-			}
+			accounts[i] = u
+			logins[i] = stringFields(t, tc.name+" login", raw, "access_token", "refresh_token")
 		}
-		// The new access token must be one the server would accept for the
-		// fixture user: signed by the server's key, for this user and role.
-		// The verifier's error can quote a token header, so only its kind
-		// is reported.
-		claims, err := identity.VerifyJWT(got["access_token"])
-		if errors.Is(err, identity.ErrJWTExpired) {
-			t.Fatal("new access_token does not verify: expired")
-		} else if err != nil {
-			t.Fatal("new access_token does not verify: invalid")
-		}
-		if claims.Subject != u.ID.String() {
-			t.Error("new access_token subject is not the fixture user")
-		}
-		if claims.Role != "viewer" {
-			t.Error("new access_token role is not viewer")
-		}
+		for i, tc := range cases {
+			u, lg := accounts[i], logins[i]
+			t.Run(tc.name, func(t *testing.T) {
+				status, raw := postRefresh(t, url, lg["refresh_token"])
+				if status != http.StatusOK {
+					t.Fatalf("refresh status = %d, want 200; got %s", status, bodySummary(raw))
+				}
+				// AuthLoginResponse requires access_token, refresh_token and
+				// user, and user (AuthMeResponse) requires id (a UUID),
+				// username, email and role. Each must be a JSON string; null
+				// is not one.
+				got := stringFields(t, "body", raw, "access_token", "refresh_token")
+				top := jsonObject(t, "body", raw)
+				if _, ok := top["user"]; !ok {
+					t.Fatal("body has no \"user\" key")
+				}
+				// body.user identifies the account that supplied the token:
+				// id ({generated: users.id}, bound at seeding), username,
+				// email and role, each referenced from the case's account.
+				user := stringFields(t, "body.user", top["user"], "id", "username", "email", "role")
+				for field, want := range map[string]string{
+					"id":       u.ID.String(),
+					"username": tc.username,
+					"email":    tc.email,
+					"role":     tc.role,
+				} {
+					if user[field] != want {
+						t.Errorf("body.user.%s is not the rotated account's %s", field, field)
+					}
+				}
+				for _, k := range []string{"access_token", "refresh_token"} {
+					if got[k] == "" {
+						t.Errorf("%s is empty", k)
+					}
+					if got[k] == lg[k] {
+						t.Errorf("%s is the login's %s, want a new one", k, k)
+					}
+				}
+				// The new access token must be one the server would accept
+				// for this account: signed by the server's key, for this user
+				// and role. The verifier's error can quote a token header, so
+				// only its kind is reported.
+				claims, err := identity.VerifyJWT(got["access_token"])
+				if errors.Is(err, identity.ErrJWTExpired) {
+					t.Fatal("new access_token does not verify: expired")
+				} else if err != nil {
+					t.Fatal("new access_token does not verify: invalid")
+				}
+				if claims.Subject != u.ID.String() {
+					t.Error("new access_token subject is not the rotated account")
+				}
+				if claims.Role != tc.role {
+					t.Errorf("new access_token role is not %s", tc.role)
+				}
 
-		// State of the presented token, read before the follow-up call,
-		// which marks reuse and revokes the user's credentials (AC-09).
-		var (
-			rotatedTo     *uuid.UUID
-			newRow        uuid.UUID
-			revoked, reus bool
-		)
-		oldHash := sha256.Sum256([]byte(lg["refresh_token"]))
-		newHash := sha256.Sum256([]byte(got["refresh_token"]))
-		if err := pool.QueryRow(context.Background(),
-			`SELECT rotated_to_id, revoked_at IS NOT NULL, reuse_detected_at IS NOT NULL
-			 FROM refresh_tokens WHERE token_hash = $1`, oldHash[:]).Scan(&rotatedTo, &revoked, &reus); err != nil {
-			t.Fatalf("read presented token: %v", err)
-		}
-		if err := pool.QueryRow(context.Background(),
-			`SELECT id FROM refresh_tokens WHERE token_hash = $1`, newHash[:]).Scan(&newRow); err != nil {
-			t.Fatalf("read new token row: %v", err)
-		}
-		if rotatedTo == nil || *rotatedTo != newRow {
-			t.Errorf("presented token rotated_to = %v, want the new token's row %s", rotatedTo, newRow)
-		}
-		if revoked {
-			t.Error("presented token is revoked, want rotated only")
-		}
-		if reus {
-			t.Error("presented token is marked reused after one refresh")
-		}
+				// State of the presented token, read before the follow-up
+				// call, which marks reuse and revokes the user's credentials
+				// (AC-09).
+				var (
+					rotatedTo     *uuid.UUID
+					newRow        uuid.UUID
+					revoked, reus bool
+				)
+				oldHash := sha256.Sum256([]byte(lg["refresh_token"]))
+				newHash := sha256.Sum256([]byte(got["refresh_token"]))
+				if err := pool.QueryRow(context.Background(),
+					`SELECT rotated_to_id, revoked_at IS NOT NULL, reuse_detected_at IS NOT NULL
+					 FROM refresh_tokens WHERE token_hash = $1`, oldHash[:]).Scan(&rotatedTo, &revoked, &reus); err != nil {
+					t.Fatalf("read presented token: %v", err)
+				}
+				if err := pool.QueryRow(context.Background(),
+					`SELECT id FROM refresh_tokens WHERE token_hash = $1`, newHash[:]).Scan(&newRow); err != nil {
+					t.Fatalf("read new token row: %v", err)
+				}
+				if rotatedTo == nil || *rotatedTo != newRow {
+					t.Errorf("presented token rotated_to = %v, want the new token's row %s", rotatedTo, newRow)
+				}
+				if revoked {
+					t.Error("presented token is revoked, want rotated only")
+				}
+				if reus {
+					t.Error("presented token is marked reused after one refresh")
+				}
 
-		// Then: the presented token no longer refreshes.
-		status, raw = postRefresh(t, url, lg["refresh_token"])
-		if status != http.StatusUnauthorized {
-			t.Fatalf("second refresh with the presented token: status = %d, want 401; got %s", status, bodySummary(raw))
+				// Then: the presented token no longer refreshes.
+				status, raw = postRefresh(t, url, lg["refresh_token"])
+				if status != http.StatusUnauthorized {
+					t.Fatalf("second refresh with the presented token: status = %d, want 401; got %s", status, bodySummary(raw))
+				}
+				checkErrorEnvelope(t, "second refresh body", raw)
+			})
 		}
-		checkErrorEnvelope(t, "second refresh body", raw)
 	})
 }
 
@@ -737,13 +755,15 @@ func TestAuthMe_ReturnsCallerIdentity(t *testing.T) {
 				resp = doReq(t, req)
 				defer resp.Body.Close()
 				raw, _ := io.ReadAll(resp.Body)
+				// The profile holds the email, and a wrong value can nest
+				// anything, so failures give the field and the JSON type
+				// found, never a value the server sent.
 				if resp.StatusCode != http.StatusOK {
-					t.Fatalf("status = %d, want 200; body=%s", resp.StatusCode, raw)
+					t.Fatalf("status = %d, want 200; got %s", resp.StatusCode, bodySummary(raw))
 				}
-				var got map[string]any
-				if err := json.Unmarshal(raw, &got); err != nil {
-					t.Fatalf("decode %s: %v", raw, err)
-				}
+				// Exact key lookup: a struct would match keys without regard
+				// to case.
+				got := jsonObject(t, "body", raw)
 				// id is {generated: users.id} in the spec: bound here from
 				// the user the seed created.
 				want := map[string]string{
@@ -753,12 +773,10 @@ func TestAuthMe_ReturnsCallerIdentity(t *testing.T) {
 					"role":     tc.role,
 				}
 				for field, v := range want {
-					if got[field] != v {
-						t.Errorf("%s = %v, want %q; body=%s", field, got[field], v, raw)
-					}
+					wantValue(t, "body", got, field, v)
 				}
-				if v, ok := got["is_admin"]; ok {
-					t.Errorf("is_admin = %v is present; admin status must come from role", v)
+				if _, ok := got["is_admin"]; ok {
+					t.Error("body has an is_admin field; admin status must come from role")
 				}
 			})
 		}
@@ -774,36 +792,27 @@ func TestAuthMe_AnonymousIsRefused(t *testing.T) {
 		resp := doGet(t, url+"/api/v1/auth/me")
 		defer resp.Body.Close()
 		raw, _ := io.ReadAll(resp.Body)
+		// Failures give the status, the field and the JSON type found,
+		// never a value the server sent: a wrong value can nest anything.
 		if resp.StatusCode != http.StatusUnauthorized {
-			t.Fatalf("status = %d, want 401; body=%s", resp.StatusCode, raw)
+			t.Fatalf("status = %d, want 401; got %s", resp.StatusCode, bodySummary(raw))
 		}
 		// The canonical envelope (ErrorEnvelope): an "error" object holding
 		// every field the schema requires, each of its declared type. The
 		// schema allows other keys and an empty human_message, and AC-16
 		// promises neither, so this test does not reject them.
-		// Decode into a map, not a struct: encoding/json matches struct
-		// field names without regard to case, so a struct would accept a
-		// body keyed "Error" and let a later "Error": null replace "error".
-		var top map[string]json.RawMessage
-		if err := json.Unmarshal(raw, &top); err != nil {
-			t.Fatalf("body is not a JSON object: %v; body=%s", err, raw)
+		// Exact key lookup: encoding/json matches struct field names without
+		// regard to case, so a struct would accept a body keyed "Error" and
+		// let a later "Error": null replace "error".
+		top := jsonObject(t, "body", raw)
+		if _, ok := top["error"]; !ok {
+			t.Fatalf("body has no \"error\" key; got %s", bodySummary(raw))
 		}
-		var e map[string]any
-		if err := json.Unmarshal(top["error"], &e); err != nil || e == nil {
-			t.Fatalf("body has no \"error\" object: %s", raw)
-		}
-		if _, ok := e["human_message"].(string); !ok {
-			t.Errorf("error.human_message = %v, want a string; body=%s", e["human_message"], raw)
-		}
-		if e["code"] != "auth.required" {
-			t.Errorf("error.code = %v, want auth.required", e["code"])
-		}
-		if e["fault"] != "client" {
-			t.Errorf("error.fault = %v, want client", e["fault"])
-		}
-		if e["retryable"] != false {
-			t.Errorf("error.retryable = %v, want false", e["retryable"])
-		}
+		e := jsonObject(t, "body.error", top["error"])
+		jsonString(t, "error", e, "human_message")
+		wantValue(t, "error", e, "code", "auth.required")
+		wantValue(t, "error", e, "fault", "client")
+		wantValue(t, "error", e, "retryable", false)
 	})
 }
 
