@@ -94,6 +94,33 @@ spec:
       description: POST /auth/login with a wrong password returns 401 with error.code = "auth.invalid_credentials" and emits auth.login.failure with detail.reason = "wrong_password".
       priority: critical
       references_constraints: [C-01, C-02]
+      inputs:
+        operation: postAuthLogin
+        account:
+          username: ac02
+          status: active
+          mfa: not enrolled
+        request:
+          method: POST
+          path: /api/v1/auth/login
+          credentials: none
+          body:
+            username: ac02
+            password: not-the-ac02-password  # pragma: allowlist secret
+        caller: anonymous
+      expected_output:
+        status: 401
+        schema: ErrorEnvelope
+        body:
+          error:
+            code: auth.invalid_credentials
+            fault: client
+            retryable: false
+        audit:
+          - action: auth.login.failure
+            count: 1
+            detail:
+              reason: wrong_password
     - id: AC-03
       description: POST /auth/login with an unknown username returns 401 with error.code = "auth.invalid_credentials" (same body shape as wrong-password — no enumeration oracle).
       priority: critical
@@ -115,6 +142,42 @@ spec:
       description: POST /auth/refresh with a valid refresh token returns a new (access_token, refresh_token) pair; the old refresh token becomes invalid for any subsequent /auth/refresh call.
       priority: critical
       references_constraints: [C-04]
+      inputs:
+        operation: postAuthRefresh
+        account:
+          username: ac08
+          role: viewer
+        login:
+          access_token: {generated: postAuthLogin.access_token}
+          refresh_token: {generated: postAuthLogin.refresh_token}
+        request:
+          method: POST
+          path: /api/v1/auth/refresh
+          credentials: none
+          body:
+            refresh_token: $login.refresh_token
+        caller: anonymous
+      expected_output:
+        status: 200
+        schema: AuthLoginResponse
+        body:
+          access_token: {generated: postAuthRefresh.access_token, differs_from: $login.access_token}
+          refresh_token: {generated: postAuthRefresh.refresh_token, differs_from: $login.refresh_token}
+        state:
+          refresh_tokens:
+            - token: $login.refresh_token
+              rotated_to: $response.body.refresh_token
+              revoked: false
+              reuse_detected: false
+        then:
+          request:
+            method: POST
+            path: /api/v1/auth/refresh
+            credentials: none
+            body:
+              refresh_token: $login.refresh_token
+          status: 401
+          schema: ErrorEnvelope
     - id: AC-09
       description: POST /auth/refresh with a refresh token that was already consumed (reuse) returns 401 error.code = "auth.refresh_reused" AND every active session for the user is revoked.
       priority: critical

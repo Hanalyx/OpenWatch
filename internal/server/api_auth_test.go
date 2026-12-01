@@ -9,6 +9,7 @@ package server
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -121,23 +122,64 @@ func TestAuthLogin_HappyPath(t *testing.T) {
 }
 
 // @ac AC-02
-// AC-02: Wrong password → 401 auth.invalid_credentials.
+// AC-02: a wrong password for an existing, active user without MFA returns
+// 401 with error.code auth.invalid_credentials, and records exactly one
+// auth.login.failure with detail.reason wrong_password.
 func TestAuthLogin_WrongPassword(t *testing.T) {
 	t.Run("api-auth/AC-02", func(t *testing.T) {
 		url, pool := freshAPIServer(t)
 		usrSvc := users.NewService(pool, nil)
 		u := seedAuthUser(t, usrSvc, "ac02", false)
-
-		resp := login(t, url, map[string]string{
-			"username": u.Username, "password": "wrong-password-12345",
-		})
-		defer resp.Body.Close()
-		if resp.StatusCode != http.StatusUnauthorized {
-			t.Fatalf("status = %d", resp.StatusCode)
+		const sent = "not-the-ac02-password" // pragma: allowlist secret
+		if sent == u.Password {
+			t.Fatal("fixture: the sent password must differ from the stored one")
 		}
-		b, _ := io.ReadAll(resp.Body)
-		if !strings.Contains(string(b), "auth.invalid_credentials") {
-			t.Errorf("body lacks auth.invalid_credentials: %s", b)
+
+		corr := "ac02-" + strings.ReplaceAll(uuid.NewString(), "-", "")[:24]
+		bs, _ := json.Marshal(map[string]string{"username": u.Username, "password": sent})
+		req, _ := http.NewRequest("POST", url+"/api/v1/auth/login", bytes.NewReader(bs))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-Correlation-Id", corr)
+		resp := doReq(t, req)
+		defer resp.Body.Close()
+		raw, _ := io.ReadAll(resp.Body)
+		if resp.StatusCode != http.StatusUnauthorized {
+			t.Fatalf("status = %d, want 401; body=%s", resp.StatusCode, raw)
+		}
+		// Exact key lookup: a struct would match "Error" as well as "error".
+		var top map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &top); err != nil {
+			t.Fatalf("body is not a JSON object: %v; body=%s", err, raw)
+		}
+		var e map[string]any
+		if err := json.Unmarshal(top["error"], &e); err != nil || e == nil {
+			t.Fatalf("body has no \"error\" object: %s", raw)
+		}
+		if _, ok := e["human_message"].(string); !ok {
+			t.Errorf("error.human_message = %v, want a string; body=%s", e["human_message"], raw)
+		}
+		if e["code"] != "auth.invalid_credentials" {
+			t.Errorf("error.code = %v, want auth.invalid_credentials", e["code"])
+		}
+		if e["fault"] != "client" {
+			t.Errorf("error.fault = %v, want client", e["fault"])
+		}
+		if e["retryable"] != false {
+			t.Errorf("error.retryable = %v, want false", e["retryable"])
+		}
+
+		// auditRowsFor waits until the row count for this request settles.
+		if rows := auditRowsFor(t, pool, corr, "auth.login.failure"); len(rows) != 1 {
+			t.Fatalf("auth.login.failure rows = %d, want 1", len(rows))
+		}
+		var reason string
+		if err := pool.QueryRow(context.Background(),
+			`SELECT COALESCE(detail->>'reason', '') FROM audit_events
+			 WHERE correlation_id = $1 AND action = 'auth.login.failure'`, corr).Scan(&reason); err != nil {
+			t.Fatalf("read audit detail: %v", err)
+		}
+		if reason != "wrong_password" {
+			t.Errorf("auth.login.failure detail.reason = %q, want wrong_password", reason)
 		}
 	})
 }
@@ -378,39 +420,119 @@ func TestAuthPatchMe_UpdatesProfileAndEmailConflict(t *testing.T) {
 	})
 }
 
+// postRefresh sends POST /auth/refresh with the given refresh token and
+// returns the status and raw body.
+func postRefresh(t *testing.T, url, token string) (int, []byte) {
+	t.Helper()
+	bs, _ := json.Marshal(map[string]string{"refresh_token": token})
+	req, _ := http.NewRequest("POST", url+"/api/v1/auth/refresh", bytes.NewReader(bs))
+	req.Header.Set("Content-Type", "application/json")
+	resp := doReq(t, req)
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(resp.Body)
+	return resp.StatusCode, raw
+}
+
+// stringFields decodes a JSON object with exact key matching and returns
+// the named fields, failing the test if any is missing or not a string.
+func stringFields(t *testing.T, what string, raw []byte, keys ...string) map[string]string {
+	t.Helper()
+	var obj map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &obj); err != nil {
+		t.Fatalf("%s is not a JSON object: %v; body=%s", what, err, raw)
+	}
+	out := map[string]string{}
+	for _, k := range keys {
+		var s string
+		if err := json.Unmarshal(obj[k], &s); err != nil {
+			t.Fatalf("%s.%s is missing or not a string; body=%s", what, k, raw)
+		}
+		out[k] = s
+	}
+	return out
+}
+
 // @ac AC-08
-// AC-08: Refresh rotates; old refresh token is invalid for subsequent calls.
+// AC-08: a refresh with the login's refresh token returns a new access and
+// refresh token, marks the presented token as rotated to the new one, and
+// leaves the presented token unusable for a later refresh.
 func TestAuthRefresh_Rotates(t *testing.T) {
 	t.Run("api-auth/AC-08", func(t *testing.T) {
 		url, pool := freshAPIServer(t)
 		usrSvc := users.NewService(pool, nil)
 		u := seedAuthUser(t, usrSvc, "ac08", false)
-		_ = usrSvc.AssignRole(context.Background(), u.ID, "viewer", nil)
+		if err := usrSvc.AssignRole(context.Background(), u.ID, "viewer", nil); err != nil {
+			t.Fatalf("assign role: %v", err)
+		}
 
 		resp := login(t, url, map[string]string{"username": u.Username, "password": u.Password})
-		var loginResp struct {
-			RefreshToken string `json:"refresh_token"`
-		}
-		_ = json.NewDecoder(resp.Body).Decode(&loginResp)
+		raw, _ := io.ReadAll(resp.Body)
 		resp.Body.Close()
-
-		// First refresh — succeeds.
-		bs, _ := json.Marshal(map[string]string{"refresh_token": loginResp.RefreshToken})
-		req, _ := http.NewRequest("POST", url+"/api/v1/auth/refresh", bytes.NewReader(bs))
-		req.Header.Set("Content-Type", "application/json")
-		resp = doReq(t, req)
 		if resp.StatusCode != http.StatusOK {
-			b, _ := io.ReadAll(resp.Body)
-			resp.Body.Close()
-			t.Fatalf("first refresh status = %d body=%s", resp.StatusCode, b)
+			t.Fatalf("login status = %d, want 200; body=%s", resp.StatusCode, raw)
 		}
-		var pair struct {
-			RefreshToken string `json:"refresh_token"`
+		lg := stringFields(t, "login", raw, "access_token", "refresh_token")
+
+		status, raw := postRefresh(t, url, lg["refresh_token"])
+		if status != http.StatusOK {
+			t.Fatalf("refresh status = %d, want 200; body=%s", status, raw)
 		}
-		_ = json.NewDecoder(resp.Body).Decode(&pair)
-		resp.Body.Close()
-		if pair.RefreshToken == loginResp.RefreshToken {
-			t.Error("refresh token was not rotated")
+		// AuthLoginResponse requires access_token, refresh_token and user.
+		got := stringFields(t, "body", raw, "access_token", "refresh_token")
+		var top map[string]json.RawMessage
+		_ = json.Unmarshal(raw, &top)
+		stringFields(t, "body.user", top["user"], "id", "username", "email", "role")
+		for _, k := range []string{"access_token", "refresh_token"} {
+			if got[k] == "" {
+				t.Errorf("%s is empty", k)
+			}
+			if got[k] == lg[k] {
+				t.Errorf("%s is the login's %s, want a new one", k, k)
+			}
+		}
+
+		// State of the presented token, read before the follow-up call,
+		// which marks reuse and revokes the user's credentials (AC-09).
+		var (
+			rotatedTo     *uuid.UUID
+			newRow        uuid.UUID
+			revoked, reus bool
+		)
+		oldHash := sha256.Sum256([]byte(lg["refresh_token"]))
+		newHash := sha256.Sum256([]byte(got["refresh_token"]))
+		if err := pool.QueryRow(context.Background(),
+			`SELECT rotated_to_id, revoked_at IS NOT NULL, reuse_detected_at IS NOT NULL
+			 FROM refresh_tokens WHERE token_hash = $1`, oldHash[:]).Scan(&rotatedTo, &revoked, &reus); err != nil {
+			t.Fatalf("read presented token: %v", err)
+		}
+		if err := pool.QueryRow(context.Background(),
+			`SELECT id FROM refresh_tokens WHERE token_hash = $1`, newHash[:]).Scan(&newRow); err != nil {
+			t.Fatalf("read new token row: %v", err)
+		}
+		if rotatedTo == nil || *rotatedTo != newRow {
+			t.Errorf("presented token rotated_to = %v, want the new token's row %s", rotatedTo, newRow)
+		}
+		if revoked {
+			t.Error("presented token is revoked, want rotated only")
+		}
+		if reus {
+			t.Error("presented token is marked reused after one refresh")
+		}
+
+		// Then: the presented token no longer refreshes.
+		status, raw = postRefresh(t, url, lg["refresh_token"])
+		if status != http.StatusUnauthorized {
+			t.Fatalf("second refresh with the presented token: status = %d, want 401; body=%s", status, raw)
+		}
+		var env map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &env); err != nil || env["error"] == nil {
+			t.Fatalf("second refresh body has no \"error\" object: %s", raw)
+		}
+		stringFields(t, "error", env["error"], "code", "fault", "human_message")
+		var e map[string]any
+		_ = json.Unmarshal(env["error"], &e)
+		if _, ok := e["retryable"].(bool); !ok {
+			t.Errorf("error.retryable = %v, want a boolean; body=%s", e["retryable"], raw)
 		}
 	})
 }

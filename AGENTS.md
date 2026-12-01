@@ -113,7 +113,9 @@ does that check locally (SP-OW-082). Both are temporary.
 ### Concrete criteria for an API operation
 
 A criterion about an HTTP operation carries `inputs` and `expected_output` in
-this shape. The model is `api-auth` AC-10 (success) and AC-16 (rejection).
+this shape. The models are `api-auth` AC-10 (success), AC-16 (rejection),
+AC-02 (a rejection with an audit event) and AC-08 (a success that changes
+stored state).
 
 - **One outcome per criterion.** A criterion describes a success or a
   rejection, never both. A rejection gets its own id.
@@ -130,7 +132,8 @@ this shape. The model is `api-auth` AC-10 (success) and AC-16 (rejection).
 - **References.** A value that starts with `$` is a path into `inputs`,
   looked up first in the named case and then in the shared inputs
   (`email: $caller.email`). Any other value is a literal. A reference that
-  does not resolve is an error, so a misspelled one is caught.
+  does not resolve is an error, so a misspelled one is caught. An input may
+  refer to another input (`refresh_token: $login.refresh_token`).
 - **A literal that starts with `$`.** Double the first `$`. A value that
   starts with `$$` is a literal with one `$` removed, and is never resolved.
   A display name that is the text `$caller.id` is written
@@ -140,12 +143,25 @@ this shape. The model is `api-auth` AC-10 (success) and AC-16 (rejection).
   is declared where the case defines it as `{generated: <source>}`
   (`id: {generated: users.id}`). The test binds it when it creates the
   value and compares the response with what it bound.
+- **Values the request creates.** In `expected_output`, a new value such as
+  a rotated token is `{generated: <operation>.<field>}`. Add
+  `differs_from: $<path>` when it must differ from an input
+  (`refresh_token: {generated: postAuthRefresh.refresh_token, differs_from:
+  $login.refresh_token}`). `$response.<path>` refers to this request's
+  response, so no input may be named `response`.
+- **Effects beyond the response.** `audit` lists the events the request
+  records, matched by its correlation id, each with its `action`, `count`
+  and promised `detail` fields (AC-02). `state` gives stored rows after the
+  request, keyed by table, each naming its row by an input and listing the
+  promised columns (AC-08). `then` is a later request and the `status` and
+  `schema` it must get, for a promise about what happens next (AC-08).
 - **Independent fixtures.** Give each promised value a fixture that no other
   input can produce. An email that is the username plus a domain cannot show
   that the handler returns the stored email.
 - **The test** checks the schema's required fields and every value under
   `expected_output`, in every named case. Show with a mutation run that it
-  fails when each promised value breaks.
+  fails when each promised value breaks. It reads `state` before any `then`
+  request, since that request can change it.
 - Do not add `outcome`, `comparison` or other proposed Specter keys while the
   pin is 0.15.3; its schema rejects them.
 
