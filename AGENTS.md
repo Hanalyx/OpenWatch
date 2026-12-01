@@ -133,7 +133,10 @@ stored state).
   looked up first in the named case and then in the shared inputs
   (`email: $caller.email`). Any other value is a literal. A reference that
   does not resolve is an error, so a misspelled one is caught. An input may
-  refer to another input (`refresh_token: $login.refresh_token`).
+  refer to another input (`refresh_token: $login.refresh_token`). Every
+  reference must resolve wherever it appears: in `inputs`, including the
+  request, and in `expected_output`, including a `then` request. An input
+  that leads back to itself, directly or through other inputs, is an error.
 - **A literal that starts with `$`.** Double the first `$`. A value that
   starts with `$$` is a literal with one `$` removed, and is never resolved.
   A display name that is the text `$caller.id` is written
@@ -148,12 +151,17 @@ stored state).
   `differs_from: $<path>` when it must differ from an input
   (`refresh_token: {generated: postAuthRefresh.refresh_token, differs_from:
   $login.refresh_token}`). `$response.<path>` refers to this request's
-  response, so no input may be named `response`.
+  response, so no input may be named `response`. A `$response.body.<path>`
+  must name a field that `expected_output.schema` declares.
 - **Effects beyond the response.** `audit` lists the events the request
   records, matched by its correlation id, each with its `action`, `count`
   and promised `detail` fields (AC-02). `state` gives stored rows after the
   request, keyed by table, each naming its row by an input and listing the
-  promised columns (AC-08). `then` is a later request and the `status` and
+  promised columns (AC-08). Each entry is a fact the integration test reads
+  from the database. A column that stores another row's id names that row
+  by its value: in AC-08, `rotated_to: $response.body.refresh_token` means
+  the old row's `rotated_to_id` holds the id of the row whose token is the
+  returned refresh token. `then` is a later request and the `status` and
   `schema` it must get, for a promise about what happens next (AC-08).
 - **Independent fixtures.** Give each promised value a fixture that no other
   input can produce. An email that is the username plus a domain cannot show
@@ -161,7 +169,11 @@ stored state).
 - **The test** checks the schema's required fields and every value under
   `expected_output`, in every named case. Show with a mutation run that it
   fails when each promised value breaks. It reads `state` before any `then`
-  request, since that request can change it.
+  request, since that request can change it. It checks each field's
+  declared type and enum, since Go decodes JSON `null` into a string without
+  error, and it verifies a returned token with the server's own verifier.
+  Its failure messages name the status and the field, never a token or a
+  body that may hold one.
 - Do not add `outcome`, `comparison` or other proposed Specter keys while the
   pin is 0.15.3; its schema rejects them.
 

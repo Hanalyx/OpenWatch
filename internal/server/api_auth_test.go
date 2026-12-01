@@ -14,12 +14,14 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"sort"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/Hanalyx/openwatch/internal/auth"
 	"github.com/Hanalyx/openwatch/internal/identity"
+	"github.com/Hanalyx/openwatch/internal/server/api"
 	"github.com/Hanalyx/openwatch/internal/users"
 	"github.com/google/uuid"
 	"github.com/pquerna/otp/totp"
@@ -143,20 +145,22 @@ func TestAuthLogin_WrongPassword(t *testing.T) {
 		resp := doReq(t, req)
 		defer resp.Body.Close()
 		raw, _ := io.ReadAll(resp.Body)
+		// Failure messages name the status and field, never the body: a
+		// login that wrongly succeeds returns tokens.
 		if resp.StatusCode != http.StatusUnauthorized {
-			t.Fatalf("status = %d, want 401; body=%s", resp.StatusCode, raw)
+			t.Fatalf("status = %d, want 401; got %s", resp.StatusCode, bodySummary(raw))
 		}
 		// Exact key lookup: a struct would match "Error" as well as "error".
 		var top map[string]json.RawMessage
 		if err := json.Unmarshal(raw, &top); err != nil {
-			t.Fatalf("body is not a JSON object: %v; body=%s", err, raw)
+			t.Fatalf("body is not a JSON object: %v", err)
 		}
 		var e map[string]any
 		if err := json.Unmarshal(top["error"], &e); err != nil || e == nil {
-			t.Fatalf("body has no \"error\" object: %s", raw)
+			t.Fatalf("body has no \"error\" object; got %s", bodySummary(raw))
 		}
 		if _, ok := e["human_message"].(string); !ok {
-			t.Errorf("error.human_message = %v, want a string; body=%s", e["human_message"], raw)
+			t.Errorf("error.human_message is %T, want a string", e["human_message"])
 		}
 		if e["code"] != "auth.invalid_credentials" {
 			t.Errorf("error.code = %v, want auth.invalid_credentials", e["code"])
@@ -433,23 +437,89 @@ func postRefresh(t *testing.T, url, token string) (int, []byte) {
 	return resp.StatusCode, raw
 }
 
+// The helpers below never print a response body: an auth response can
+// hold access and refresh tokens, and a failure message is saved in logs.
+
+// jsonObject decodes raw as a JSON object, keyed exactly. A struct would
+// match keys without regard to case.
+func jsonObject(t *testing.T, what string, raw []byte) map[string]json.RawMessage {
+	t.Helper()
+	var obj map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &obj); err != nil || obj == nil {
+		t.Fatalf("%s is not a JSON object", what)
+	}
+	return obj
+}
+
+// jsonString returns obj[key] when it is a JSON string. Decoding into a
+// plain Go string would accept JSON null as "", so the type is checked.
+func jsonString(t *testing.T, what string, obj map[string]json.RawMessage, key string) string {
+	t.Helper()
+	var v any
+	if raw, ok := obj[key]; !ok || json.Unmarshal(raw, &v) != nil {
+		t.Fatalf("%s.%s is missing", what, key)
+	}
+	s, ok := v.(string)
+	if !ok {
+		t.Fatalf("%s.%s is %T, want a string", what, key, v)
+	}
+	return s
+}
+
 // stringFields decodes a JSON object with exact key matching and returns
 // the named fields, failing the test if any is missing or not a string.
 func stringFields(t *testing.T, what string, raw []byte, keys ...string) map[string]string {
 	t.Helper()
-	var obj map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &obj); err != nil {
-		t.Fatalf("%s is not a JSON object: %v; body=%s", what, err, raw)
-	}
+	obj := jsonObject(t, what, raw)
 	out := map[string]string{}
 	for _, k := range keys {
-		var s string
-		if err := json.Unmarshal(obj[k], &s); err != nil {
-			t.Fatalf("%s.%s is missing or not a string; body=%s", what, k, raw)
-		}
-		out[k] = s
+		out[k] = jsonString(t, what, obj, k)
 	}
 	return out
+}
+
+// checkErrorEnvelope checks raw against ErrorEnvelope: an "error" object
+// whose code and human_message are strings, whose fault is a declared
+// value, and whose retryable is a boolean. It returns error.code.
+func checkErrorEnvelope(t *testing.T, what string, raw []byte) string {
+	t.Helper()
+	top := jsonObject(t, what, raw)
+	if _, ok := top["error"]; !ok {
+		t.Fatalf("%s has no \"error\" key", what)
+	}
+	e := jsonObject(t, what+".error", top["error"])
+	code := jsonString(t, what+".error", e, "code")
+	jsonString(t, what+".error", e, "human_message")
+	if f := jsonString(t, what+".error", e, "fault"); !api.ErrorEnvelopeErrorFault(f).Valid() {
+		t.Errorf("%s.error.fault = %q, not a value ErrorEnvelope declares", what, f)
+	}
+	var r any
+	_ = json.Unmarshal(e["retryable"], &r)
+	if _, ok := r.(bool); !ok {
+		t.Errorf("%s.error.retryable is %T, want a boolean", what, r)
+	}
+	return code
+}
+
+// bodySummary describes a body for a failure message without its values:
+// the error code when it is an error envelope, else its top-level keys.
+func bodySummary(raw []byte) string {
+	var top map[string]json.RawMessage
+	if json.Unmarshal(raw, &top) != nil {
+		return "a body that is not a JSON object"
+	}
+	var env struct {
+		Code *string `json:"code"`
+	}
+	if e, ok := top["error"]; ok && json.Unmarshal(e, &env) == nil && env.Code != nil {
+		return "error.code " + *env.Code
+	}
+	keys := make([]string, 0, len(top))
+	for k := range top {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return "a body with keys " + strings.Join(keys, ", ")
 }
 
 // @ac AC-08
@@ -469,19 +539,26 @@ func TestAuthRefresh_Rotates(t *testing.T) {
 		raw, _ := io.ReadAll(resp.Body)
 		resp.Body.Close()
 		if resp.StatusCode != http.StatusOK {
-			t.Fatalf("login status = %d, want 200; body=%s", resp.StatusCode, raw)
+			t.Fatalf("login status = %d, want 200; got %s", resp.StatusCode, bodySummary(raw))
 		}
 		lg := stringFields(t, "login", raw, "access_token", "refresh_token")
 
 		status, raw := postRefresh(t, url, lg["refresh_token"])
 		if status != http.StatusOK {
-			t.Fatalf("refresh status = %d, want 200; body=%s", status, raw)
+			t.Fatalf("refresh status = %d, want 200; got %s", status, bodySummary(raw))
 		}
-		// AuthLoginResponse requires access_token, refresh_token and user.
+		// AuthLoginResponse requires access_token, refresh_token and user,
+		// and user (AuthMeResponse) requires id (a UUID), username, email
+		// and role. Each must be a JSON string; null is not one.
 		got := stringFields(t, "body", raw, "access_token", "refresh_token")
-		var top map[string]json.RawMessage
-		_ = json.Unmarshal(raw, &top)
-		stringFields(t, "body.user", top["user"], "id", "username", "email", "role")
+		top := jsonObject(t, "body", raw)
+		if _, ok := top["user"]; !ok {
+			t.Fatal("body has no \"user\" key")
+		}
+		user := stringFields(t, "body.user", top["user"], "id", "username", "email", "role")
+		if _, err := uuid.Parse(user["id"]); err != nil {
+			t.Errorf("body.user.id is not a UUID")
+		}
 		for _, k := range []string{"access_token", "refresh_token"} {
 			if got[k] == "" {
 				t.Errorf("%s is empty", k)
@@ -489,6 +566,18 @@ func TestAuthRefresh_Rotates(t *testing.T) {
 			if got[k] == lg[k] {
 				t.Errorf("%s is the login's %s, want a new one", k, k)
 			}
+		}
+		// The new access token must be one the server would accept for the
+		// fixture user: signed by the server's key, for this user and role.
+		claims, err := identity.VerifyJWT(got["access_token"])
+		if err != nil {
+			t.Fatalf("new access_token does not verify: %v", err)
+		}
+		if claims.Subject != u.ID.String() {
+			t.Errorf("new access_token subject = %s, want the fixture user %s", claims.Subject, u.ID)
+		}
+		if claims.Role != "viewer" {
+			t.Errorf("new access_token role = %q, want viewer", claims.Role)
 		}
 
 		// State of the presented token, read before the follow-up call,
@@ -522,18 +611,9 @@ func TestAuthRefresh_Rotates(t *testing.T) {
 		// Then: the presented token no longer refreshes.
 		status, raw = postRefresh(t, url, lg["refresh_token"])
 		if status != http.StatusUnauthorized {
-			t.Fatalf("second refresh with the presented token: status = %d, want 401; body=%s", status, raw)
+			t.Fatalf("second refresh with the presented token: status = %d, want 401; got %s", status, bodySummary(raw))
 		}
-		var env map[string]json.RawMessage
-		if err := json.Unmarshal(raw, &env); err != nil || env["error"] == nil {
-			t.Fatalf("second refresh body has no \"error\" object: %s", raw)
-		}
-		stringFields(t, "error", env["error"], "code", "fault", "human_message")
-		var e map[string]any
-		_ = json.Unmarshal(env["error"], &e)
-		if _, ok := e["retryable"].(bool); !ok {
-			t.Errorf("error.retryable = %v, want a boolean; body=%s", e["retryable"], raw)
-		}
+		checkErrorEnvelope(t, "second refresh body", raw)
 	})
 }
 

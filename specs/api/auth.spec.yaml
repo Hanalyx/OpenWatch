@@ -166,7 +166,7 @@ spec:
         state:
           refresh_tokens:
             - token: $login.refresh_token
-              rotated_to: $response.body.refresh_token
+              rotated_to: $response.body.refresh_token  # rotated_to_id holds the id of that token's row
               revoked: false
               reuse_detected: false
         then:
