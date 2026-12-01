@@ -541,13 +541,17 @@ func TestAuthMe_AnonymousIsRefused(t *testing.T) {
 		// every field the schema requires, each of its declared type. The
 		// schema allows other keys and an empty human_message, and AC-16
 		// promises neither, so this test does not reject them.
-		var env struct {
-			Error map[string]any `json:"error"`
+		// Decode into a map, not a struct: encoding/json matches struct
+		// field names without regard to case, so a struct would accept a
+		// body keyed "Error" and let a later "Error": null replace "error".
+		var top map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &top); err != nil {
+			t.Fatalf("body is not a JSON object: %v; body=%s", err, raw)
 		}
-		if err := json.Unmarshal(raw, &env); err != nil || env.Error == nil {
-			t.Fatalf("body is not an error envelope: %s", raw)
+		var e map[string]any
+		if err := json.Unmarshal(top["error"], &e); err != nil || e == nil {
+			t.Fatalf("body has no \"error\" object: %s", raw)
 		}
-		e := env.Error
 		if _, ok := e["human_message"].(string); !ok {
 			t.Errorf("error.human_message = %v, want a string; body=%s", e["human_message"], raw)
 		}

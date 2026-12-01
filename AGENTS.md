@@ -131,6 +131,11 @@ this shape. The model is `api-auth` AC-10 (success) and AC-16 (rejection).
   looked up first in the named case and then in the shared inputs
   (`email: $caller.email`). Any other value is a literal. A reference that
   does not resolve is an error, so a misspelled one is caught.
+- **A literal that starts with `$`.** Double the first `$`. A value that
+  starts with `$$` is a literal with one `$` removed, and is never resolved.
+  A display name that is the text `$caller.id` is written
+  `display_name: $$caller.id`, and a reference to it, such as
+  `$caller.display_name`, yields `$caller.id`.
 - **Generated values.** A value the setup creates, such as a new user's id,
   is declared where the case defines it as `{generated: <source>}`
   (`id: {generated: users.id}`). The test binds it when it creates the
