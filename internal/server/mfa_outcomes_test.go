@@ -143,7 +143,7 @@ func TestMFAEndpoints_DistinguishRejectionFromFailureFromUnknown(t *testing.T) {
 					if err != nil {
 						t.Fatalf("enroll: %v", err)
 					}
-					code, err := totp.GenerateCode(ssoExtractSecret(t, uri), time.Now().UTC())
+					code, err := totp.GenerateCode(otpSecretFromURI(t, uri), time.Now().UTC())
 					if err != nil {
 						t.Fatalf("generate otp: %v", err)
 					}
@@ -204,7 +204,7 @@ func enrolledUser(t *testing.T, url string, pool *pgxpool.Pool, name string) mfa
 		`UPDATE auth_mfa_secrets SET last_verified_at = now() WHERE user_id = $1`, li.u.ID); err != nil {
 		t.Fatalf("confirm enrollment: %v", err)
 	}
-	return mfaFixture{li: li, secret: ssoExtractSecret(t, uri)}
+	return mfaFixture{li: li, secret: otpSecretFromURI(t, uri)}
 }
 
 func (f mfaFixture) otp(t *testing.T) string {

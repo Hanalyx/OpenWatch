@@ -35,7 +35,7 @@ func TestAuthPolicy_GetRBAC(t *testing.T) {
 		}
 		var p api.AuthPolicy
 		if err := json.NewDecoder(r.Body).Decode(&p); err != nil {
-			t.Fatalf("decode: %v", err)
+			t.Fatalf("admin GET body did not decode as an AuthPolicy")
 		}
 		if p.RequireMfa {
 			t.Errorf("default require_mfa = true, want false")
@@ -67,7 +67,7 @@ func TestAuthPolicy_PutRBACAndRoundTrip(t *testing.T) {
 		}
 		var p api.AuthPolicy
 		if err := json.NewDecoder(r.Body).Decode(&p); err != nil {
-			t.Fatalf("decode: %v", err)
+			t.Fatalf("admin PUT body did not decode as an AuthPolicy")
 		}
 		if !p.RequireMfa || p.SessionIdleTimeoutSeconds != 1800 || p.SessionAbsoluteTimeoutSeconds != 86400 {
 			t.Errorf("put echo = %+v, want require_mfa true / 1800 / 86400", p)
@@ -76,7 +76,7 @@ func TestAuthPolicy_PutRBACAndRoundTrip(t *testing.T) {
 		gr := doReq(t, asRole(t, "GET", url+"/api/v1/auth-policy", auth.RoleAdmin, nil))
 		var p2 api.AuthPolicy
 		if err := json.NewDecoder(gr.Body).Decode(&p2); err != nil {
-			t.Fatalf("decode get: %v", err)
+			t.Fatalf("GET after PUT body did not decode as an AuthPolicy")
 		}
 		if !p2.RequireMfa || p2.SessionIdleTimeoutSeconds != 1800 {
 			t.Errorf("get after put = %+v, want persisted values", p2)
