@@ -322,7 +322,10 @@ func TestAuditPrincipal_FilterAndExportFindTokenActions(t *testing.T) {
 		exportCount := func(actorType string) int {
 			resp := doReq(t, asRole(t, "GET", url+"/api/v1/audit/events/export?format=json&actor_type="+actorType, auth.RoleAdmin, nil))
 			defer resp.Body.Close()
-			b, _ := io.ReadAll(resp.Body)
+			b, err := io.ReadAll(resp.Body)
+			if err != nil {
+				t.Fatalf("export actor_type=%s body could not be read in full", actorType)
+			}
 			if resp.StatusCode != http.StatusOK {
 				t.Fatalf("export actor_type=%s = %d, want 200", actorType, resp.StatusCode)
 			}
@@ -337,6 +340,9 @@ func TestAuditPrincipal_FilterAndExportFindTokenActions(t *testing.T) {
 			}
 			n := 0
 			for _, r := range rows {
+				if r == nil {
+					t.Fatalf("export actor_type=%s array holds a null element, not an AuditEvent", actorType)
+				}
 				if id, _ := r["actor_id"].(string); id == tokenID.String() {
 					n++
 				}

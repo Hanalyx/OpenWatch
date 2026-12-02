@@ -186,6 +186,7 @@ func TestHosts_List_ExcludesDeleted(t *testing.T) {
 		_ = json.NewDecoder(resp.Body).Decode(&body)
 		names := []string{}
 		for _, h := range body.Hosts {
+			responseID(t, "listed host", h, "id")
 			names = append(names, h["hostname"].(string))
 		}
 		if !contains(names, alive["hostname"].(string)) {
@@ -218,6 +219,7 @@ func TestHosts_List_FilterByEnvironment(t *testing.T) {
 			t.Errorf("hosts len = %d, want 2 (staging only)", len(body.Hosts))
 		}
 		for _, h := range body.Hosts {
+			responseID(t, "listed host", h, "id")
 			if h["environment"] != "staging" {
 				t.Errorf("a non-staging host is in the result")
 			}
@@ -264,6 +266,7 @@ func TestHosts_List_FilterByTag(t *testing.T) {
 			t.Errorf("hosts len = %d, want 2 (critical only)", len(out.Hosts))
 		}
 		for _, h := range out.Hosts {
+			responseID(t, "listed host", h, "id")
 			tags, _ := h["tags"].([]any)
 			found := false
 			for _, t := range tags {
@@ -398,6 +401,7 @@ func TestHosts_Patch_InvalidIP(t *testing.T) {
 		}
 		_ = json.NewDecoder(resp.Body).Decode(&got)
 		resp.Body.Close()
+		wantSameID(t, "host detail after the rejected PATCH", got.Host, "id", id)
 		if got.Host["ip_address"] != origIP {
 			t.Errorf("ip_address changed despite the 400")
 		}

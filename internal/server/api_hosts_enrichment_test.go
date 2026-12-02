@@ -487,7 +487,7 @@ func TestHosts_GetHosts_ListLatestScanIDJoined(t *testing.T) {
 
 		if got, ok := seen[withCompletedID]; !ok || got == nil {
 			t.Fatalf("scanned host latest_scan_id missing or null; want the seeded run %s", wantID)
-		} else if *got != wantID.String() {
+		} else if listedID(t, "scanned host latest_scan_id", *got) != wantID {
 			t.Errorf("latest_scan_id is not the seeded run %s (want the newest COMPLETED, not the queued run)", wantID)
 		}
 		if got, ok := seen[queuedOnlyUUID]; !ok {
@@ -564,7 +564,7 @@ func TestHosts_GetHosts_ListScanStateJoined(t *testing.T) {
 			t.Errorf("completed-only host scan_state is set, want null")
 		}
 		// The completed run's latest_scan_id is undisturbed by scan_state.
-		if got := seen[completedUUID].latest; got == nil || *got != completedRunID.String() {
+		if got := seen[completedUUID].latest; got == nil || listedID(t, "completed host latest_scan_id", *got) != completedRunID {
 			t.Errorf("completed host latest_scan_id is not the seeded run %s", completedRunID)
 		}
 
