@@ -175,13 +175,13 @@ func responseIDIfPresent(t *testing.T, what string, m map[string]any, key string
 // response supplied. When no route matches, it gives the method alone.
 func requestRoute(method, rawURL string) string {
 	path := rawURL
+	if i := strings.IndexAny(path, "?#"); i >= 0 {
+		path = path[:i] // a query can hold a path of its own, such as ?next=/api/...
+	}
 	if i := strings.Index(path, "/api/"); i >= 0 {
 		path = path[i:]
 	} else {
 		return method + " (route not recognized)"
-	}
-	if i := strings.IndexAny(path, "?#"); i >= 0 {
-		path = path[:i]
 	}
 	best, bestLiteral := "", -1
 	for _, r := range contractRoutes() {
