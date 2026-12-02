@@ -99,6 +99,7 @@ func TestCredentials_Create_Success(t *testing.T) {
 		if got["auth_method"] != "password" || got["scope"] != "system" {
 			t.Errorf("auth_method is not password or scope is not system")
 		}
+		responseID(t, "created credential", got, "id")
 	})
 }
 
@@ -269,12 +270,18 @@ func TestCredentials_List_NoSecrets(t *testing.T) {
 		// No secret-bearing key may appear anywhere in the body.
 		// Substrings: plaintext we passed in, plus the JSON-key form
 		// `"X":` for the secret fields (".X":).
+		// A plaintext match is reported without naming which fixture
+		// password was found: the message would otherwise print it.
+		for _, plaintext := range []string{"topsecret-a", "topsecret-b"} {
+			if strings.Contains(string(raw), plaintext) {
+				t.Error("credential list contains a fixture password")
+			}
+		}
 		for _, leaky := range []string{
-			"topsecret-a", "topsecret-b",
 			`"password":`, `"private_key":`, `"encrypted_password":`,
 		} {
 			if strings.Contains(string(raw), leaky) {
-				t.Errorf("list leaks %s", leaky)
+				t.Errorf("list leaks the %s key", leaky)
 			}
 		}
 		var body struct {
@@ -531,7 +538,9 @@ func TestCredentials_Clone_SystemToHost(t *testing.T) {
 		if got["auth_method"] != "password" {
 			t.Errorf("auth_method is not password")
 		}
-		if got["id"] == srcID {
+		// Compared as UUIDs, not strings: the source ID in another letter
+		// case is still the source.
+		if cloneID := responseID(t, "clone", got, "id"); uuid.MustParse(cloneID) == uuid.MustParse(srcID) {
 			t.Errorf("clone reused the source id; expected a fresh id")
 		}
 		if got["name"] != "ac13-clone" {

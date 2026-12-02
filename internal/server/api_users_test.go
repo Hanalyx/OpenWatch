@@ -108,9 +108,7 @@ func TestUsers_Create_Success(t *testing.T) {
 		if got["username"] != "ac01user" || got["email"] != "ac01@example.com" {
 			t.Errorf("username or email is not the value sent")
 		}
-		if _, ok := got["id"].(string); !ok {
-			t.Errorf("missing id in body")
-		}
+		responseID(t, "created user", got, "id")
 	})
 }
 
