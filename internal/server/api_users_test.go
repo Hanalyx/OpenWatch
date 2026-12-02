@@ -72,11 +72,11 @@ func createUser(t *testing.T, srvURL, username string) map[string]any {
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusCreated {
 		b, _ := io.ReadAll(resp.Body)
-		t.Fatalf("seed createUser %s: status=%d body=%s", username, resp.StatusCode, b)
+		t.Fatalf("seed createUser %s: status=%d; got %s", username, resp.StatusCode, bodySummary(b))
 	}
 	var got map[string]any
 	if err := json.NewDecoder(resp.Body).Decode(&got); err != nil {
-		t.Fatalf("decode createUser: %v", err)
+		t.Fatalf("createUser body did not decode")
 	}
 	return got
 }
@@ -97,19 +97,19 @@ func TestUsers_Create_Success(t *testing.T) {
 		defer resp.Body.Close()
 		if resp.StatusCode != http.StatusCreated {
 			b, _ := io.ReadAll(resp.Body)
-			t.Fatalf("status = %d body=%s", resp.StatusCode, b)
+			t.Fatalf("status = %d; got %s", resp.StatusCode, bodySummary(b))
 		}
 		raw, _ := io.ReadAll(resp.Body)
 		if strings.Contains(string(raw), "password_hash") {
-			t.Errorf("response leaks password_hash: %s", raw)
+			t.Errorf("response leaks password_hash")
 		}
 		var got map[string]any
 		_ = json.Unmarshal(raw, &got)
 		if got["username"] != "ac01user" || got["email"] != "ac01@example.com" {
-			t.Errorf("unexpected body: %s", raw)
+			t.Errorf("username or email is not the value sent")
 		}
 		if _, ok := got["id"].(string); !ok {
-			t.Errorf("missing id in body: %s", raw)
+			t.Errorf("missing id in body")
 		}
 	})
 }
@@ -134,7 +134,7 @@ func TestUsers_Create_DeniedWithoutPermission(t *testing.T) {
 		}
 		b, _ := io.ReadAll(resp.Body)
 		if !strings.Contains(string(b), "authz.permission_denied") {
-			t.Errorf("body lacks authz.permission_denied: %s", b)
+			t.Errorf("body lacks authz.permission_denied; got %s", bodySummary(b))
 		}
 		// Confirm no user was inserted.
 		var count int64
@@ -162,11 +162,11 @@ func TestUsers_Create_WeakPasswordRejected(t *testing.T) {
 		defer resp.Body.Close()
 		if resp.StatusCode != http.StatusBadRequest {
 			b, _ := io.ReadAll(resp.Body)
-			t.Fatalf("status = %d, want 400; body=%s", resp.StatusCode, b)
+			t.Fatalf("status = %d, want 400; got %s", resp.StatusCode, bodySummary(b))
 		}
 		b, _ := io.ReadAll(resp.Body)
 		if !strings.Contains(string(b), "auth.password_policy") {
-			t.Errorf("body lacks auth.password_policy: %s", b)
+			t.Errorf("body lacks auth.password_policy; got %s", bodySummary(b))
 		}
 		var count int64
 		_ = pool.QueryRow(context.Background(),
@@ -191,11 +191,11 @@ func TestUsers_List_Success(t *testing.T) {
 		defer resp.Body.Close()
 		if resp.StatusCode != http.StatusOK {
 			b, _ := io.ReadAll(resp.Body)
-			t.Fatalf("status = %d body=%s", resp.StatusCode, b)
+			t.Fatalf("status = %d; got %s", resp.StatusCode, bodySummary(b))
 		}
 		raw, _ := io.ReadAll(resp.Body)
 		if strings.Contains(string(raw), "password_hash") {
-			t.Errorf("list leaks password_hash: %s", raw)
+			t.Errorf("list leaks password_hash")
 		}
 		var body struct {
 			Users []map[string]any `json:"users"`
@@ -229,20 +229,20 @@ func TestUsers_Get_HappyAndNotFound(t *testing.T) {
 	t.Run("api-users/AC-06", func(t *testing.T) {
 		url, _ := freshAPIServer(t)
 		created := createUser(t, url, "ac06user")
-		uid := created["id"].(string)
+		uid := responseID(t, "created user", created, "id")
 
 		req := asRole(t, "GET", url+"/api/v1/users/"+uid, auth.RoleAdmin, nil)
 		resp := doReq(t, req)
 		if resp.StatusCode != http.StatusOK {
 			b, _ := io.ReadAll(resp.Body)
 			resp.Body.Close()
-			t.Fatalf("get status = %d body=%s", resp.StatusCode, b)
+			t.Fatalf("get status = %d; got %s", resp.StatusCode, bodySummary(b))
 		}
 		var got map[string]any
 		_ = json.NewDecoder(resp.Body).Decode(&got)
 		resp.Body.Close()
 		if got["username"] != "ac06user" {
-			t.Errorf("username = %v, want ac06user", got["username"])
+			t.Errorf("username is not ac06user")
 		}
 
 		// Unknown id → 404.
@@ -263,7 +263,7 @@ func TestUsers_Delete(t *testing.T) {
 	t.Run("api-users/AC-07", func(t *testing.T) {
 		url, _ := freshAPIServer(t)
 		created := createUser(t, url, "ac07user")
-		uid := created["id"].(string)
+		uid := responseID(t, "created user", created, "id")
 
 		req := asRole(t, "DELETE", url+"/api/v1/users/"+uid, auth.RoleAdmin, nil)
 		resp := doReq(t, req)
@@ -289,7 +289,7 @@ func TestUsers_AssignRole(t *testing.T) {
 	t.Run("api-users/AC-08", func(t *testing.T) {
 		url, pool := freshAPIServer(t)
 		created := createUser(t, url, "ac08user")
-		uid := created["id"].(string)
+		uid := responseID(t, "created user", created, "id")
 
 		req := asRole(t, "POST", url+"/api/v1/users/"+uid+"/roles:assign", auth.RoleAdmin,
 			map[string]string{"role_id": "viewer"})
@@ -325,7 +325,7 @@ func TestUsers_AssignRole_Unknown(t *testing.T) {
 	t.Run("api-users/AC-09", func(t *testing.T) {
 		url, _ := freshAPIServer(t)
 		created := createUser(t, url, "ac09user")
-		uid := created["id"].(string)
+		uid := responseID(t, "created user", created, "id")
 
 		req := asRole(t, "POST", url+"/api/v1/users/"+uid+"/roles:assign", auth.RoleAdmin,
 			map[string]string{"role_id": "does_not_exist"})
@@ -333,11 +333,11 @@ func TestUsers_AssignRole_Unknown(t *testing.T) {
 		defer resp.Body.Close()
 		if resp.StatusCode != http.StatusBadRequest {
 			b, _ := io.ReadAll(resp.Body)
-			t.Fatalf("status = %d, want 400; body=%s", resp.StatusCode, b)
+			t.Fatalf("status = %d, want 400; got %s", resp.StatusCode, bodySummary(b))
 		}
 		b, _ := io.ReadAll(resp.Body)
 		if !strings.Contains(string(b), "users.unknown_role") {
-			t.Errorf("body lacks users.unknown_role: %s", b)
+			t.Errorf("body lacks users.unknown_role; got %s", bodySummary(b))
 		}
 	})
 }
@@ -349,7 +349,7 @@ func TestUsers_UnassignRole_Idempotent(t *testing.T) {
 	t.Run("api-users/AC-10", func(t *testing.T) {
 		url, _ := freshAPIServer(t)
 		created := createUser(t, url, "ac10user")
-		uid := created["id"].(string)
+		uid := responseID(t, "created user", created, "id")
 
 		// Assign first.
 		req := asRole(t, "POST", url+"/api/v1/users/"+uid+"/roles:assign", auth.RoleAdmin,
@@ -393,12 +393,12 @@ func TestUsers_CreateCustomRole(t *testing.T) {
 		defer resp.Body.Close()
 		if resp.StatusCode != http.StatusCreated {
 			b, _ := io.ReadAll(resp.Body)
-			t.Fatalf("status = %d body=%s", resp.StatusCode, b)
+			t.Fatalf("status = %d; got %s", resp.StatusCode, bodySummary(b))
 		}
 		var got map[string]any
 		_ = json.NewDecoder(resp.Body).Decode(&got)
 		if got["id"] != "field_auditor" {
-			t.Errorf("id = %v, want field_auditor", got["id"])
+			t.Errorf("id is not field_auditor")
 		}
 		if isBuiltIn, _ := got["is_built_in"].(bool); isBuiltIn {
 			t.Errorf("is_built_in = true, want false")
@@ -412,7 +412,7 @@ func TestUsers_CreateCustomRole(t *testing.T) {
 			t.Fatalf("role lookup: %v", err)
 		}
 		if len(perms) != 2 {
-			t.Errorf("perms = %v, want 2 entries", perms)
+			t.Errorf("stored role has %d permissions, want 2", len(perms))
 		}
 	})
 }
@@ -437,12 +437,12 @@ func TestUsers_CreateCustomRole_Conflicts(t *testing.T) {
 		if resp.StatusCode != http.StatusConflict {
 			b, _ := io.ReadAll(resp.Body)
 			resp.Body.Close()
-			t.Fatalf("collision status = %d, want 409; body=%s", resp.StatusCode, b)
+			t.Fatalf("collision status = %d, want 409; got %s", resp.StatusCode, bodySummary(b))
 		}
 		b, _ := io.ReadAll(resp.Body)
 		resp.Body.Close()
 		if !strings.Contains(string(b), "users.role_id_taken") {
-			t.Errorf("body lacks users.role_id_taken: %s", b)
+			t.Errorf("body lacks users.role_id_taken; got %s", bodySummary(b))
 		}
 
 		// Unknown permission.
@@ -459,7 +459,7 @@ func TestUsers_CreateCustomRole_Conflicts(t *testing.T) {
 		}
 		b, _ = io.ReadAll(resp.Body)
 		if !strings.Contains(string(b), "users.unknown_permission") {
-			t.Errorf("body lacks users.unknown_permission: %s", b)
+			t.Errorf("body lacks users.unknown_permission; got %s", bodySummary(b))
 		}
 		// detail.invalid_permissions must list the offender.
 		var envelope struct {
@@ -470,7 +470,7 @@ func TestUsers_CreateCustomRole_Conflicts(t *testing.T) {
 		_ = json.Unmarshal(b, &envelope)
 		invalid, _ := envelope.Error.Detail["invalid_permissions"].([]any)
 		if len(invalid) != 1 || invalid[0] != "doesnt:exist" {
-			t.Errorf("invalid_permissions = %v, want [doesnt:exist]", invalid)
+			t.Errorf("invalid_permissions has %d entries or another value; want [doesnt:exist]", len(invalid))
 		}
 	})
 }
