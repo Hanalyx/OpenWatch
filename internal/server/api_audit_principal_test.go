@@ -46,8 +46,6 @@ type principalEnv struct {
 	host  string
 }
 
-func idOf(m map[string]any) string { s, _ := m["id"].(string); return s }
-
 func principalCases() []principalCase {
 	// An exception opened by another user, so the admin's session or token
 	// may review it under separation of duties.
@@ -57,7 +55,7 @@ func principalCases() []principalCase {
 		defer r.Body.Close()
 		var b map[string]any
 		_ = json.NewDecoder(r.Body).Decode(&b)
-		return idOf(b)
+		return responseID(t, "fixture", b, "id")
 	}
 	pendingByOther := func(t *testing.T, env principalEnv, rule string) string {
 		t.Helper()
@@ -65,7 +63,7 @@ func principalCases() []principalCase {
 		defer r.Body.Close()
 		var b map[string]any
 		_ = json.NewDecoder(r.Body).Decode(&b)
-		id := idOf(b)
+		id := responseID(t, "fixture", b, "id")
 		if _, err := env.pool.Exec(context.Background(), `UPDATE remediation_requests SET status = 'pending_approval', reviewed_by = NULL, reviewed_at = NULL, review_note = NULL WHERE id = $1`, id); err != nil {
 			t.Fatalf("seed pending: %v", err)
 		}
@@ -101,17 +99,17 @@ func principalCases() []principalCase {
 		}, 201},
 		{"report schedule toggled", []string{"report.schedule.toggled"}, func(t *testing.T, env principalEnv, c auditCaller) (string, int) {
 			_, b, _ := env.admin.call(t, env.url, "POST", "/api/v1/reports/schedules", scheduleBody(t, env, tag(c, "sch-t")))
-			st, _, corr := c.call(t, env.url, "PATCH", "/api/v1/reports/schedules/"+idOf(b), map[string]any{"enabled": false})
+			st, _, corr := c.call(t, env.url, "PATCH", "/api/v1/reports/schedules/"+responseID(t, "fixture", b, "id"), map[string]any{"enabled": false})
 			return corr, st
 		}, 200},
 		{"report schedule deleted", []string{"report.schedule.deleted"}, func(t *testing.T, env principalEnv, c auditCaller) (string, int) {
 			_, b, _ := env.admin.call(t, env.url, "POST", "/api/v1/reports/schedules", scheduleBody(t, env, tag(c, "sch-d")))
-			st, _, corr := c.call(t, env.url, "DELETE", "/api/v1/reports/schedules/"+idOf(b), nil)
+			st, _, corr := c.call(t, env.url, "DELETE", "/api/v1/reports/schedules/"+responseID(t, "fixture", b, "id"), nil)
 			return corr, st
 		}, 204},
 		{"remediation execute intent", []string{"remediation.executed"}, func(t *testing.T, env principalEnv, c auditCaller) (string, int) {
 			_, b, _ := env.admin.call(t, env.url, "POST", "/api/v1/remediation/requests", map[string]any{"host_id": env.host, "rule_id": tag(c, "rem-x")})
-			st, _, corr := c.call(t, env.url, "POST", "/api/v1/remediation/requests/"+idOf(b)+":execute", map[string]any{})
+			st, _, corr := c.call(t, env.url, "POST", "/api/v1/remediation/requests/"+responseID(t, "fixture", b, "id")+":execute", map[string]any{})
 			return corr, st
 		}, 202},
 		{"diagnostics echo", []string{"integration.plugin.executed"}, func(t *testing.T, env principalEnv, c auditCaller) (string, int) {
@@ -191,7 +189,7 @@ func runPrincipalCase(t *testing.T, env principalEnv, tc principalCase, c auditC
 		}
 		for _, r := range rows {
 			if r.ActorType != c.actorTyp || r.ActorID != c.actorID {
-				t.Errorf("%s as %s: %s actor = %s/%s, want %s/%s", tc.name, c.mode, action, r.ActorType, r.ActorID, c.actorTyp, c.actorID)
+				t.Errorf("%s as %s: %s actor (type matches: %t, id matches: %t), want %s/%s", tc.name, c.mode, action, r.ActorType == c.actorTyp, r.ActorID == c.actorID, c.actorTyp, c.actorID)
 			}
 			if c.mode == "token" && r.ActorID == owner {
 				t.Errorf("%s as token: %s names the token's owner as the actor (OW-100)", tc.name, action)
@@ -237,7 +235,7 @@ func TestAuditPrincipal_PermissionDeniedNamesTheCaller(t *testing.T) {
 			}
 			rows := auditRowsFor(t, pool, corr, "authz.permission.denied")
 			if len(rows) != 1 || rows[0].ActorType != c.actorTyp || rows[0].ActorID != c.actorID {
-				t.Errorf("token denial rows = %+v, want one %s/%s", rows, c.actorTyp, c.actorID)
+				t.Errorf("token denial: %d rows or another actor, want one %s/%s", len(rows), c.actorTyp, c.actorID)
 			}
 		}
 		// A viewer session, denied the same way, is a user.
@@ -251,7 +249,7 @@ func TestAuditPrincipal_PermissionDeniedNamesTheCaller(t *testing.T) {
 		}
 		rows := auditRowsFor(t, pool, corr, "authz.permission.denied")
 		if len(rows) != 1 || rows[0].ActorType != "user" || rows[0].ActorID != roleUserIDs[auth.RoleViewer].String() {
-			t.Errorf("session denial rows = %+v, want one user/%s", rows, roleUserIDs[auth.RoleViewer])
+			t.Errorf("session denial: %d rows or another actor, want one user/%s", len(rows), roleUserIDs[auth.RoleViewer])
 		}
 	})
 }
@@ -331,7 +329,7 @@ func TestAuditPrincipal_FilterAndExportFindTokenActions(t *testing.T) {
 					Items []map[string]any `json:"items"`
 				}
 				if err2 := json.Unmarshal(b, &wrapped); err2 != nil {
-					t.Fatalf("export body is neither a list nor {items}: %v / %v", err, err2)
+					t.Fatalf("export body is neither a list nor {items}")
 				}
 				rows = wrapped.Items
 			}

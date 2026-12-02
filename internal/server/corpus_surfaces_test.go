@@ -103,7 +103,7 @@ func TestCorpusSurfaces_MergedRuleCountsOnceEverywhere(t *testing.T) {
 		url, pool := freshAPIServer(t)
 		ctx := context.Background()
 		created := createHostAPI(t, url, "merged-host", "production")
-		idStr := created["id"].(string)
+		idStr := responseID(t, "created", created, "id")
 		hostID, _ := uuid.Parse(idStr)
 		seedMergedFixture(t, pool, hostID)
 
@@ -207,7 +207,7 @@ func TestCorpusSurfaces_FailedRulesDropsTheRetiredRule(t *testing.T) {
 	t.Run("system-current-corpus/AC-06", func(t *testing.T) {
 		url, pool := freshAPIServer(t)
 		created := createHostAPI(t, url, "worklist-host", "production")
-		idStr := created["id"].(string)
+		idStr := responseID(t, "created", created, "id")
 		hostID, _ := uuid.Parse(idStr)
 		seedMergedFixture(t, pool, hostID)
 
@@ -264,7 +264,7 @@ func TestCorpusSurfaces_EmptyCorpusReadsAsNeverScanned(t *testing.T) {
 
 		// A host with rule state and NO completed run.
 		emptyCreated := createHostAPI(t, url, "empty-corpus-host", "production")
-		emptyID, _ := uuid.Parse(emptyCreated["id"].(string))
+		emptyID, _ := uuid.Parse(responseID(t, "emptyCreated", emptyCreated, "id"))
 		running := corpustest.SeedRun(t, pool, emptyID, "running",
 			time.Now().UTC().Add(-time.Hour), time.Time{})
 		corpustest.SeedRules(t, pool, emptyID, running,
@@ -274,13 +274,13 @@ func TestCorpusSurfaces_EmptyCorpusReadsAsNeverScanned(t *testing.T) {
 
 		// A properly scanned host, all passing, to compare against.
 		scoredCreated := createHostAPI(t, url, "scored-host", "production")
-		scoredID, _ := uuid.Parse(scoredCreated["id"].(string))
+		scoredID, _ := uuid.Parse(responseID(t, "scoredCreated", scoredCreated, "id"))
 		corpustest.SeedScanned(t, pool, scoredID,
 			corpustest.Rule{RuleID: "rule-a", Status: "pass", Severity: "high", FrameworkRefs: cisRefs},
 		)
 
 		t.Run("the single-host summary returns zero counts, not a score", func(t *testing.T) {
-			got := getHostDetail(t, url, emptyCreated["id"].(string))
+			got := getHostDetail(t, url, responseID(t, "empty host", emptyCreated, "id"))
 			s := got.ComplianceSummary
 			if s.Total != 0 || s.Passing != 0 || s.Failing != 0 {
 				t.Errorf("compliance_summary = %+v, want all zeros. This host has two failing "+
