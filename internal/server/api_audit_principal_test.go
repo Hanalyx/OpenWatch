@@ -273,10 +273,26 @@ func TestAuditPrincipal_FilterAndExportFindTokenActions(t *testing.T) {
 		}
 		time.Sleep(300 * time.Millisecond)
 
-		var truth int
-		if err := pool.QueryRow(context.Background(), `SELECT count(*) FROM audit_events WHERE actor_id = $1`, tokenID.String()).Scan(&truth); err != nil {
-			t.Fatalf("count: %v", err)
+		// The token's events as stored. The export is compared with this set
+		// by event ID, so a duplicate cannot stand in for a missing event.
+		stored := map[uuid.UUID]bool{}
+		idRows, err := pool.Query(context.Background(), `SELECT id FROM audit_events WHERE actor_id = $1`, tokenID.String())
+		if err != nil {
+			t.Fatalf("stored token events could not be queried")
 		}
+		for idRows.Next() {
+			var id uuid.UUID
+			if err := idRows.Scan(&id); err != nil {
+				idRows.Close()
+				t.Fatalf("stored token event ID could not be read")
+			}
+			stored[id] = true
+		}
+		idRows.Close()
+		if idRows.Err() != nil {
+			t.Fatalf("stored token events could not be read in full")
+		}
+		truth := len(stored)
 		if truth < 20 {
 			t.Fatalf("only %d rows name the token; the cases did not run", truth)
 		}
@@ -319,7 +335,10 @@ func TestAuditPrincipal_FilterAndExportFindTokenActions(t *testing.T) {
 			t.Errorf("GET /audit/events?actor_type=user returned %d of the token's rows; they must not be filed as user", got)
 		}
 
-		exportCount := func(actorType string) int {
+		// exportTokenEvents returns the IDs of the export's events that name
+		// the token. It fails on any row the contract does not allow and on
+		// an event ID listed twice.
+		exportTokenEvents := func(actorType string) map[uuid.UUID]bool {
 			resp := doReq(t, asRole(t, "GET", url+"/api/v1/audit/events/export?format=json&actor_type="+actorType, auth.RoleAdmin, nil))
 			defer resp.Body.Close()
 			b, err := io.ReadAll(resp.Body)
@@ -338,29 +357,62 @@ func TestAuditPrincipal_FilterAndExportFindTokenActions(t *testing.T) {
 			if err := json.Unmarshal(b, &rows); err != nil {
 				t.Fatalf("export actor_type=%s body is not an array of objects", actorType)
 			}
-			n := 0
+			seen := map[uuid.UUID]bool{}
+			mine := map[uuid.UUID]bool{}
 			for _, r := range rows {
 				if r == nil {
 					t.Fatalf("export actor_type=%s array holds a null element, not an AuditEvent", actorType)
 				}
+				// id is a required UUID; checked on the string as sent.
+				rawID, ok := r["id"].(string)
+				if !ok || !hyphenatedUUID.MatchString(rawID) {
+					t.Fatalf("export actor_type=%s holds a row whose id is not a UUID", actorType)
+				}
+				eventID := uuid.MustParse(rawID)
+				if seen[eventID] {
+					t.Fatalf("export actor_type=%s lists an event ID more than once", actorType)
+				}
+				seen[eventID] = true
 				// actor_type is required on an AuditEvent, and a filtered
 				// export holds only rows of the type it was asked for.
 				if at, ok := r["actor_type"].(string); !ok || at != actorType {
 					t.Fatalf("export actor_type=%s holds a row without that actor_type", actorType)
 				}
-				// actor_id is compared as a UUID: the token's ID in another
-				// letter case is still the token's row.
-				if id, ok := r["actor_id"].(string); ok && hyphenatedUUID.MatchString(id) && uuid.MustParse(id) == tokenID {
-					n++
+				// actor_id may be missing, null or a string. Any other type
+				// fails here rather than counting as another actor.
+				v, present := r["actor_id"]
+				if !present || v == nil {
+					continue
+				}
+				id, ok := v.(string)
+				if !ok {
+					t.Fatalf("export actor_type=%s holds a row whose actor_id is %s, not a string or null", actorType, jsonKind(v))
+				}
+				// Compared as a UUID: the token's ID in another letter case
+				// is still the token's row.
+				if hyphenatedUUID.MatchString(id) && uuid.MustParse(id) == tokenID {
+					mine[eventID] = true
 				}
 			}
-			return n
+			return mine
 		}
-		if got := exportCount("api_key"); got != truth {
-			t.Errorf("export actor_type=api_key has %d of the token's %d rows", got, truth)
+		got := exportTokenEvents("api_key")
+		missing, extra := 0, 0
+		for id := range stored {
+			if !got[id] {
+				missing++
+			}
 		}
-		if got := exportCount("user"); got != 0 {
-			t.Errorf("export actor_type=user has %d of the token's rows", got)
+		for id := range got {
+			if !stored[id] {
+				extra++
+			}
+		}
+		if missing != 0 || extra != 0 {
+			t.Errorf("export actor_type=api_key lacks %d of the token's %d stored events and holds %d the database does not attribute to it", missing, truth, extra)
+		}
+		if n := len(exportTokenEvents("user")); n != 0 {
+			t.Errorf("export actor_type=user has %d of the token's rows", n)
 		}
 	})
 }

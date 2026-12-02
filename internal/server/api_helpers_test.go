@@ -180,6 +180,41 @@ func listedID(t *testing.T, what, id string) uuid.UUID {
 	return uuid.MustParse(id)
 }
 
+// wantListedIDs checks that a list holds exactly the objects in want, each
+// once, matched by UUID. A length check alone lets a duplicate stand in for
+// a missing object. A failure reports counts, never an ID.
+func wantListedIDs(t *testing.T, what string, items []map[string]any, want ...uuid.UUID) {
+	t.Helper()
+	wantSet := map[uuid.UUID]bool{}
+	for _, id := range want {
+		wantSet[id] = true
+	}
+	seen := map[uuid.UUID]bool{}
+	extra := 0
+	for _, it := range items {
+		if it == nil {
+			t.Fatalf("%s holds a null element", what)
+		}
+		id := uuid.MustParse(responseID(t, what, it, "id"))
+		if seen[id] {
+			t.Fatalf("%s lists an ID more than once", what)
+		}
+		seen[id] = true
+		if !wantSet[id] {
+			extra++
+		}
+	}
+	missing := 0
+	for id := range wantSet {
+		if !seen[id] {
+			missing++
+		}
+	}
+	if missing != 0 || extra != 0 {
+		t.Errorf("%s lacks %d of the %d expected objects and holds %d others", what, missing, len(wantSet), extra)
+	}
+}
+
 // responseIDIfPresent is responseID for a response that may carry no ID,
 // such as a refused request: it returns "" when the key is absent.
 func responseIDIfPresent(t *testing.T, what string, m map[string]any, key string) string {

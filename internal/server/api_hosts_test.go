@@ -63,7 +63,7 @@ func TestHosts_Create_Success(t *testing.T) {
 			t.Errorf("ip_address is not 192.0.2.10")
 		}
 		// Default port = 22, default environment = production.
-		if p, _ := got["port"].(float64); int(p) != 22 {
+		if p, ok := got["port"].(float64); !ok || p != 22 {
 			t.Errorf("port is not the default 22")
 		}
 		if got["environment"] != "production" {
@@ -184,17 +184,9 @@ func TestHosts_List_ExcludesDeleted(t *testing.T) {
 			Hosts []map[string]any `json:"hosts"`
 		}
 		_ = json.NewDecoder(resp.Body).Decode(&body)
-		names := []string{}
-		for _, h := range body.Hosts {
-			responseID(t, "listed host", h, "id")
-			names = append(names, h["hostname"].(string))
-		}
-		if !contains(names, alive["hostname"].(string)) {
-			t.Errorf("alive-host missing from list (%d hosts listed)", len(names))
-		}
-		if contains(names, "dead-host") {
-			t.Errorf("dead-host appears in list (should be soft-deleted)")
-		}
+		// Matched by ID: the list must hold the live host once and not the
+		// soft-deleted one.
+		wantListedIDs(t, "listed host", body.Hosts, uuid.MustParse(responseID(t, "alive host", alive, "id")))
 	})
 }
 
@@ -203,23 +195,24 @@ func TestHosts_List_ExcludesDeleted(t *testing.T) {
 func TestHosts_List_FilterByEnvironment(t *testing.T) {
 	t.Run("api-hosts/AC-06", func(t *testing.T) {
 		url, _ := freshAPIServer(t)
-		_ = createHostAPI(t, url, "stage-1", "staging")
-		_ = createHostAPI(t, url, "stage-2", "staging")
+		stage1 := uuid.MustParse(responseID(t, "stage-1", createHostAPI(t, url, "stage-1", "staging"), "id"))
+		stage2 := uuid.MustParse(responseID(t, "stage-2", createHostAPI(t, url, "stage-2", "staging"), "id"))
 		_ = createHostAPI(t, url, "prod-1", "production")
 
 		req := asRole(t, "GET", url+"/api/v1/hosts?environment=staging",
 			auth.RoleAdmin, nil)
 		resp := doReq(t, req)
 		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("list status = %d, want 200", resp.StatusCode)
+		}
 		var body struct {
 			Hosts []map[string]any `json:"hosts"`
 		}
 		_ = json.NewDecoder(resp.Body).Decode(&body)
-		if len(body.Hosts) != 2 {
-			t.Errorf("hosts len = %d, want 2 (staging only)", len(body.Hosts))
-		}
+		// Matched by ID, so a duplicate cannot stand in for a missing host.
+		wantListedIDs(t, "staging host list", body.Hosts, stage1, stage2)
 		for _, h := range body.Hosts {
-			responseID(t, "listed host", h, "id")
 			if h["environment"] != "staging" {
 				t.Errorf("a non-staging host is in the result")
 			}
@@ -233,40 +226,37 @@ func TestHosts_List_FilterByTag(t *testing.T) {
 	t.Run("api-hosts/AC-07", func(t *testing.T) {
 		url, _ := freshAPIServer(t)
 		// Two hosts with critical tag, one without.
-		body := map[string]any{
-			"hostname": "crit-1", "ip_address": "192.0.2.11",
-			"tags": []string{"critical", "edge"},
+		createTagged := func(name, ip string, tags ...string) uuid.UUID {
+			body := map[string]any{"hostname": name, "ip_address": ip, "tags": tags}
+			resp := doReq(t, asRole(t, "POST", url+"/api/v1/hosts", auth.RoleAdmin, body))
+			defer resp.Body.Close()
+			if resp.StatusCode != http.StatusCreated {
+				t.Fatalf("seed %s status = %d, want 201", name, resp.StatusCode)
+			}
+			var got map[string]any
+			if json.NewDecoder(resp.Body).Decode(&got) != nil {
+				t.Fatalf("seed %s body is not a JSON object", name)
+			}
+			return uuid.MustParse(responseID(t, name, got, "id"))
 		}
-		req := asRole(t, "POST", url+"/api/v1/hosts", auth.RoleAdmin, body)
-		_ = doReq(t, req).Body.Close()
+		crit1 := createTagged("crit-1", "192.0.2.11", "critical", "edge")
+		crit2 := createTagged("crit-2", "192.0.2.12", "critical")
+		_ = createTagged("non-crit", "192.0.2.13", "edge")
 
-		body = map[string]any{
-			"hostname": "crit-2", "ip_address": "192.0.2.12",
-			"tags": []string{"critical"},
-		}
-		req = asRole(t, "POST", url+"/api/v1/hosts", auth.RoleAdmin, body)
-		_ = doReq(t, req).Body.Close()
-
-		body = map[string]any{
-			"hostname": "non-crit", "ip_address": "192.0.2.13",
-			"tags": []string{"edge"},
-		}
-		req = asRole(t, "POST", url+"/api/v1/hosts", auth.RoleAdmin, body)
-		_ = doReq(t, req).Body.Close()
-
-		req = asRole(t, "GET", url+"/api/v1/hosts?tag=critical",
+		req := asRole(t, "GET", url+"/api/v1/hosts?tag=critical",
 			auth.RoleAdmin, nil)
 		resp := doReq(t, req)
 		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("list status = %d, want 200", resp.StatusCode)
+		}
 		var out struct {
 			Hosts []map[string]any `json:"hosts"`
 		}
 		_ = json.NewDecoder(resp.Body).Decode(&out)
-		if len(out.Hosts) != 2 {
-			t.Errorf("hosts len = %d, want 2 (critical only)", len(out.Hosts))
-		}
+		// Matched by ID, so a duplicate cannot stand in for a missing host.
+		wantListedIDs(t, "critical host list", out.Hosts, crit1, crit2)
 		for _, h := range out.Hosts {
-			responseID(t, "listed host", h, "id")
 			tags, _ := h["tags"].([]any)
 			found := false
 			for _, t := range tags {
@@ -349,7 +339,7 @@ func TestHosts_Patch_Update(t *testing.T) {
 		if got["display_name"] != "New Display" {
 			t.Errorf("display_name is not New Display")
 		}
-		if p, _ := got["port"].(float64); int(p) != 2222 {
+		if p, ok := got["port"].(float64); !ok || p != 2222 {
 			t.Errorf("port is not 2222")
 		}
 		// Immutable fields preserved.

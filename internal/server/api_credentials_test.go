@@ -247,6 +247,7 @@ func TestCredentials_List_NoSecrets(t *testing.T) {
 	t.Run("api-credentials/AC-07", func(t *testing.T) {
 		url, _ := freshAPIServer(t)
 		// Seed one of each.
+		var seeded []uuid.UUID
 		for _, name := range []string{"a", "b"} {
 			body := map[string]any{
 				"scope": "system", "name": "list-" + name, "username": "u",
@@ -254,10 +255,17 @@ func TestCredentials_List_NoSecrets(t *testing.T) {
 			}
 			req := asRole(t, "POST", url+"/api/v1/credentials", auth.RoleAdmin, body)
 			resp := doReq(t, req)
-			resp.Body.Close()
 			if resp.StatusCode != http.StatusCreated {
+				resp.Body.Close()
 				t.Fatalf("seed %s status = %d", name, resp.StatusCode)
 			}
+			var created map[string]any
+			err := json.NewDecoder(resp.Body).Decode(&created)
+			resp.Body.Close()
+			if err != nil {
+				t.Fatalf("seed %s body is not a JSON object", name)
+			}
+			seeded = append(seeded, uuid.MustParse(responseID(t, "seeded credential", created, "id")))
 		}
 
 		req := asRole(t, "GET", url+"/api/v1/credentials", auth.RoleAdmin, nil)
@@ -288,9 +296,8 @@ func TestCredentials_List_NoSecrets(t *testing.T) {
 			Credentials []map[string]any `json:"credentials"`
 		}
 		_ = json.Unmarshal(raw, &body)
-		if len(body.Credentials) != 2 {
-			t.Errorf("credentials len = %d, want 2", len(body.Credentials))
-		}
+		// Matched by ID, so a duplicate cannot stand in for a missing one.
+		wantListedIDs(t, "credential list", body.Credentials, seeded...)
 
 		// Caller without credential:read → 403.
 		req = asRole(t, "GET", url+"/api/v1/credentials", auth.RoleViewer, nil)

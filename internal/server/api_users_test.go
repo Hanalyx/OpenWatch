@@ -399,7 +399,11 @@ func TestUsers_CreateCustomRole(t *testing.T) {
 		if got["id"] != "field_auditor" {
 			t.Errorf("id is not field_auditor")
 		}
-		if isBuiltIn, _ := got["is_built_in"].(bool); isBuiltIn {
+		// is_built_in is a required boolean; a missing field, null or
+		// another type must not read as false.
+		if isBuiltIn, ok := got["is_built_in"].(bool); !ok {
+			t.Errorf("is_built_in is %s, not a boolean", jsonKind(got["is_built_in"]))
+		} else if isBuiltIn {
 			t.Errorf("is_built_in = true, want false")
 		}
 
