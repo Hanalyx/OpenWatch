@@ -99,7 +99,7 @@ func TestAuthPolicy_PutRejectsOutOfBounds(t *testing.T) {
 			t.Fatalf("idle-too-short put = %d, want 400", r.StatusCode)
 		}
 		if b := readBody(t, r); !strings.Contains(b, "auth_policy.invalid") {
-			t.Errorf("error code missing auth_policy.invalid: %s", b)
+			t.Errorf("error code missing auth_policy.invalid; got %s", bodySummary([]byte(b)))
 		}
 		// Absolute shorter than idle.
 		absLtIdle := map[string]any{

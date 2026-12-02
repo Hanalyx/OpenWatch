@@ -91,7 +91,7 @@ func TestAuthLogin_HappyPath(t *testing.T) {
 		defer resp.Body.Close()
 		if resp.StatusCode != http.StatusOK {
 			b, _ := io.ReadAll(resp.Body)
-			t.Fatalf("status = %d body=%s", resp.StatusCode, b)
+			t.Fatalf("status = %d, want 200; got %s", resp.StatusCode, bodySummary(b))
 		}
 		var got struct {
 			AccessToken  string `json:"access_token"`
@@ -105,7 +105,7 @@ func TestAuthLogin_HappyPath(t *testing.T) {
 			t.Errorf("tokens missing")
 		}
 		if got.User.Username != u.Username {
-			t.Errorf("user.username = %q, want %q", got.User.Username, u.Username)
+			t.Errorf("user.username is not the signed-in account's username %q", u.Username)
 		}
 		// Cookie set.
 		var found bool
@@ -192,7 +192,7 @@ func TestAuthLogin_UnknownUsername(t *testing.T) {
 		}
 		b, _ := io.ReadAll(resp.Body)
 		if !strings.Contains(string(b), "auth.invalid_credentials") {
-			t.Errorf("body lacks auth.invalid_credentials: %s", b)
+			t.Errorf("body lacks auth.invalid_credentials; got %s", bodySummary(b))
 		}
 	})
 }
@@ -223,7 +223,7 @@ func TestAuthLogin_MFARequired(t *testing.T) {
 		}
 		b, _ := io.ReadAll(resp.Body)
 		if !strings.Contains(string(b), "auth.mfa_required") {
-			t.Errorf("body lacks auth.mfa_required: %s", b)
+			t.Errorf("body lacks auth.mfa_required; got %s", bodySummary(b))
 		}
 	})
 }
@@ -249,7 +249,7 @@ func TestAuthLogin_UnverifiedMFA_DoesNotGate(t *testing.T) {
 		defer resp.Body.Close()
 		if resp.StatusCode != http.StatusOK {
 			b, _ := io.ReadAll(resp.Body)
-			t.Fatalf("status = %d (want 200; unverified enrollment must not gate login): %s", resp.StatusCode, b)
+			t.Fatalf("status = %d (want 200; unverified enrollment must not gate login); got %s", resp.StatusCode, bodySummary(b))
 		}
 	})
 }
@@ -280,7 +280,7 @@ func TestAuthLogin_MFASucceeds(t *testing.T) {
 		defer resp.Body.Close()
 		if resp.StatusCode != http.StatusOK {
 			b, _ := io.ReadAll(resp.Body)
-			t.Fatalf("status = %d body=%s", resp.StatusCode, b)
+			t.Fatalf("status = %d, want 200; got %s", resp.StatusCode, bodySummary(b))
 		}
 	})
 }
@@ -307,7 +307,7 @@ func TestAuthLogin_MFAInvalid(t *testing.T) {
 		}
 		b, _ := io.ReadAll(resp.Body)
 		if !strings.Contains(string(b), "auth.mfa_invalid") {
-			t.Errorf("body lacks auth.mfa_invalid: %s", b)
+			t.Errorf("body lacks auth.mfa_invalid; got %s", bodySummary(b))
 		}
 	})
 }
@@ -395,10 +395,10 @@ func TestAuthPatchMe_UpdatesProfileAndEmailConflict(t *testing.T) {
 		_ = json.NewDecoder(resp.Body).Decode(&me)
 		resp.Body.Close()
 		if me.FullName != "AC Fourteen" || me.JobTitle != "SecOps" {
-			t.Errorf("profile not updated: %+v", me)
+			t.Errorf("profile not updated: full_name or job_title is not the value sent")
 		}
 		if me.Email != u.Email {
-			t.Errorf("email changed unexpectedly to %q", me.Email)
+			t.Errorf("email is not the account's stored email %q; it changed or is missing", u.Email)
 		}
 
 		// Email collision with the other active user → 409.
@@ -707,7 +707,7 @@ func TestAuthRefresh_ReuseCascadeRevokes(t *testing.T) {
 		}
 		b, _ := io.ReadAll(resp.Body)
 		if !strings.Contains(string(b), "auth.refresh_reused") {
-			t.Errorf("body lacks auth.refresh_reused: %s", b)
+			t.Errorf("body lacks auth.refresh_reused; got %s", bodySummary(b))
 		}
 		// Cascade: every active session for the user is revoked.
 		var active int64
@@ -835,14 +835,14 @@ func TestAuthMFA_Enroll(t *testing.T) {
 		defer resp.Body.Close()
 		if resp.StatusCode != http.StatusOK {
 			b, _ := io.ReadAll(resp.Body)
-			t.Fatalf("enroll status = %d body=%s", resp.StatusCode, b)
+			t.Fatalf("enroll status = %d, want 200; got %s", resp.StatusCode, bodySummary(b))
 		}
 		var got struct {
 			ProvisioningURI string `json:"provisioning_uri"`
 		}
 		_ = json.NewDecoder(resp.Body).Decode(&got)
 		if !strings.HasPrefix(got.ProvisioningURI, "otpauth://totp/") {
-			t.Errorf("provisioning_uri = %q, want otpauth://totp/...", got.ProvisioningURI)
+			t.Errorf("provisioning_uri does not start with otpauth://totp/")
 		}
 	})
 }
@@ -936,7 +936,7 @@ func TestAuthLogin_SetsRefreshCookie(t *testing.T) {
 		defer resp.Body.Close()
 		if resp.StatusCode != http.StatusOK {
 			b, _ := io.ReadAll(resp.Body)
-			t.Fatalf("login status = %d body=%s", resp.StatusCode, b)
+			t.Fatalf("login status = %d, want 200; got %s", resp.StatusCode, bodySummary(b))
 		}
 		var body struct {
 			RefreshToken string `json:"refresh_token"`
@@ -957,7 +957,7 @@ func TestAuthLogin_SetsRefreshCookie(t *testing.T) {
 			t.Errorf("refresh cookie SameSite = %v, want Lax", rc.SameSite)
 		}
 		if rc.Path != "/" {
-			t.Errorf("refresh cookie Path = %q, want /", rc.Path)
+			t.Errorf("refresh cookie Path is not /")
 		}
 		// ~7 days; allow ±5s clock skew. Browsers floor sub-second values so an
 		// exact match isn't required, just being in the right ballpark.
@@ -966,7 +966,7 @@ func TestAuthLogin_SetsRefreshCookie(t *testing.T) {
 			t.Errorf("refresh cookie MaxAge = %d, want ~%d (7d)", rc.MaxAge, want)
 		}
 		if rc.Value != body.RefreshToken {
-			t.Errorf("cookie value != body.refresh_token (cookie=%q body=%q)", rc.Value, body.RefreshToken)
+			t.Errorf("refresh cookie value differs from body.refresh_token (empty cookie: %t, empty body token: %t)", rc.Value == "", body.RefreshToken == "")
 		}
 	})
 }
@@ -1002,7 +1002,7 @@ func TestAuthRefreshCookie_Rotates(t *testing.T) {
 		defer resp.Body.Close()
 		if resp.StatusCode != http.StatusOK {
 			b, _ := io.ReadAll(resp.Body)
-			t.Fatalf("refresh-cookie status = %d body=%s", resp.StatusCode, b)
+			t.Fatalf("refresh-cookie status = %d, want 200; got %s", resp.StatusCode, bodySummary(b))
 		}
 
 		newSess := pickSessionCookie(resp)
@@ -1026,7 +1026,7 @@ func TestAuthRefreshCookie_Rotates(t *testing.T) {
 		}
 		_ = json.NewDecoder(resp.Body).Decode(&me)
 		if me.Username != u.Username {
-			t.Errorf("identity body username = %q, want %q", me.Username, u.Username)
+			t.Errorf("identity body username is not the signed-in account's username %q", u.Username)
 		}
 	})
 }
@@ -1047,7 +1047,7 @@ func TestAuthRefreshCookie_MissingCookie_Clears(t *testing.T) {
 		}
 		b, _ := io.ReadAll(resp.Body)
 		if !strings.Contains(string(b), "auth.refresh_invalid") {
-			t.Errorf("body lacks auth.refresh_invalid: %s", b)
+			t.Errorf("body lacks auth.refresh_invalid; got %s", bodySummary(b))
 		}
 		// Both cookies cleared (MaxAge < 0).
 		gotSession, gotRefresh := false, false
@@ -1132,11 +1132,11 @@ func otpSecretFromURI(t *testing.T, uri string) string {
 	t.Helper()
 	u, err := url.Parse(uri)
 	if err != nil {
-		t.Fatalf("parse uri: %v", err)
+		t.Fatalf("provisioning URI does not parse")
 	}
 	s := u.Query().Get("secret")
 	if s == "" {
-		t.Fatalf("uri missing secret: %s", uri)
+		t.Fatalf("provisioning URI has no secret parameter")
 	}
 	return s
 }

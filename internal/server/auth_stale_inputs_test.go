@@ -136,7 +136,7 @@ func TestLogin_RefusesAPasswordSupersededDuringTheWindow(t *testing.T) {
 			t.Errorf("login = %d: issued credentials on a password superseded before the lock", got.status)
 		}
 		if got.code != "auth.invalid_credentials" {
-			t.Errorf("code = %q, want auth.invalid_credentials", got.code)
+			t.Errorf("error.code is not auth.invalid_credentials")
 		}
 		if s, r := liveCredentials(t, pool, u.ID); s != 0 || r != 0 {
 			t.Errorf("the refused login issued credentials: sessions=%d refresh=%d", s, r)
@@ -197,7 +197,7 @@ func TestLogin_RefusesWhenEnrollmentConfirmsDuringTheWindow(t *testing.T) {
 			t.Errorf("login = %d: issued without an OTP for a now-enrolled account", got.status)
 		}
 		if got.code != "auth.mfa_required" {
-			t.Errorf("code = %q, want auth.mfa_required", got.code)
+			t.Errorf("error.code is not auth.mfa_required")
 		}
 		if s, r := liveCredentials(t, pool, u.ID); s != 0 || r != 0 {
 			t.Errorf("the refused login issued credentials: sessions=%d refresh=%d", s, r)
@@ -279,16 +279,16 @@ func TestUnknownCommit_IsNotRetryableAndInvitesNoReplay(t *testing.T) {
 					} `json:"error"`
 				}
 				if err := json.Unmarshal(raw, &env); err != nil {
-					t.Fatalf("decode envelope: %v (%s)", err, raw)
+					t.Fatalf("body does not decode as an error envelope; got %s", bodySummary(raw))
 				}
 				if env.Error.Code != "server.error" {
-					t.Errorf("code = %q, want server.error", env.Error.Code)
+					t.Errorf("error.code is not server.error")
 				}
 				if env.Error.Retryable {
 					t.Error("retryable = true on an unknown commit outcome: a replayed refresh is indistinguishable from theft and revokes the family")
 				}
 				if containsFold(env.Error.Human, "retry") {
-					t.Errorf("human_message invites a retry: %q", env.Error.Human)
+					t.Errorf("human_message invites a retry")
 				}
 				// The error response itself must not have revoked the
 				// family. Only a SECOND presentation does that, and the

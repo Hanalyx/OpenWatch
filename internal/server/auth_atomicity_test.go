@@ -220,7 +220,7 @@ func TestLogin_OTPAndIssuanceShareTheTransaction(t *testing.T) {
 
 		// The user-visible point: the same code still works.
 		if again := loginFor(t, url, u.Username, u.Password, &code); again.status != http.StatusOK {
-			t.Errorf("retry with the SAME OTP = %d (%s), want 200", again.status, again.code)
+			t.Errorf("retry with the SAME OTP = %d, want 200", again.status)
 		}
 	})
 }
