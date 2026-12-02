@@ -189,7 +189,7 @@ func runPrincipalCase(t *testing.T, env principalEnv, tc principalCase, c auditC
 		}
 		for _, r := range rows {
 			if r.ActorType != c.actorTyp || r.ActorID != c.actorID {
-				t.Errorf("%s as %s: %s actor (type matches: %t, id matches: %t), want %s/%s", tc.name, c.mode, action, r.ActorType == c.actorTyp, r.ActorID == c.actorID, c.actorTyp, c.actorID)
+				t.Errorf("%s as %s: %s actor (type matches: %t, id matches: %t), want actor type %s", tc.name, c.mode, action, r.ActorType == c.actorTyp, r.ActorID == c.actorID, c.actorTyp)
 			}
 			if c.mode == "token" && r.ActorID == owner {
 				t.Errorf("%s as token: %s names the token's owner as the actor (OW-100)", tc.name, action)
@@ -235,7 +235,7 @@ func TestAuditPrincipal_PermissionDeniedNamesTheCaller(t *testing.T) {
 			}
 			rows := auditRowsFor(t, pool, corr, "authz.permission.denied")
 			if len(rows) != 1 || rows[0].ActorType != c.actorTyp || rows[0].ActorID != c.actorID {
-				t.Errorf("token denial: %d rows or another actor, want one %s/%s", len(rows), c.actorTyp, c.actorID)
+				t.Errorf("token denial: %d rows, or the row names another actor; want one row naming the token as %s", len(rows), c.actorTyp)
 			}
 		}
 		// A viewer session, denied the same way, is a user.
@@ -249,7 +249,7 @@ func TestAuditPrincipal_PermissionDeniedNamesTheCaller(t *testing.T) {
 		}
 		rows := auditRowsFor(t, pool, corr, "authz.permission.denied")
 		if len(rows) != 1 || rows[0].ActorType != "user" || rows[0].ActorID != roleUserIDs[auth.RoleViewer].String() {
-			t.Errorf("session denial: %d rows or another actor, want one user/%s", len(rows), roleUserIDs[auth.RoleViewer])
+			t.Errorf("session denial: %d rows, or the row names another actor; want one row naming the viewer as user", len(rows))
 		}
 	})
 }
@@ -323,15 +323,17 @@ func TestAuditPrincipal_FilterAndExportFindTokenActions(t *testing.T) {
 			resp := doReq(t, asRole(t, "GET", url+"/api/v1/audit/events/export?format=json&actor_type="+actorType, auth.RoleAdmin, nil))
 			defer resp.Body.Close()
 			b, _ := io.ReadAll(resp.Body)
+			if resp.StatusCode != http.StatusOK {
+				t.Fatalf("export actor_type=%s = %d, want 200", actorType, resp.StatusCode)
+			}
+			// The contract declares a JSON array of AuditEvent. An object,
+			// null or an error body must fail, not count as zero rows.
+			if trimmed := strings.TrimSpace(string(b)); !strings.HasPrefix(trimmed, "[") {
+				t.Fatalf("export actor_type=%s body is not a JSON array", actorType)
+			}
 			var rows []map[string]any
 			if err := json.Unmarshal(b, &rows); err != nil {
-				var wrapped struct {
-					Items []map[string]any `json:"items"`
-				}
-				if err2 := json.Unmarshal(b, &wrapped); err2 != nil {
-					t.Fatalf("export body is neither a list nor {items}")
-				}
-				rows = wrapped.Items
+				t.Fatalf("export actor_type=%s body is not an array of objects", actorType)
 			}
 			n := 0
 			for _, r := range rows {

@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/Hanalyx/openwatch/internal/auth"
+	"github.com/google/uuid"
 )
 
 // @ac AC-20
@@ -52,6 +53,7 @@ func TestHosts_GetByID_OSFields_NullPreDiscovery(t *testing.T) {
 		if !ok {
 			t.Fatalf("response envelope missing the host object")
 		}
+		wantSameID(t, "host detail", hostObj, "id", idStr)
 		for _, field := range []string{"os_family", "os_version", "architecture", "platform_identifier", "os_discovered_at"} {
 			if val, present := hostObj[field]; present && val != nil {
 				t.Errorf("field %q is set on a fresh host, want null or absent", field)
@@ -92,6 +94,7 @@ func TestHosts_GetByID_OSFields_PopulatedPostDiscovery(t *testing.T) {
 
 		var envelope struct {
 			Host struct {
+				ID                 string     `json:"id"`
 				OsFamily           *string    `json:"os_family"`
 				OsVersion          *string    `json:"os_version"`
 				Architecture       *string    `json:"architecture"`
@@ -100,6 +103,9 @@ func TestHosts_GetByID_OSFields_PopulatedPostDiscovery(t *testing.T) {
 			} `json:"host"`
 		}
 		_ = json.NewDecoder(resp.Body).Decode(&envelope)
+		if listedID(t, "host detail", envelope.Host.ID) != uuid.MustParse(idStr) {
+			t.Errorf("host detail.id is not the requested object")
+		}
 		if envelope.Host.OsFamily == nil || *envelope.Host.OsFamily != "rhel" {
 			t.Errorf("os_family is not rhel")
 		}
@@ -154,7 +160,7 @@ func TestHosts_List_OSFields_AndSingleSelect(t *testing.T) {
 		// Find the populated host and assert its values.
 		var foundRHEL bool
 		for _, h := range page.Hosts {
-			if h["id"] == populatedID {
+			if uuid.MustParse(responseID(t, "listed host", h, "id")) == uuid.MustParse(populatedID) {
 				foundRHEL = true
 				if h["os_family"] != "rhel" {
 					t.Errorf("populated host os_family is not rhel")

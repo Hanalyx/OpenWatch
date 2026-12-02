@@ -55,6 +55,7 @@ func TestHosts_Create_Success(t *testing.T) {
 		}
 		var got map[string]any
 		_ = json.NewDecoder(resp.Body).Decode(&got)
+		responseID(t, "created host", got, "id")
 		if got["hostname"] != "ac01-host" {
 			t.Errorf("hostname is not ac01-host")
 		}
@@ -298,6 +299,7 @@ func TestHosts_GetByID(t *testing.T) {
 		}
 		_ = json.NewDecoder(resp.Body).Decode(&got)
 		resp.Body.Close()
+		wantSameID(t, "host detail", got.Host, "id", id)
 		if got.Host["hostname"] != "by-id" {
 			t.Errorf("host.hostname is not by-id")
 		}
@@ -340,6 +342,7 @@ func TestHosts_Patch_Update(t *testing.T) {
 		}
 		var got map[string]any
 		_ = json.NewDecoder(resp.Body).Decode(&got)
+		wantSameID(t, "patched host", got, "id", id)
 		if got["display_name"] != "New Display" {
 			t.Errorf("display_name is not New Display")
 		}

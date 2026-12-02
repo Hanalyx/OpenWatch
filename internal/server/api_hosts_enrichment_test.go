@@ -110,6 +110,7 @@ func getHostDetail(t *testing.T, url, hostID string) hostDetailResponse {
 	if err := json.NewDecoder(resp.Body).Decode(&got); err != nil {
 		t.Fatalf("response body did not decode")
 	}
+	wantSameID(t, "host detail", got.Host, "id", hostID)
 	return got
 }
 
@@ -284,8 +285,8 @@ func TestHosts_GetHosts_ListLivenessJoined(t *testing.T) {
 
 		var sawProbed, sawUnprobed bool
 		for _, h := range body.Hosts {
-			switch h.ID {
-			case probedID.String():
+			switch listedID(t, "listed host", h.ID) {
+			case probedID:
 				sawProbed = true
 				if h.Liveness == nil {
 					t.Fatal("probed host liveness is nil; want populated")
@@ -299,7 +300,7 @@ func TestHosts_GetHosts_ListLivenessJoined(t *testing.T) {
 				if h.Liveness.ConsecutiveFailures == nil || *h.Liveness.ConsecutiveFailures != 2 {
 					t.Errorf("consecutive_failures = %v, want 2", h.Liveness.ConsecutiveFailures)
 				}
-			case unprobedID:
+			case uuid.MustParse(unprobedID):
 				sawUnprobed = true
 				if h.Liveness != nil {
 					t.Errorf("unprobed host liveness is set, want nil")
@@ -392,8 +393,8 @@ func TestHosts_GetHosts_ListComplianceSummaryJoined(t *testing.T) {
 
 		var sawScanned, sawUnscanned bool
 		for _, h := range body.Hosts {
-			switch h.ID {
-			case scannedID.String():
+			switch listedID(t, "listed host", h.ID) {
+			case scannedID:
 				sawScanned = true
 				cs := h.ComplianceSummary
 				if cs == nil {
@@ -407,7 +408,7 @@ func TestHosts_GetHosts_ListComplianceSummaryJoined(t *testing.T) {
 					t.Errorf("critical_failing = %d, want 1 (fail AND critical only)",
 						cs.CriticalFailing)
 				}
-			case unscannedID:
+			case uuid.MustParse(unscannedID):
 				sawUnscanned = true
 				if h.ComplianceSummary != nil {
 					t.Errorf("unscanned host compliance_summary = %+v, want null",
@@ -479,22 +480,22 @@ func TestHosts_GetHosts_ListLatestScanIDJoined(t *testing.T) {
 		if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
 			t.Fatalf("response body did not decode")
 		}
-		seen := map[string]*string{}
+		seen := map[uuid.UUID]*string{}
 		for _, h := range body.Hosts {
-			seen[h.ID] = h.LatestScanID
+			seen[listedID(t, "listed host", h.ID)] = h.LatestScanID
 		}
 
-		if got, ok := seen[withCompletedID.String()]; !ok || got == nil {
+		if got, ok := seen[withCompletedID]; !ok || got == nil {
 			t.Fatalf("scanned host latest_scan_id missing or null; want the seeded run %s", wantID)
 		} else if *got != wantID.String() {
 			t.Errorf("latest_scan_id is not the seeded run %s (want the newest COMPLETED, not the queued run)", wantID)
 		}
-		if got, ok := seen[queuedOnlyID]; !ok {
+		if got, ok := seen[queuedOnlyUUID]; !ok {
 			t.Error("queued-only host absent from /hosts response")
 		} else if got != nil {
 			t.Errorf("queued-only host latest_scan_id is set, want null")
 		}
-		if got, ok := seen[noScansID]; !ok {
+		if got, ok := seen[uuid.MustParse(noScansID)]; !ok {
 			t.Error("no-scan host absent from /hosts response")
 		} else if got != nil {
 			t.Errorf("no-scan host latest_scan_id is set, want null")
@@ -542,28 +543,28 @@ func TestHosts_GetHosts_ListScanStateJoined(t *testing.T) {
 		if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
 			t.Fatalf("response body did not decode")
 		}
-		seen := map[string]struct {
+		seen := map[uuid.UUID]struct {
 			state  *string
 			latest *string
 		}{}
 		for _, h := range body.Hosts {
-			seen[h.ID] = struct {
+			seen[listedID(t, "listed host", h.ID)] = struct {
 				state  *string
 				latest *string
 			}{h.ScanState, h.LatestScanID}
 		}
 
-		if got := seen[queuedID].state; got == nil || *got != "queued" {
+		if got := seen[queuedUUID].state; got == nil || *got != "queued" {
 			t.Errorf("queued host scan_state is not queued")
 		}
-		if got := seen[runningID].state; got == nil || *got != "running" {
+		if got := seen[runningUUID].state; got == nil || *got != "running" {
 			t.Errorf("running host scan_state is not running")
 		}
-		if got := seen[completedID].state; got != nil {
+		if got := seen[completedUUID].state; got != nil {
 			t.Errorf("completed-only host scan_state is set, want null")
 		}
 		// The completed run's latest_scan_id is undisturbed by scan_state.
-		if got := seen[completedID].latest; got == nil || *got != completedRunID.String() {
+		if got := seen[completedUUID].latest; got == nil || *got != completedRunID.String() {
 			t.Errorf("completed host latest_scan_id is not the seeded run %s", completedRunID)
 		}
 
@@ -576,12 +577,14 @@ func TestHosts_GetHosts_ListScanStateJoined(t *testing.T) {
 				t.Fatalf("GET /api/v1/hosts/{id} = %d, want 200", dresp.StatusCode)
 			}
 			var db struct {
-				ScanState  *string `json:"scan_state"`
-				LastScanAt *string `json:"last_scan_at"`
+				Host       map[string]any `json:"host"`
+				ScanState  *string        `json:"scan_state"`
+				LastScanAt *string        `json:"last_scan_at"`
 			}
 			if err := json.NewDecoder(dresp.Body).Decode(&db); err != nil {
 				t.Fatalf("host detail body did not decode")
 			}
+			wantSameID(t, "host detail", db.Host, "id", id)
 			return db.ScanState, db.LastScanAt
 		}
 		if st, _ := detail(queuedID); st == nil || *st != "queued" {

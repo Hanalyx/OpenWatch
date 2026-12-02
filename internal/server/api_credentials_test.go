@@ -329,6 +329,9 @@ func TestCredentials_GetByID(t *testing.T) {
 			strings.Contains(string(raw), `"private_key":`) {
 			t.Errorf("get leaks secret keys")
 		}
+		var fetched map[string]any
+		_ = json.Unmarshal(raw, &fetched)
+		wantSameID(t, "fetched credential", fetched, "id", id)
 
 		// Unknown id → 404.
 		req = asRole(t, "GET", url+"/api/v1/credentials/"+uuid.New().String(), auth.RoleAdmin, nil)

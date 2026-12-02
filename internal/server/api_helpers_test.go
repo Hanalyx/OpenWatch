@@ -159,6 +159,27 @@ func responseID(t *testing.T, what string, m map[string]any, key string) string 
 
 var hyphenatedUUID = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
 
+// wantSameID checks that m[key] is a UUID naming the object the test
+// asked for. The IDs are compared as UUID values, so a change of letter
+// case is not a different object and a different UUID is. want must
+// already be a checked UUID.
+func wantSameID(t *testing.T, what string, m map[string]any, key, want string) {
+	t.Helper()
+	if uuid.MustParse(responseID(t, what, m, key)) != uuid.MustParse(want) {
+		t.Errorf("%s.%s is not the requested object", what, key)
+	}
+}
+
+// listedID checks one list item's ID and returns it parsed, so a test
+// matches list items to its fixtures as UUID values, not strings.
+func listedID(t *testing.T, what, id string) uuid.UUID {
+	t.Helper()
+	if !hyphenatedUUID.MatchString(id) {
+		t.Fatalf("%s id is not a UUID", what)
+	}
+	return uuid.MustParse(id)
+}
+
 // responseIDIfPresent is responseID for a response that may carry no ID,
 // such as a refused request: it returns "" when the key is absent.
 func responseIDIfPresent(t *testing.T, what string, m map[string]any, key string) string {

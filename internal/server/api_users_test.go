@@ -239,6 +239,7 @@ func TestUsers_Get_HappyAndNotFound(t *testing.T) {
 		var got map[string]any
 		_ = json.NewDecoder(resp.Body).Decode(&got)
 		resp.Body.Close()
+		wantSameID(t, "fetched user", got, "id", uid)
 		if got["username"] != "ac06user" {
 			t.Errorf("username is not ac06user")
 		}
