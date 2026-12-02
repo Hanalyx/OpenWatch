@@ -61,7 +61,7 @@ func bearerDo(t *testing.T, url, raw, method, path string, body any) (int, strin
 	}
 	req, err := http.NewRequest(method, url+path, rdr)
 	if err != nil {
-		t.Fatalf("building %s %s failed", method, routeTemplate(path))
+		t.Fatalf("building %s failed", requestRoute(method, path))
 	}
 	req.Header.Set("Authorization", "Bearer "+raw)
 	req.Header.Set("Idempotency-Key", "k-"+uuid.NewString())
@@ -401,10 +401,10 @@ func TestTokenSelfService_Refused403(t *testing.T) {
 		for _, c := range cases {
 			st, code, body := bearerDo(t, url, raw, c.method, c.path, c.body)
 			if st != http.StatusForbidden || code != "auth.api_token_not_allowed" {
-				t.Errorf("%s %s with a token = %d (error.code auth.api_token_not_allowed: %t), want 403 auth.api_token_not_allowed", c.method, routeTemplate(c.path), st, code == "auth.api_token_not_allowed")
+				t.Errorf("%s with a token = %d (error.code auth.api_token_not_allowed: %t), want 403 auth.api_token_not_allowed", requestRoute(c.method, c.path), st, code == "auth.api_token_not_allowed")
 			}
 			if _, ok := body["items"]; ok {
-				t.Errorf("%s %s returned feed items to a token", c.method, routeTemplate(c.path))
+				t.Errorf("%s returned feed items to a token", requestRoute(c.method, c.path))
 			}
 		}
 
@@ -455,7 +455,7 @@ func TestTokenPermissions_NeverInheritOwner(t *testing.T) {
 		}
 		for _, d := range denied {
 			if st, _, _ := bearerDo(t, url, raw, d.method, d.path, d.body); st != http.StatusForbidden {
-				t.Errorf("ops_lead token owned by admin: %s %s = %d, want 403", d.method, routeTemplate(d.path), st)
+				t.Errorf("ops_lead token owned by admin: %s = %d, want 403", requestRoute(d.method, d.path), st)
 			}
 		}
 		// Nothing those requests would have changed did change.

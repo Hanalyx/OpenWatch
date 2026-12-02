@@ -24,7 +24,7 @@ func doNoRedirect(t *testing.T, req *http.Request) *http.Response {
 	}}
 	resp, err := c.Do(req)
 	if err != nil {
-		t.Fatalf("%s %s: %s", req.Method, routeTemplate(req.URL.Path), requestFailure(err))
+		t.Fatalf("%s: %s", requestRoute(req.Method, req.URL.Path), requestFailure(err))
 	}
 	return resp
 }

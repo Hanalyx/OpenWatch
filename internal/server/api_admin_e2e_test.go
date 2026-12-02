@@ -93,7 +93,7 @@ func TestAdminE2E_RealIdentity(t *testing.T) {
 			}
 			r, err := http.NewRequest(method, url+path, rdr)
 			if err != nil {
-				t.Fatalf("building %s %s failed", method, routeTemplate(path))
+				t.Fatalf("building %s failed", requestRoute(method, path))
 			}
 			if payload != nil {
 				r.Header.Set("Content-Type", "application/json")

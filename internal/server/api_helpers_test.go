@@ -16,8 +16,10 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -47,6 +49,7 @@ import (
 	"github.com/Hanalyx/openwatch/internal/worker"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"gopkg.in/yaml.v3"
 )
 
 // Per-test fixture state. freshAPIServer seeds one user per built-in
@@ -116,7 +119,7 @@ func doReq(t *testing.T, req *http.Request) *http.Response {
 	attachBrowserCSRF(req)
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
-		t.Fatalf("%s %s: %s", req.Method, routeTemplate(req.URL.Path), requestFailure(err))
+		t.Fatalf("%s: %s", requestRoute(req.Method, req.URL.Path), requestFailure(err))
 	}
 	return resp
 }
@@ -136,22 +139,25 @@ func requestFailure(err error) string {
 	return fmt.Sprintf("the request failed (%T)", errors.Unwrap(err))
 }
 
-// responseID returns m[key] when it is a JSON string holding a UUID, in
-// canonical form. A test reuses such an ID in request paths and queries,
-// where a parse or SQL error would quote it, so it is checked on arrival
-// and a failure names only the field.
+// responseID returns m[key] when it is a JSON string in the hyphenated
+// UUID form, exactly as sent. A test reuses such an ID in request paths and
+// queries, where a parse or SQL error would quote it, so it is checked on
+// arrival and a failure names only the field. The string is not parsed and
+// re-printed: uuid.Parse accepts other forms (it drops the first and last
+// character of any 38-character string), which would repair a malformed ID.
 func responseID(t *testing.T, what string, m map[string]any, key string) string {
 	t.Helper()
 	s, ok := m[key].(string)
 	if !ok {
 		t.Fatalf("%s.%s is not a string", what, key)
 	}
-	id, err := uuid.Parse(s)
-	if err != nil {
+	if !hyphenatedUUID.MatchString(s) {
 		t.Fatalf("%s.%s is not a UUID", what, key)
 	}
-	return id.String()
+	return s
 }
+
+var hyphenatedUUID = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
 
 // responseIDIfPresent is responseID for a response that may carry no ID,
 // such as a refused request: it returns "" when the key is absent.
@@ -163,12 +169,75 @@ func responseIDIfPresent(t *testing.T, what string, m map[string]any, key string
 	return responseID(t, what, m, key)
 }
 
-var uuidInPath = regexp.MustCompile(`[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}`)
+// requestRoute names a request by its method and the OpenAPI route its
+// path matches, such as "POST /api/v1/credentials/{id}:clone". The route
+// text comes from the contract, never from the path, which can hold IDs a
+// response supplied. When no route matches, it gives the method alone.
+func requestRoute(method, rawURL string) string {
+	path := rawURL
+	if i := strings.Index(path, "/api/"); i >= 0 {
+		path = path[i:]
+	} else {
+		return method + " (route not recognized)"
+	}
+	if i := strings.IndexAny(path, "?#"); i >= 0 {
+		path = path[:i]
+	}
+	best, bestLiteral := "", -1
+	for _, r := range contractRoutes() {
+		if r.pattern.MatchString(path) && r.literal > bestLiteral {
+			best, bestLiteral = r.template, r.literal
+		}
+	}
+	if best == "" {
+		return method + " (route not recognized)"
+	}
+	return method + " " + best
+}
 
-// routeTemplate names a request path by its route: each UUID in it becomes
-// {id}, so a diagnostic does not carry the IDs a response supplied.
-func routeTemplate(path string) string {
-	return uuidInPath.ReplaceAllString(path, "{id}")
+type contractRoute struct {
+	template string
+	pattern  *regexp.Regexp
+	literal  int // characters outside {params}; the most specific match wins
+}
+
+var (
+	contractRoutesOnce sync.Once
+	contractRouteList  []contractRoute
+)
+
+// contractRoutes reads the path templates in api/openapi.yaml once. A read
+// failure leaves the list empty, so requestRoute gives the method alone.
+func contractRoutes() []contractRoute {
+	contractRoutesOnce.Do(func() {
+		raw, err := os.ReadFile(filepath.Join("..", "..", "api", "openapi.yaml"))
+		if err != nil {
+			return
+		}
+		var doc struct {
+			Paths map[string]any `yaml:"paths"`
+		}
+		if yaml.Unmarshal(raw, &doc) != nil {
+			return
+		}
+		param := regexp.MustCompile(`\{[^}/]+\}`)
+		for tmpl := range doc.Paths {
+			var re strings.Builder
+			re.WriteString("^")
+			literal, last := 0, 0
+			for _, loc := range param.FindAllStringIndex(tmpl, -1) {
+				re.WriteString(regexp.QuoteMeta(tmpl[last:loc[0]]))
+				re.WriteString("[^/]+")
+				literal += loc[0] - last
+				last = loc[1]
+			}
+			re.WriteString(regexp.QuoteMeta(tmpl[last:]))
+			re.WriteString("$")
+			literal += len(tmpl) - last
+			contractRouteList = append(contractRouteList, contractRoute{tmpl, regexp.MustCompile(re.String()), literal})
+		}
+	})
+	return contractRouteList
 }
 
 // cookieSummary describes Set-Cookie results without their values or any
@@ -221,7 +290,7 @@ func doGet(t *testing.T, url string) *http.Response {
 	t.Helper()
 	resp, err := http.Get(url)
 	if err != nil {
-		t.Fatalf("GET %s: %s", routeTemplate(url), requestFailure(err))
+		t.Fatalf("%s: %s", requestRoute("GET", url), requestFailure(err))
 	}
 	return resp
 }

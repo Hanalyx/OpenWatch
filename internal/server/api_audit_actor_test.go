@@ -62,7 +62,7 @@ func (c auditCaller) call(t *testing.T, url, method, path string, body any) (int
 	req.Header.Set("Idempotency-Key", "ow099-"+uuid.NewString())
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
-		t.Fatalf("%s %s: %s", method, routeTemplate(path), requestFailure(err))
+		t.Fatalf("%s: %s", requestRoute(method, path), requestFailure(err))
 	}
 	defer resp.Body.Close()
 	raw, _ := io.ReadAll(resp.Body)
