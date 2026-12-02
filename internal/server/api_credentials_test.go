@@ -531,9 +531,7 @@ func TestCredentials_Clone_SystemToHost(t *testing.T) {
 		if got["scope"] != "host" {
 			t.Errorf("scope is not host")
 		}
-		if got["scope_id"] != hostID.String() {
-			t.Errorf("scope_id is not the target host %s", hostID.String())
-		}
+		wantSameID(t, "clone", got, "scope_id", hostID.String())
 		// Source identity inherited: username + auth_method match.
 		if got["username"] != "operator" {
 			t.Errorf("username is not operator (inherited from source)")

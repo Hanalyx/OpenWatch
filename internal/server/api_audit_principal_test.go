@@ -343,7 +343,14 @@ func TestAuditPrincipal_FilterAndExportFindTokenActions(t *testing.T) {
 				if r == nil {
 					t.Fatalf("export actor_type=%s array holds a null element, not an AuditEvent", actorType)
 				}
-				if id, _ := r["actor_id"].(string); id == tokenID.String() {
+				// actor_type is required on an AuditEvent, and a filtered
+				// export holds only rows of the type it was asked for.
+				if at, ok := r["actor_type"].(string); !ok || at != actorType {
+					t.Fatalf("export actor_type=%s holds a row without that actor_type", actorType)
+				}
+				// actor_id is compared as a UUID: the token's ID in another
+				// letter case is still the token's row.
+				if id, ok := r["actor_id"].(string); ok && hyphenatedUUID.MatchString(id) && uuid.MustParse(id) == tokenID {
 					n++
 				}
 			}
