@@ -178,16 +178,16 @@ func ssoSignIn(t *testing.T, base string, pool *pgxpool.Pool, d *ssoTestIDP, p s
 	}}
 	loginResp, err := cl.Get(base + "/api/v1/auth/sso/" + p.ID.String() + "/login")
 	if err != nil {
-		t.Fatalf("login redirect: %v", err)
+		t.Fatalf("login redirect: %s", requestFailure(err))
 	}
 	loginResp.Body.Close()
 	loc, err := url.Parse(loginResp.Header.Get("Location"))
 	if err != nil {
-		t.Fatalf("parse authorize url: %v", err)
+		t.Fatalf("authorize url in Location does not parse")
 	}
 	state := loc.Query().Get("state")
 	if state == "" {
-		t.Fatalf("no state in authorize url %q", loginResp.Header.Get("Location"))
+		t.Fatalf("no state in the authorize url")
 	}
 	// The controlled provider echoes the nonce the server persisted,
 	// exactly as a real provider echoes the one it received.
@@ -202,7 +202,7 @@ func ssoSignIn(t *testing.T, base string, pool *pgxpool.Pool, d *ssoTestIDP, p s
 	cbReq.Header.Set("X-Correlation-Id", cid)
 	cbResp, err := cl.Do(cbReq)
 	if err != nil {
-		t.Fatalf("callback: %v", err)
+		t.Fatalf("callback: %s", requestFailure(err))
 	}
 	cbResp.Body.Close()
 	res := ssoCallbackResult{status: cbResp.StatusCode, location: cbResp.Header.Get("Location"), correlationID: cid}
@@ -301,8 +301,7 @@ func TestSSO_RefusesDisabledAndDeletedAccounts(t *testing.T) {
 				// First sign-in, account active: provisions and links.
 				first := ssoSignIn(t, base, pool, d, p)
 				if first.sessionCookie == nil {
-					t.Fatalf("precondition: the first sign-in must succeed, got %d -> %q",
-						first.status, first.location)
+					t.Fatalf("precondition: the first sign-in must succeed, got status %d", first.status)
 				}
 				var uid uuid.UUID
 				if err := pool.QueryRow(ctx,
@@ -323,8 +322,7 @@ func TestSSO_RefusesDisabledAndDeletedAccounts(t *testing.T) {
 
 				if tc.wantSign {
 					if second.sessionCookie == nil || second.refreshCookie == nil {
-						t.Fatalf("active control: expected both cookies, got %d -> %q",
-							second.status, second.location)
+						t.Fatalf("active control: expected both cookies, got status %d", second.status)
 					}
 					if code := authMe(t, base, second.sessionCookie); code != http.StatusOK {
 						t.Errorf("active control: new session on /auth/me = %d, want 200", code)

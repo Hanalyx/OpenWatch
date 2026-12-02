@@ -24,7 +24,7 @@ func doNoRedirect(t *testing.T, req *http.Request) *http.Response {
 	}}
 	resp, err := c.Do(req)
 	if err != nil {
-		t.Fatalf("%s %s: %v", req.Method, req.URL.Path, err)
+		t.Fatalf("%s %s: %s", req.Method, req.URL.Path, requestFailure(err))
 	}
 	return resp
 }
@@ -64,7 +64,7 @@ func TestSSO_CreateRBACAndValidation(t *testing.T) {
 		}
 		body := readBody(t, r)
 		if strings.Contains(body, "shh") || strings.Contains(strings.ToLower(body), "client_secret") {
-			t.Errorf("create response leaked the secret: %s", body)
+			t.Errorf("create response leaked the secret (holds the sent secret: %t, has a client_secret key: %t)", strings.Contains(body, "shh"), strings.Contains(strings.ToLower(body), "client_secret"))
 		}
 		// Non-https issuer → 400.
 		bad := map[string]any{"name": "x", "issuer": "http://idp", "client_id": "a", "client_secret": "s"}
@@ -136,10 +136,10 @@ func TestSSO_EnabledListAnonymous(t *testing.T) {
 		}
 		body := readBody(t, r)
 		if !strings.Contains(body, "EnabledCo") || strings.Contains(body, "DisabledCo") {
-			t.Errorf("enabled list wrong: %s", body)
+			t.Errorf("enabled list wrong (names EnabledCo: %t, names DisabledCo: %t)", strings.Contains(body, "EnabledCo"), strings.Contains(body, "DisabledCo"))
 		}
 		if strings.Contains(body, "issuer") || strings.Contains(body, "client_id") {
-			t.Errorf("enabled list leaked non-public fields: %s", body)
+			t.Errorf("enabled list leaked non-public fields (issuer: %t, client_id: %t)", strings.Contains(body, "issuer"), strings.Contains(body, "client_id"))
 		}
 	})
 }
@@ -155,7 +155,7 @@ func TestSSO_LoginCallbackRedirects(t *testing.T) {
 			t.Fatalf("login redirect = %d, want 302", r.StatusCode)
 		}
 		if loc := r.Header.Get("Location"); !strings.Contains(loc, "/login") || !strings.Contains(loc, "sso_error") {
-			t.Errorf("login redirect Location = %q, want /login?sso_error", loc)
+			t.Errorf("login redirect Location does not name /login and sso_error")
 		}
 		// Callback with missing code/state → 302 to /login?sso_error.
 		req2 := mustGet(t, url+"/api/v1/auth/sso/11111111-1111-1111-1111-111111111111/callback")
@@ -164,7 +164,7 @@ func TestSSO_LoginCallbackRedirects(t *testing.T) {
 			t.Fatalf("callback redirect = %d, want 302", r2.StatusCode)
 		}
 		if loc := r2.Header.Get("Location"); !strings.Contains(loc, "sso_error") {
-			t.Errorf("callback redirect Location = %q, want sso_error", loc)
+			t.Errorf("callback redirect Location does not name sso_error")
 		}
 	})
 }

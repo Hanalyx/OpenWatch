@@ -260,7 +260,7 @@ func TestRBACClasses_AnonymousRegistryExposesNothingDynamic(t *testing.T) {
 		raw, _ := io.ReadAll(resp.Body)
 		var top map[string]json.RawMessage
 		if err := json.Unmarshal(raw, &top); err != nil {
-			t.Fatalf("decode: %v", err)
+			t.Fatalf("registry body is not a JSON object")
 		}
 		keys := make([]string, 0, len(top))
 		for k := range top {
@@ -268,19 +268,19 @@ func TestRBACClasses_AnonymousRegistryExposesNothingDynamic(t *testing.T) {
 		}
 		sort.Strings(keys)
 		if strings.Join(keys, ",") != "categories,permissions,roles" {
-			t.Errorf("registry keys = %v, want exactly categories, permissions, roles", keys)
+			t.Errorf("registry has %d top-level keys or other names; want exactly categories, permissions, roles", len(keys))
 		}
 		var roles []struct {
 			ID        string `json:"id"`
 			IsBuiltIn bool   `json:"is_built_in"`
 		}
 		if err := json.Unmarshal(top["roles"], &roles); err != nil {
-			t.Fatalf("decode roles: %v", err)
+			t.Fatalf("registry roles did not decode")
 		}
 		got := map[string]bool{}
 		for _, r := range roles {
 			if !r.IsBuiltIn {
-				t.Errorf("registry role %q is not built in; custom roles must not reach the anonymous registry", r.ID)
+				t.Errorf("a registry role is not built in; custom roles must not reach the anonymous registry")
 			}
 			got[r.ID] = true
 		}

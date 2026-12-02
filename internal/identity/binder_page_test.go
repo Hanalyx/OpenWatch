@@ -79,7 +79,7 @@ func envelopeCode(t *testing.T, rr *httptest.ResponseRecorder) string {
 		} `json:"error"`
 	}
 	if err := json.Unmarshal(rr.Body.Bytes(), &env); err != nil {
-		t.Fatalf("decode envelope: %v; body=%q", err, rr.Body.String())
+		t.Fatalf("response body did not decode as an error envelope")
 	}
 	return env.Error.Code
 }
@@ -102,10 +102,10 @@ func TestBinder_PageLoadWithRejectedSession_ServedAnonymouslyCookiesKept(t *test
 					rr := httptest.NewRecorder()
 					h.ServeHTTP(rr, req)
 					if rr.Code != http.StatusOK {
-						t.Fatalf("status = %d, want 200 (the page must load); body=%q", rr.Code, rr.Body.String())
+						t.Fatalf("status = %d, want 200 (the page must load)", rr.Code)
 					}
 					if sc := rr.Header().Values("Set-Cookie"); len(sc) != 0 {
-						t.Errorf("a page load must not touch the credential cookies; Set-Cookie=%q", sc)
+						t.Errorf("a page load must not touch the credential cookies; got %d Set-Cookie headers", len(sc))
 					}
 				})
 			}
@@ -136,7 +136,7 @@ func TestBinder_PageLoadException_DoesNotReachAPIOrBearerOr503(t *testing.T) {
 						t.Errorf("status = %d, want 401", rr.Code)
 					}
 					if code := envelopeCode(t, rr); code != "auth.session_invalid" {
-						t.Errorf("error.code = %q, want auth.session_invalid", code)
+						t.Errorf("error.code is not auth.session_invalid")
 					}
 				})
 			}
@@ -174,7 +174,7 @@ func TestBinder_PageLoadException_DoesNotReachAPIOrBearerOr503(t *testing.T) {
 				t.Errorf("status = %d, want 503", rr.Code)
 			}
 			if sc := rr.Header().Values("Set-Cookie"); len(sc) != 0 {
-				t.Errorf("an infrastructure failure must not touch a possibly live session; Set-Cookie=%q", sc)
+				t.Errorf("an infrastructure failure must not touch a possibly live session; got %d Set-Cookie headers", len(sc))
 			}
 		})
 	})

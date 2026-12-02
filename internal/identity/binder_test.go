@@ -33,7 +33,7 @@ func echoHandler(t *testing.T, expectAnonymous bool) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		id := auth.FromContext(r.Context())
 		if id.IsAnonymous != expectAnonymous {
-			t.Errorf("expected anonymous=%v, got %+v", expectAnonymous, id)
+			t.Errorf("expected anonymous=%v, got anonymous=%v", expectAnonymous, id.IsAnonymous)
 		}
 		w.WriteHeader(http.StatusOK)
 	})
@@ -65,11 +65,11 @@ func TestBinder_RejectedSession_Writes401(t *testing.T) {
 		}
 		var env map[string]any
 		if err := json.Unmarshal(rr.Body.Bytes(), &env); err != nil {
-			t.Fatalf("decode body: %v\nbody=%q", err, rr.Body.String())
+			t.Fatalf("response body is not a JSON object")
 		}
 		errBody, _ := env["error"].(map[string]any)
 		if got, _ := errBody["code"].(string); got != "auth.session_invalid" {
-			t.Errorf("error.code: want auth.session_invalid, got %q", got)
+			t.Errorf("error.code is not auth.session_invalid")
 		}
 		if got, _ := errBody["retryable"].(bool); !got {
 			t.Errorf("error.retryable: want true (frontend retries via refresh-cookie)")

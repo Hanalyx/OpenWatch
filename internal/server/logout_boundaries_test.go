@@ -146,7 +146,7 @@ func TestLogout_EnforcesCSRFForCookieAuthority(t *testing.T) {
 						}
 					} else {
 						if got.status != http.StatusForbidden || got.code != "authz.csrf_invalid" {
-							t.Errorf("status/code = %d/%q, want 403/authz.csrf_invalid", got.status, got.code)
+							t.Errorf("status = %d (error.code authz.csrf_invalid: %t), want 403/authz.csrf_invalid", got.status, got.code == "authz.csrf_invalid")
 						}
 						if len(got.cookies) != 0 {
 							t.Errorf("a refused logout set %d cookie(s); it must not clear or replace any", len(got.cookies))
@@ -229,25 +229,25 @@ func TestLogout_UnknownCommitIsReportedTruthfully(t *testing.T) {
 				srv.handlers.serializer = nil
 
 				if got.status != http.StatusServiceUnavailable || got.code != "server.error" {
-					t.Errorf("status/code = %d/%q, want 503/server.error", got.status, got.code)
+					t.Errorf("status = %d (error.code server.error: %t), want 503/server.error", got.status, got.code == "server.error")
 				}
 				if got.retryable {
 					t.Error("retryable = true on an unknown logout outcome")
 				}
 				if !containsFold(got.human, "revocation of your session could not be confirmed") {
-					t.Errorf("message does not say the revocation could not be confirmed: %q", got.human)
+					t.Errorf("message does not say the revocation could not be confirmed")
 				}
 				for _, claim := range []string{"could not revoke", "was revoked", "nothing was revoked", "rolled back"} {
 					if containsFold(got.human, claim) {
-						t.Errorf("message asserts an outcome (%q): %q", claim, got.human)
+						t.Errorf("message asserts an outcome (%q)", claim)
 					}
 				}
 				log := logs.String()
 				if !containsFold(log, "outcome unknown") {
-					t.Errorf("log does not record an unknown outcome:\n%s", log)
+					t.Errorf("log does not record an unknown outcome")
 				}
 				if containsFold(log, "nothing was revoked") || containsFold(log, "rolled back") {
-					t.Errorf("log asserts a rollback that nothing here knows happened:\n%s", log)
+					t.Errorf("log asserts a rollback that nothing here knows happened")
 				}
 				counter.mu.Lock()
 				begun := counter.n

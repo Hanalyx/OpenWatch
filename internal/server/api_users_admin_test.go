@@ -281,7 +281,7 @@ func auditDetailFor(t *testing.T, pool *pgxpool.Pool, action, correlationID stri
 		if len(details) == 1 {
 			var m map[string]any
 			if err := json.Unmarshal([]byte(details[0]), &m); err != nil {
-				t.Fatalf("decode detail: %v", err)
+				t.Fatalf("audit detail did not decode as a JSON object")
 			}
 			return m
 		}
@@ -332,11 +332,11 @@ func TestAPI_AdminEnable_AuditRecordsTheTransition(t *testing.T) {
 				}
 				d := auditDetailFor(t, pool, "admin.user.enabled", cid)
 				if d["transition"] != tc.transition || d["revocation_scope"] != tc.scope {
-					t.Errorf("audit detail = transition %v, revocation_scope %v; want %v, %q",
-						d["transition"], d["revocation_scope"], tc.transition, tc.scope)
+					t.Errorf("audit detail: transition matches %t, revocation_scope matches %t; want %v, %q",
+						d["transition"] == tc.transition, d["revocation_scope"] == tc.scope, tc.transition, tc.scope)
 				}
 				if d["target_user_id"] != li.u.ID.String() {
-					t.Errorf("audit target_user_id = %v, want %s", d["target_user_id"], li.u.ID)
+					t.Errorf("audit target_user_id is not the account's id %s", li.u.ID)
 				}
 				if !tc.disable && authMe(t, url, li.sessionCookie) != http.StatusOK {
 					t.Error("a no-op enable signed the user out")

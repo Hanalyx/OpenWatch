@@ -85,7 +85,7 @@ func TestCookieVerification_LockedSessionIsBounded503(t *testing.T) {
 		release()
 
 		if got.status != http.StatusServiceUnavailable || got.code != "server.error" {
-			t.Errorf("response = %d %q, want 503 server.error", got.status, got.code)
+			t.Errorf("response = %d (error.code server.error: %t), want 503 server.error", got.status, got.code == "server.error")
 		}
 		if got.handlerRan() {
 			t.Error("the protected handler ran")
@@ -97,7 +97,7 @@ func TestCookieVerification_LockedSessionIsBounded503(t *testing.T) {
 			t.Errorf("answered after %v; the lock limit is %v", elapsed, identity.LockWaitBound)
 		}
 		if reason := loginFailureReasonFor(t, pool, cid); reason != "session_lookup_failed" {
-			t.Errorf("audit reason = %q, want session_lookup_failed", reason)
+			t.Errorf("audit reason is not session_lookup_failed")
 		}
 		if !sessionExpiry(t, pool, sid).Equal(expBefore) {
 			t.Error("the idle window moved although verification did not complete")
@@ -175,7 +175,7 @@ func TestCookieVerification_RevokedDuringWaitIsRefused(t *testing.T) {
 			t.Errorf("response = %d, want 401 without the handler running", o.got.status)
 		}
 		if reason := loginFailureReasonFor(t, pool, o.cid); reason != "session_revoked" {
-			t.Errorf("audit reason = %q, want session_revoked", reason)
+			t.Errorf("audit reason is not session_revoked")
 		}
 	})
 }
@@ -194,13 +194,13 @@ func TestLogout_SessionRowLockIsBounded(t *testing.T) {
 		elapsed := time.Since(start)
 		release()
 		if got.status != http.StatusInternalServerError || got.code != "auth.logout_incomplete" {
-			t.Errorf("response = %d %q, want 500 auth.logout_incomplete", got.status, got.code)
+			t.Errorf("response = %d (error.code auth.logout_incomplete: %t), want 500 auth.logout_incomplete", got.status, got.code == "auth.logout_incomplete")
 		}
 		if !got.clearsCredential() {
 			t.Error("logout did not clear the cookies")
 		}
 		if strings.Contains(got.message, "account lock") {
-			t.Errorf("message %q claims the account lock was not acquired; it was", got.message)
+			t.Errorf("message claims the account lock was not acquired; it was")
 		}
 		// One lock limit, in the revocation: the binder did not wait.
 		if elapsed < identity.LockWaitBound-250*time.Millisecond || elapsed > 2*identity.LockWaitBound-time.Second {
@@ -282,7 +282,7 @@ func TestVerificationDeadline_OneBudgetAndCallerFirst(t *testing.T) {
 			start := time.Now()
 			got := doAPI(t, req)
 			if got.status != http.StatusOK {
-				t.Fatalf("login = %d %q, want 200", got.status, got.code)
+				t.Fatalf("login = %d, want 200", got.status)
 			}
 			d := cb.first()
 			if d.IsZero() {
@@ -361,10 +361,10 @@ func TestUsersService_DeadlineAndUnknownCommit(t *testing.T) {
 				srv.handlers.users.UseTxSource(nil)
 
 				if got.status != http.StatusServiceUnavailable || got.code != "server.error" || got.retryable {
-					t.Errorf("response = %d %q retryable=%v, want 503 server.error not retryable", got.status, got.code, got.retryable)
+					t.Errorf("response = %d (error.code server.error: %t) retryable=%v, want 503 server.error not retryable", got.status, got.code == "server.error", got.retryable)
 				}
 				if !strings.Contains(got.message, "may or may not") {
-					t.Errorf("message %q asserts an outcome", got.message)
+					t.Errorf("message asserts an outcome")
 				}
 				if isDisabled(t, pool, li.u.ID) != durable {
 					t.Errorf("disabled = %v, want %v for the %s variant", !durable, durable, name)

@@ -68,7 +68,7 @@ func TestBearer_RefusesASessionOwnedByAnotherUser(t *testing.T) {
 			t.Errorf("crossed token = %d, want 401: a token must not bind a session it does not own", code)
 		}
 		if reason := loginFailureReasonFor(t, pool, cid); reason != "session_owner_mismatch" {
-			t.Errorf("audit reason = %q, want session_owner_mismatch", reason)
+			t.Errorf("audit reason is not session_owner_mismatch")
 		}
 	})
 }
@@ -246,7 +246,7 @@ func TestBearer_ExemptFromIdleBoundedByAbsolute(t *testing.T) {
 				t.Errorf("status = %d, want 401 past the absolute deadline", code)
 			}
 			if reason := loginFailureReasonFor(t, pool, cid); reason != "session_absolute_expired" {
-				t.Errorf("audit reason = %q, want session_absolute_expired", reason)
+				t.Errorf("audit reason is not session_absolute_expired")
 			}
 		})
 

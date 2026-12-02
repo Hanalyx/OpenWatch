@@ -107,7 +107,7 @@ func TestMFAEndpoints_DistinguishRejectionFromFailureFromUnknown(t *testing.T) {
 				t.Errorf("status = %d, want 401", got.status)
 			}
 			if got.code != "auth.mfa_invalid" {
-				t.Errorf("code = %q, want auth.mfa_invalid", got.code)
+				t.Errorf("error.code is not auth.mfa_invalid")
 			}
 			if n := mfaFailedEvents(t, pool, li.u.ID); n != 1 {
 				t.Errorf("auth.mfa.failed events = %d, want 1: a rejected OTP IS an authentication failure", n)
@@ -158,7 +158,7 @@ func TestMFAEndpoints_DistinguishRejectionFromFailureFromUnknown(t *testing.T) {
 					t.Errorf("status = %d, want 503", got.status)
 				}
 				if got.code != "server.error" {
-					t.Errorf("code = %q, want server.error", got.code)
+					t.Errorf("error.code is not server.error")
 				}
 				if got.retryable {
 					t.Error("retryable = true on an unknown outcome")
@@ -170,7 +170,7 @@ func TestMFAEndpoints_DistinguishRejectionFromFailureFromUnknown(t *testing.T) {
 				// may have committed.
 				for _, claim := range []string{"failed", "invalid"} {
 					if containsFold(got.human, claim) {
-						t.Errorf("human_message asserts %q on an unknown outcome: %q", claim, got.human)
+						t.Errorf("human_message asserts %q on an unknown outcome", claim)
 					}
 				}
 				if after := mfaFailedEvents(t, pool, li.u.ID); after != before {
@@ -252,7 +252,7 @@ func TestMFAVerification_ClassifiesFailuresByMeaning(t *testing.T) {
 			got := postAs(t, url+"/api/v1/auth/mfa:verify", f.li.sessionCookie,
 				map[string]string{"otp": "000000"})
 			if got.status != http.StatusUnauthorized || got.code != "auth.mfa_invalid" {
-				t.Errorf("status/code = %d/%q, want 401/auth.mfa_invalid", got.status, got.code)
+				t.Errorf("status = %d (error.code auth.mfa_invalid: %t), want 401/auth.mfa_invalid", got.status, got.code == "auth.mfa_invalid")
 			}
 			if n := mfaFailedEvents(t, pool, f.li.u.ID); n != 1 {
 				t.Errorf("auth.mfa.failed = %d, want 1: a wrong code IS an authentication failure", n)
@@ -270,7 +270,7 @@ func TestMFAVerification_ClassifiesFailuresByMeaning(t *testing.T) {
 			got := postAs(t, url+"/api/v1/auth/mfa:verify", f.li.sessionCookie,
 				map[string]string{"otp": code})
 			if got.status != http.StatusUnauthorized || got.code != "auth.mfa_invalid" {
-				t.Errorf("replay status/code = %d/%q, want 401/auth.mfa_invalid", got.status, got.code)
+				t.Errorf("replay status = %d (error.code auth.mfa_invalid: %t), want 401/auth.mfa_invalid", got.status, got.code == "auth.mfa_invalid")
 			}
 			if n := mfaFailedEvents(t, pool, f.li.u.ID); n != 1 {
 				t.Errorf("auth.mfa.failed = %d, want 1", n)
@@ -296,7 +296,7 @@ func TestMFAVerification_ClassifiesFailuresByMeaning(t *testing.T) {
 				t.Errorf("status = %d, want 503: the unknown transaction outcome outranks the rejection", got.status)
 			}
 			if got.code != "server.error" {
-				t.Errorf("code = %q, want server.error", got.code)
+				t.Errorf("error.code is not server.error")
 			}
 			if got.retryable {
 				t.Error("retryable = true on an unknown outcome")
@@ -358,7 +358,7 @@ func TestMFAVerification_ClassifiesFailuresByMeaning(t *testing.T) {
 					t.Errorf("status = %d, want 503: a failure to find out is not a bad code", status)
 				}
 				if errCode != "server.error" {
-					t.Errorf("code = %q, want server.error", errCode)
+					t.Errorf("error.code is not server.error")
 				}
 				if errCode == "auth.mfa_invalid" {
 					t.Error("an infrastructure failure was reported as an invalid OTP")

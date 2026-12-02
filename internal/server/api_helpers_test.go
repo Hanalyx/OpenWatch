@@ -9,8 +9,12 @@ package server
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"strings"
 	"testing"
@@ -111,9 +115,51 @@ func doReq(t *testing.T, req *http.Request) *http.Response {
 	attachBrowserCSRF(req)
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
-		t.Fatalf("%s %s: %v", req.Method, req.URL.Path, err)
+		t.Fatalf("%s %s: %s", req.Method, req.URL.Path, requestFailure(err))
 	}
 	return resp
+}
+
+// requestFailure describes a failed request by its kind only. The
+// client's error text can quote a malformed response or a Location header
+// the server sent.
+func requestFailure(err error) string {
+	var ue *url.Error
+	if errors.As(err, &ue) && ue.Timeout() {
+		return "the request timed out"
+	}
+	var op *net.OpError
+	if errors.As(err, &op) {
+		return "a network error during " + op.Op
+	}
+	return fmt.Sprintf("the request failed (%T)", errors.Unwrap(err))
+}
+
+// cookieSummary describes Set-Cookie results without their values or any
+// name the server chose: a credential cookie is named by the test's own
+// constant, and any other cookie is counted.
+func cookieSummary(cs []*http.Cookie) string {
+	if len(cs) == 0 {
+		return "no cookies"
+	}
+	parts := make([]string, 0, len(cs))
+	for _, c := range cs {
+		name := "another cookie"
+		switch c.Name {
+		case identity.SessionCookieName:
+			name = identity.SessionCookieName
+		case identity.RefreshCookieName:
+			name = identity.RefreshCookieName
+		case csrfCookieName:
+			name = csrfCookieName
+		}
+		state := "set"
+		if c.MaxAge < 0 || c.Value == "" {
+			state = "cleared"
+		}
+		parts = append(parts, name+" "+state)
+	}
+	return strings.Join(parts, ", ")
 }
 
 // attachBrowserCSRF simulates a real browser's double-submit on a
@@ -140,7 +186,7 @@ func doGet(t *testing.T, url string) *http.Response {
 	t.Helper()
 	resp, err := http.Get(url)
 	if err != nil {
-		t.Fatalf("GET %s: %v", url, err)
+		t.Fatalf("GET %s: %s", url, requestFailure(err))
 	}
 	return resp
 }

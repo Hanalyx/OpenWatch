@@ -32,7 +32,7 @@ func createCustomRole(t *testing.T, url, id string, perms []string) {
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusCreated {
 		b, _ := io.ReadAll(resp.Body)
-		t.Fatalf("roles:create %s = %d body=%s", id, resp.StatusCode, b)
+		t.Fatalf("roles:create %s = %d; got %s", id, resp.StatusCode, bodySummary(b))
 	}
 }
 
@@ -65,7 +65,7 @@ func mePermissions(t *testing.T, url string, decorate func(*http.Request)) (role
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		b, _ := io.ReadAll(resp.Body)
-		t.Fatalf("me/permissions = %d body=%s", resp.StatusCode, b)
+		t.Fatalf("me/permissions = %d; got %s", resp.StatusCode, bodySummary(b))
 	}
 	var got struct {
 		Identity struct {
@@ -74,7 +74,7 @@ func mePermissions(t *testing.T, url string, decorate func(*http.Request)) (role
 		Permissions []string `json:"permissions"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&got); err != nil {
-		t.Fatalf("decode: %v", err)
+		t.Fatalf("me/permissions body did not decode")
 	}
 	return got.Identity.Role, got.Permissions
 }
@@ -118,7 +118,7 @@ func TestRBAC_CustomRoleGrantsItsPermissionsAtBindTime(t *testing.T) {
 		}
 		role, perms := mePermissions(t, url, withCookie)
 		if role != "host_reader" || len(perms) != 1 || perms[0] != "host:read" {
-			t.Errorf("me/permissions = role %q perms %v, want host_reader [host:read]", role, perms)
+			t.Errorf("me/permissions: role host_reader %t, %d permissions; want host_reader and exactly [host:read]", role == "host_reader", len(perms))
 		}
 
 		// An API token minted for the custom role binds the same grants.
@@ -127,7 +127,7 @@ func TestRBAC_CustomRoleGrantsItsPermissionsAtBindTime(t *testing.T) {
 		if resp.StatusCode != http.StatusCreated {
 			b, _ := io.ReadAll(resp.Body)
 			resp.Body.Close()
-			t.Fatalf("tokens create = %d body=%s", resp.StatusCode, b)
+			t.Fatalf("tokens create = %d; got %s", resp.StatusCode, bodySummary(b))
 		}
 		var tokenCreated api.ApiTokenCreated
 		_ = json.NewDecoder(resp.Body).Decode(&tokenCreated)
@@ -137,7 +137,7 @@ func TestRBAC_CustomRoleGrantsItsPermissionsAtBindTime(t *testing.T) {
 			t.Errorf("custom-role API token GET /hosts = %d, want 200", got)
 		}
 		if _, perms := mePermissions(t, url, withToken); len(perms) != 1 || perms[0] != "host:read" {
-			t.Errorf("token me/permissions = %v, want [host:read]", perms)
+			t.Errorf("token me/permissions has %d permissions, want exactly [host:read]", len(perms))
 		}
 
 		// A session JWT minted while the role existed outlives the role: the
@@ -187,7 +187,7 @@ func TestRBAC_BuiltInRolePrecedenceIsPreservedOverCustom(t *testing.T) {
 		withCookie := func(r *http.Request) { r.AddCookie(cookie) }
 		role, perms := mePermissions(t, url, withCookie)
 		if role != string(auth.RoleViewer) {
-			t.Errorf("bound role = %q, want viewer (system-user-management C-06)", role)
+			t.Errorf("bound role is not viewer (system-user-management C-06)")
 		}
 		want := auth.BuiltInRoles[auth.RoleViewer].Permissions
 		if len(perms) != len(want) {

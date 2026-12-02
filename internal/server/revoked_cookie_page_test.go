@@ -78,10 +78,10 @@ func pageLoads(t *testing.T, url string, cookies ...*http.Cookie) {
 	for _, path := range []string{"/login", "/", "/hosts"} {
 		got := browserReq(t, http.MethodGet, url, path, cookies...)
 		if got.status != http.StatusOK || !strings.HasPrefix(got.contentType, "text/html") {
-			t.Errorf("GET %s = %d %q, want 200 text/html (errCode %q)", path, got.status, got.contentType, got.errCode)
+			t.Errorf("GET %s = %d (text/html: %t), want 200 text/html", path, got.status, strings.HasPrefix(got.contentType, "text/html"))
 		}
 		if len(got.setCookies) != 0 {
-			t.Errorf("GET %s touched cookies %v; a page load must leave them to the refresh path", path, got.setCookies)
+			t.Errorf("GET %s touched cookies (%s); a page load must leave them to the refresh path", path, cookieSummary(got.setCookies))
 		}
 	}
 }
@@ -115,19 +115,19 @@ func TestExpiredSession_LiveRefresh_PageLoadThenRefreshRecovers(t *testing.T) {
 
 		me := browserReq(t, http.MethodGet, url, "/api/v1/auth/me", li.sessionCookie, li.refreshCookie)
 		if me.status != http.StatusUnauthorized || me.errCode != "auth.session_invalid" {
-			t.Fatalf("GET /auth/me with the expired session = %d %q, want 401 auth.session_invalid", me.status, me.errCode)
+			t.Fatalf("GET /auth/me with the expired session = %d (error.code auth.session_invalid: %t), want 401 auth.session_invalid", me.status, me.errCode == "auth.session_invalid")
 		}
 
 		ref := browserReq(t, http.MethodPost, url, "/api/v1/auth/refresh-cookie", li.refreshCookie)
 		if ref.status != http.StatusOK {
-			t.Fatalf("refresh-cookie with the live refresh token = %d %q, want 200", ref.status, ref.errCode)
+			t.Fatalf("refresh-cookie with the live refresh token = %d, want 200", ref.status)
 		}
 		newSession := ref.set(identity.SessionCookieName)
 		if newSession == nil || ref.set(identity.RefreshCookieName) == nil {
-			t.Fatalf("refresh-cookie did not set a new session and refresh cookie: %v", ref.setCookies)
+			t.Fatalf("refresh-cookie did not set a new session and refresh cookie: %s", cookieSummary(ref.setCookies))
 		}
 		if again := browserReq(t, http.MethodGet, url, "/api/v1/auth/me", newSession); again.status != http.StatusOK {
-			t.Errorf("GET /auth/me with the refreshed session = %d %q, want 200", again.status, again.errCode)
+			t.Errorf("GET /auth/me with the refreshed session = %d, want 200", again.status)
 		}
 
 		// Past the absolute deadline the refresh is refused (C-28) and the
@@ -147,7 +147,7 @@ func TestExpiredSession_LiveRefresh_PageLoadThenRefreshRecovers(t *testing.T) {
 			t.Errorf("refresh-cookie past the absolute deadline = 200, want a refusal")
 		}
 		if !lateRef.deleted(identity.SessionCookieName) || !lateRef.deleted(identity.RefreshCookieName) {
-			t.Errorf("a refused refresh must clear both cookies; got %v", lateRef.setCookies)
+			t.Errorf("a refused refresh must clear both cookies; got %s", cookieSummary(lateRef.setCookies))
 		}
 	})
 }
@@ -177,14 +177,14 @@ func TestRevokedCookies_CannotBlockTheSPAOrSignIn(t *testing.T) {
 
 		me := browserReq(t, http.MethodGet, url, "/api/v1/auth/me", li.sessionCookie, li.refreshCookie)
 		if me.status != http.StatusUnauthorized || me.errCode != "auth.session_invalid" {
-			t.Errorf("GET /auth/me with the revoked session = %d %q, want 401 auth.session_invalid", me.status, me.errCode)
+			t.Errorf("GET /auth/me with the revoked session = %d (error.code auth.session_invalid: %t), want 401 auth.session_invalid", me.status, me.errCode == "auth.session_invalid")
 		}
 		ref := browserReq(t, http.MethodPost, url, "/api/v1/auth/refresh-cookie", li.refreshCookie)
 		if ref.status == http.StatusOK {
 			t.Fatalf("refresh-cookie accepted a revoked refresh token")
 		}
 		if !ref.deleted(identity.SessionCookieName) || !ref.deleted(identity.RefreshCookieName) {
-			t.Errorf("the refused refresh must clear both cookies; got %v", ref.setCookies)
+			t.Errorf("the refused refresh must clear both cookies; got %s", cookieSummary(ref.setCookies))
 		}
 
 		// After the client routes to /login the browser holds no auth cookie.
@@ -243,7 +243,7 @@ func TestDisabledOrDeletedAccount_PageLoadsAPIAndRefreshRefused(t *testing.T) {
 				pageLoads(t, url, li.sessionCookie, li.refreshCookie)
 				me := browserReq(t, http.MethodGet, url, "/api/v1/auth/me", li.sessionCookie, li.refreshCookie)
 				if me.status != http.StatusUnauthorized || me.errCode != "auth.session_invalid" {
-					t.Errorf("GET /auth/me = %d %q, want 401 auth.session_invalid", me.status, me.errCode)
+					t.Errorf("GET /auth/me = %d (error.code auth.session_invalid: %t), want 401 auth.session_invalid", me.status, me.errCode == "auth.session_invalid")
 				}
 				ref := browserReq(t, http.MethodPost, url, "/api/v1/auth/refresh-cookie", li.refreshCookie)
 				if ref.status == http.StatusOK {
@@ -273,7 +273,7 @@ func TestRevokedCookies_APIStillRefusesAndCredentialPathsHold(t *testing.T) {
 			t.Errorf("GET /api/v1/auth/me with a live session = %d, want 200", code)
 		}
 		if got := browserReq(t, http.MethodGet, url, "/api/v1/hosts", live.sessionCookie); got.status != http.StatusOK {
-			t.Errorf("GET /api/v1/hosts with a live session = %d %q, want 200", got.status, got.errCode)
+			t.Errorf("GET /api/v1/hosts with a live session = %d, want 200", got.status)
 		}
 		ref := browserReq(t, http.MethodPost, url, "/api/v1/auth/refresh-cookie", live.refreshCookie)
 		if ref.status != http.StatusOK {
@@ -281,7 +281,7 @@ func TestRevokedCookies_APIStillRefusesAndCredentialPathsHold(t *testing.T) {
 		}
 		session := ref.set(identity.SessionCookieName)
 		if session == nil {
-			t.Fatalf("refresh-cookie set no new session: %v", ref.setCookies)
+			t.Fatalf("refresh-cookie set no new session: %s", cookieSummary(ref.setCookies))
 		}
 
 		lo := browserReq(t, http.MethodPost, url, "/api/v1/auth/logout", session, ref.set(identity.RefreshCookieName))
@@ -289,12 +289,12 @@ func TestRevokedCookies_APIStillRefusesAndCredentialPathsHold(t *testing.T) {
 			t.Errorf("logout = %d, want 204", lo.status)
 		}
 		if !lo.deleted(identity.SessionCookieName) || !lo.deleted(identity.RefreshCookieName) {
-			t.Errorf("logout must clear both cookies; got %v", lo.setCookies)
+			t.Errorf("logout must clear both cookies; got %s", cookieSummary(lo.setCookies))
 		}
 		for _, path := range []string{"/api/v1/auth/me", "/api/v1/hosts"} {
 			got := browserReq(t, http.MethodGet, url, path, session)
 			if got.status != http.StatusUnauthorized || got.errCode != "auth.session_invalid" {
-				t.Errorf("GET %s with the logged-out session = %d %q, want 401 auth.session_invalid", path, got.status, got.errCode)
+				t.Errorf("GET %s with the logged-out session = %d (error.code auth.session_invalid: %t), want 401 auth.session_invalid", path, got.status, got.errCode == "auth.session_invalid")
 			}
 		}
 		pageLoads(t, url, session)
