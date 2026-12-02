@@ -30,7 +30,7 @@ func createHostAPI(t *testing.T, srvURL, hostname, env string) map[string]any {
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusCreated {
 		b, _ := io.ReadAll(resp.Body)
-		t.Fatalf("seed createHost %s: status=%d body=%s", hostname, resp.StatusCode, b)
+		t.Fatalf("seed createHost %s: status=%d; got %s", hostname, resp.StatusCode, bodySummary(b))
 	}
 	var got map[string]any
 	_ = json.NewDecoder(resp.Body).Decode(&got)
@@ -51,22 +51,22 @@ func TestHosts_Create_Success(t *testing.T) {
 		defer resp.Body.Close()
 		if resp.StatusCode != http.StatusCreated {
 			b, _ := io.ReadAll(resp.Body)
-			t.Fatalf("status = %d body=%s", resp.StatusCode, b)
+			t.Fatalf("status = %d; got %s", resp.StatusCode, bodySummary(b))
 		}
 		var got map[string]any
 		_ = json.NewDecoder(resp.Body).Decode(&got)
 		if got["hostname"] != "ac01-host" {
-			t.Errorf("hostname = %v, want ac01-host", got["hostname"])
+			t.Errorf("hostname is not ac01-host")
 		}
 		if got["ip_address"] != "192.0.2.10" {
-			t.Errorf("ip_address = %v, want 192.0.2.10", got["ip_address"])
+			t.Errorf("ip_address is not 192.0.2.10")
 		}
 		// Default port = 22, default environment = production.
 		if p, _ := got["port"].(float64); int(p) != 22 {
-			t.Errorf("port = %v, want 22 default", got["port"])
+			t.Errorf("port is not the default 22")
 		}
 		if got["environment"] != "production" {
-			t.Errorf("environment = %v, want production default", got["environment"])
+			t.Errorf("environment is not the default production")
 		}
 	})
 }
@@ -121,11 +121,11 @@ func TestHosts_Create_InvalidInput(t *testing.T) {
 		defer resp.Body.Close()
 		if resp.StatusCode != http.StatusBadRequest {
 			b, _ := io.ReadAll(resp.Body)
-			t.Fatalf("bad-ip status = %d body=%s", resp.StatusCode, b)
+			t.Fatalf("bad-ip status = %d; got %s", resp.StatusCode, bodySummary(b))
 		}
 		b, _ := io.ReadAll(resp.Body)
 		if !strings.Contains(string(b), "hosts.invalid_input") {
-			t.Errorf("body lacks hosts.invalid_input: %s", b)
+			t.Errorf("body lacks hosts.invalid_input; got %s", bodySummary(b))
 		}
 	})
 }
@@ -147,11 +147,11 @@ func TestHosts_Create_Duplicate(t *testing.T) {
 		defer resp.Body.Close()
 		if resp.StatusCode != http.StatusConflict {
 			b, _ := io.ReadAll(resp.Body)
-			t.Fatalf("status = %d, want 409; body=%s", resp.StatusCode, b)
+			t.Fatalf("status = %d, want 409; got %s", resp.StatusCode, bodySummary(b))
 		}
 		b, _ := io.ReadAll(resp.Body)
 		if !strings.Contains(string(b), "hosts.duplicate") {
-			t.Errorf("body lacks hosts.duplicate: %s", b)
+			t.Errorf("body lacks hosts.duplicate; got %s", bodySummary(b))
 		}
 	})
 }
@@ -166,7 +166,7 @@ func TestHosts_List_ExcludesDeleted(t *testing.T) {
 
 		// Soft-delete dead.
 		req := asRole(t, "DELETE",
-			url+"/api/v1/hosts/"+dead["id"].(string), auth.RoleAdmin, nil)
+			url+"/api/v1/hosts/"+responseID(t, "dead host", dead, "id"), auth.RoleAdmin, nil)
 		resp := doReq(t, req)
 		resp.Body.Close()
 		if resp.StatusCode != http.StatusNoContent {
@@ -188,10 +188,10 @@ func TestHosts_List_ExcludesDeleted(t *testing.T) {
 			names = append(names, h["hostname"].(string))
 		}
 		if !contains(names, alive["hostname"].(string)) {
-			t.Errorf("alive-host missing from list: %v", names)
+			t.Errorf("alive-host missing from list (%d hosts listed)", len(names))
 		}
 		if contains(names, "dead-host") {
-			t.Errorf("dead-host appears in list (should be soft-deleted): %v", names)
+			t.Errorf("dead-host appears in list (should be soft-deleted)")
 		}
 	})
 }
@@ -218,7 +218,7 @@ func TestHosts_List_FilterByEnvironment(t *testing.T) {
 		}
 		for _, h := range body.Hosts {
 			if h["environment"] != "staging" {
-				t.Errorf("non-staging host in result: %v", h)
+				t.Errorf("a non-staging host is in the result")
 			}
 		}
 	})
@@ -272,7 +272,7 @@ func TestHosts_List_FilterByTag(t *testing.T) {
 				}
 			}
 			if !found {
-				t.Errorf("host missing critical tag: %v", h)
+				t.Errorf("a host is missing the critical tag")
 			}
 		}
 	})
@@ -284,14 +284,14 @@ func TestHosts_GetByID(t *testing.T) {
 	t.Run("api-hosts/AC-08", func(t *testing.T) {
 		url, _ := freshAPIServer(t)
 		created := createHostAPI(t, url, "by-id", "production")
-		id := created["id"].(string)
+		id := responseID(t, "created host", created, "id")
 
 		req := asRole(t, "GET", url+"/api/v1/hosts/"+id, auth.RoleAdmin, nil)
 		resp := doReq(t, req)
 		if resp.StatusCode != http.StatusOK {
 			b, _ := io.ReadAll(resp.Body)
 			resp.Body.Close()
-			t.Fatalf("get status = %d body=%s", resp.StatusCode, b)
+			t.Fatalf("get status = %d; got %s", resp.StatusCode, bodySummary(b))
 		}
 		var got struct {
 			Host map[string]any `json:"host"`
@@ -299,7 +299,7 @@ func TestHosts_GetByID(t *testing.T) {
 		_ = json.NewDecoder(resp.Body).Decode(&got)
 		resp.Body.Close()
 		if got.Host["hostname"] != "by-id" {
-			t.Errorf("host.hostname = %v, want by-id", got.Host["hostname"])
+			t.Errorf("host.hostname is not by-id")
 		}
 
 		// Unknown id → 404.
@@ -319,7 +319,7 @@ func TestHosts_Patch_Update(t *testing.T) {
 	t.Run("api-hosts/AC-09", func(t *testing.T) {
 		url, _ := freshAPIServer(t)
 		created := createHostAPI(t, url, "patch-host", "production")
-		id := created["id"].(string)
+		id := responseID(t, "created host", created, "id")
 		origHostname := created["hostname"].(string)
 		origCreatedBy := created["created_by"].(string)
 		origCreatedAt := created["created_at"].(string)
@@ -336,29 +336,29 @@ func TestHosts_Patch_Update(t *testing.T) {
 		defer resp.Body.Close()
 		if resp.StatusCode != http.StatusOK {
 			b, _ := io.ReadAll(resp.Body)
-			t.Fatalf("patch status = %d body=%s", resp.StatusCode, b)
+			t.Fatalf("patch status = %d; got %s", resp.StatusCode, bodySummary(b))
 		}
 		var got map[string]any
 		_ = json.NewDecoder(resp.Body).Decode(&got)
 		if got["display_name"] != "New Display" {
-			t.Errorf("display_name = %v, want New Display", got["display_name"])
+			t.Errorf("display_name is not New Display")
 		}
 		if p, _ := got["port"].(float64); int(p) != 2222 {
-			t.Errorf("port = %v, want 2222", got["port"])
+			t.Errorf("port is not 2222")
 		}
 		// Immutable fields preserved.
 		if got["hostname"] != origHostname {
-			t.Errorf("hostname mutated: %v vs %v", got["hostname"], origHostname)
+			t.Errorf("hostname changed on PATCH")
 		}
 		if got["created_by"] != origCreatedBy {
-			t.Errorf("created_by mutated: %v vs %v", got["created_by"], origCreatedBy)
+			t.Errorf("created_by changed on PATCH")
 		}
 		if got["created_at"] != origCreatedAt {
-			t.Errorf("created_at mutated: %v vs %v", got["created_at"], origCreatedAt)
+			t.Errorf("created_at changed on PATCH")
 		}
 		// updated_at advances.
 		if got["updated_at"] == origUpdatedAt {
-			t.Errorf("updated_at did not advance: %v", got["updated_at"])
+			t.Errorf("updated_at did not advance")
 		}
 	})
 }
@@ -369,7 +369,7 @@ func TestHosts_Patch_InvalidIP(t *testing.T) {
 	t.Run("api-hosts/AC-10", func(t *testing.T) {
 		url, _ := freshAPIServer(t)
 		created := createHostAPI(t, url, "patch-bad-ip", "production")
-		id := created["id"].(string)
+		id := responseID(t, "created host", created, "id")
 		origIP := created["ip_address"].(string)
 
 		body := map[string]any{
@@ -380,11 +380,11 @@ func TestHosts_Patch_InvalidIP(t *testing.T) {
 		defer resp.Body.Close()
 		if resp.StatusCode != http.StatusBadRequest {
 			b, _ := io.ReadAll(resp.Body)
-			t.Fatalf("status = %d, want 400; body=%s", resp.StatusCode, b)
+			t.Fatalf("status = %d, want 400; got %s", resp.StatusCode, bodySummary(b))
 		}
 		b, _ := io.ReadAll(resp.Body)
 		if !strings.Contains(string(b), "hosts.invalid_input") {
-			t.Errorf("body lacks hosts.invalid_input: %s", b)
+			t.Errorf("body lacks hosts.invalid_input; got %s", bodySummary(b))
 		}
 
 		// Confirm IP wasn't mutated by re-reading.
@@ -396,7 +396,7 @@ func TestHosts_Patch_InvalidIP(t *testing.T) {
 		_ = json.NewDecoder(resp.Body).Decode(&got)
 		resp.Body.Close()
 		if got.Host["ip_address"] != origIP {
-			t.Errorf("ip_address mutated despite 400: %v vs %v", got.Host["ip_address"], origIP)
+			t.Errorf("ip_address changed despite the 400")
 		}
 	})
 }
@@ -407,7 +407,7 @@ func TestHosts_Delete_SoftDelete(t *testing.T) {
 	t.Run("api-hosts/AC-11", func(t *testing.T) {
 		url, pool := freshAPIServer(t)
 		created := createHostAPI(t, url, "to-delete", "production")
-		id := created["id"].(string)
+		id := responseID(t, "created host", created, "id")
 
 		req := asRole(t, "DELETE", url+"/api/v1/hosts/"+id, auth.RoleAdmin, nil)
 		resp := doReq(t, req)
@@ -442,7 +442,7 @@ func TestHosts_Delete_DeniedWithoutPermission(t *testing.T) {
 	t.Run("api-hosts/AC-12", func(t *testing.T) {
 		url, pool := freshAPIServer(t)
 		created := createHostAPI(t, url, "keep-me", "production")
-		id := created["id"].(string)
+		id := responseID(t, "created host", created, "id")
 
 		// ops_lead has host:read+write but NOT host:delete.
 		req := asRole(t, "DELETE", url+"/api/v1/hosts/"+id, auth.RoleOpsLead, nil)
@@ -460,7 +460,7 @@ func TestHosts_Delete_DeniedWithoutPermission(t *testing.T) {
 			t.Fatalf("row missing: %v", err)
 		}
 		if deletedAt != nil {
-			t.Errorf("deleted_at is %v after 403; expected NULL", *deletedAt)
+			t.Errorf("deleted_at is set after the 403; expected NULL")
 		}
 	})
 }

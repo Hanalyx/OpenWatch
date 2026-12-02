@@ -30,17 +30,17 @@ func TestHosts_GetByID_OSFields_NullPreDiscovery(t *testing.T) {
 	t.Run("api-hosts/AC-20", func(t *testing.T) {
 		url, _ := freshAPIServer(t)
 		created := createHostAPI(t, url, "fresh-host", "production")
-		idStr := created["id"].(string)
+		idStr := responseID(t, "created", created, "id")
 
 		req := asRole(t, "GET", url+"/api/v1/hosts/"+idStr, auth.RoleAdmin, nil)
 		resp, err := http.DefaultClient.Do(req)
 		if err != nil {
-			t.Fatalf("GET: %v", err)
+			t.Fatalf("GET: %s", requestFailure(err))
 		}
 		defer resp.Body.Close()
 		if resp.StatusCode != http.StatusOK {
 			b, _ := io.ReadAll(resp.Body)
-			t.Fatalf("status=%d body=%s", resp.StatusCode, b)
+			t.Fatalf("status=%d; got %s", resp.StatusCode, bodySummary(b))
 		}
 
 		// Decode as a flexible map. Per AC-20 each field is null OR
@@ -50,11 +50,11 @@ func TestHosts_GetByID_OSFields_NullPreDiscovery(t *testing.T) {
 		_ = json.NewDecoder(resp.Body).Decode(&envelope)
 		hostObj, ok := envelope["host"].(map[string]any)
 		if !ok {
-			t.Fatalf("response envelope missing 'host' object: %+v", envelope)
+			t.Fatalf("response envelope missing the host object")
 		}
 		for _, field := range []string{"os_family", "os_version", "architecture", "platform_identifier", "os_discovered_at"} {
 			if val, present := hostObj[field]; present && val != nil {
-				t.Errorf("field %q = %v on fresh host, want null or absent", field, val)
+				t.Errorf("field %q is set on a fresh host, want null or absent", field)
 			}
 		}
 	})
@@ -67,7 +67,7 @@ func TestHosts_GetByID_OSFields_PopulatedPostDiscovery(t *testing.T) {
 	t.Run("api-hosts/AC-21", func(t *testing.T) {
 		url, pool := freshAPIServer(t)
 		created := createHostAPI(t, url, "rhel-host", "production")
-		idStr := created["id"].(string)
+		idStr := responseID(t, "created", created, "id")
 
 		discoveredAt := time.Now().UTC().Truncate(time.Second).Add(-1 * time.Minute)
 		_, err := pool.Exec(context.Background(), `
@@ -86,7 +86,7 @@ func TestHosts_GetByID_OSFields_PopulatedPostDiscovery(t *testing.T) {
 		req := asRole(t, "GET", url+"/api/v1/hosts/"+idStr, auth.RoleAdmin, nil)
 		resp, err := http.DefaultClient.Do(req)
 		if err != nil {
-			t.Fatalf("GET: %v", err)
+			t.Fatalf("GET: %s", requestFailure(err))
 		}
 		defer resp.Body.Close()
 
@@ -101,16 +101,16 @@ func TestHosts_GetByID_OSFields_PopulatedPostDiscovery(t *testing.T) {
 		}
 		_ = json.NewDecoder(resp.Body).Decode(&envelope)
 		if envelope.Host.OsFamily == nil || *envelope.Host.OsFamily != "rhel" {
-			t.Errorf("os_family=%v, want rhel", envelope.Host.OsFamily)
+			t.Errorf("os_family is not rhel")
 		}
 		if envelope.Host.OsVersion == nil || *envelope.Host.OsVersion != "9.4" {
-			t.Errorf("os_version=%v, want 9.4", envelope.Host.OsVersion)
+			t.Errorf("os_version is not 9.4")
 		}
 		if envelope.Host.Architecture == nil || *envelope.Host.Architecture != "x86_64" {
-			t.Errorf("architecture=%v, want x86_64", envelope.Host.Architecture)
+			t.Errorf("architecture is not x86_64")
 		}
 		if envelope.Host.PlatformIdentifier == nil || *envelope.Host.PlatformIdentifier != "platform:el9" {
-			t.Errorf("platform_identifier=%v, want platform:el9", envelope.Host.PlatformIdentifier)
+			t.Errorf("platform_identifier is not platform:el9")
 		}
 		if envelope.Host.OsDiscoveredAt == nil {
 			t.Errorf("os_discovered_at is nil; want populated")
@@ -127,7 +127,7 @@ func TestHosts_List_OSFields_AndSingleSelect(t *testing.T) {
 		url, pool := freshAPIServer(t)
 		_ = createHostAPI(t, url, "list-fresh", "production")
 		populated := createHostAPI(t, url, "list-rhel", "production")
-		populatedID := populated["id"].(string)
+		populatedID := responseID(t, "populated", populated, "id")
 		_, err := pool.Exec(context.Background(),
 			`UPDATE hosts SET os_family = 'rhel', os_version = '9.4' WHERE id = $1`,
 			populatedID)
@@ -138,7 +138,7 @@ func TestHosts_List_OSFields_AndSingleSelect(t *testing.T) {
 		req := asRole(t, "GET", url+"/api/v1/hosts", auth.RoleAdmin, nil)
 		resp, err := http.DefaultClient.Do(req)
 		if err != nil {
-			t.Fatalf("GET: %v", err)
+			t.Fatalf("GET: %s", requestFailure(err))
 		}
 		defer resp.Body.Close()
 		var page struct {
@@ -157,10 +157,10 @@ func TestHosts_List_OSFields_AndSingleSelect(t *testing.T) {
 			if h["id"] == populatedID {
 				foundRHEL = true
 				if h["os_family"] != "rhel" {
-					t.Errorf("populated host os_family=%v, want rhel", h["os_family"])
+					t.Errorf("populated host os_family is not rhel")
 				}
 				if h["os_version"] != "9.4" {
-					t.Errorf("populated host os_version=%v, want 9.4", h["os_version"])
+					t.Errorf("populated host os_version is not 9.4")
 				}
 			}
 		}
