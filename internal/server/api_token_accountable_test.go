@@ -61,7 +61,7 @@ func bearerDo(t *testing.T, url, raw, method, path string, body any) (int, strin
 	}
 	req, err := http.NewRequest(method, url+path, rdr)
 	if err != nil {
-		t.Fatalf("NewRequest: %v", err)
+		t.Fatalf("building %s %s failed", method, routeTemplate(path))
 	}
 	req.Header.Set("Authorization", "Bearer "+raw)
 	req.Header.Set("Idempotency-Key", "k-"+uuid.NewString())
@@ -148,7 +148,7 @@ func TestTokenWrites_RecordOwner_NotToken(t *testing.T) {
 		st, code, cred := bearerDo(t, url, raw, "POST", "/api/v1/credentials", map[string]any{"scope": "system", "name": "tok-cred", "username": "u", "auth_method": "password", "password": "pw-1"})
 		expect("POST /credentials", st, code, http.StatusCreated)
 		wantOwner(t, "credentials.created_by", queryUUID(t, pool, `SELECT created_by FROM credentials WHERE name = 'tok-cred'`), owner, tokenID)
-		credID, _ := cred["id"].(string)
+		credID := responseID(t, "credential", cred, "id")
 
 		st, code, _ = bearerDo(t, url, raw, "POST", "/api/v1/credentials/"+credID+":clone", map[string]any{"scope": "host", "scope_id": hostID.String(), "name": "tok-clone"})
 		expect("POST /credentials/{id}:clone", st, code, http.StatusCreated)
@@ -173,30 +173,30 @@ func TestTokenWrites_RecordOwner_NotToken(t *testing.T) {
 
 		st, code, exc := bearerDo(t, url, raw, "POST", "/api/v1/hosts/"+hostID.String()+"/exceptions", map[string]any{"rule_id": "tok-rule", "reason": "accepted"})
 		expect("POST /hosts/{id}/exceptions", st, code, http.StatusCreated)
-		excID, _ := exc["id"].(string)
+		excID := responseID(t, "exception", exc, "id")
 		wantOwner(t, "compliance_exceptions.requested_by", queryUUID(t, pool, `SELECT requested_by FROM compliance_exceptions WHERE id = $1`, excID), owner, tokenID)
 
 		// Review a request someone else opened, so separation of duties allows it.
 		_, _, other := sessionDo(t, url, auth.RoleOpsLead, "POST", "/api/v1/hosts/"+hostID.String()+"/exceptions", map[string]any{"rule_id": "tok-rule-2", "reason": "x"})
-		otherID, _ := other["id"].(string)
+		otherID := responseID(t, "other exception", other, "id")
 		st, code, _ = bearerDo(t, url, raw, "POST", "/api/v1/exceptions/"+otherID+":approve", map[string]any{})
 		expect("POST /exceptions/{id}:approve", st, code, http.StatusOK)
 		wantOwner(t, "compliance_exceptions.reviewed_by", queryUUID(t, pool, `SELECT reviewed_by FROM compliance_exceptions WHERE id = $1`, otherID), owner, tokenID)
 
 		_, _, other2 := sessionDo(t, url, auth.RoleOpsLead, "POST", "/api/v1/hosts/"+hostID.String()+"/exceptions", map[string]any{"rule_id": "tok-rule-3", "reason": "x"})
-		other2ID, _ := other2["id"].(string)
+		other2ID := responseID(t, "second exception", other2, "id")
 		st, code, _ = bearerDo(t, url, raw, "POST", "/api/v1/exceptions/"+other2ID+":reject", map[string]any{"note": "no"})
 		expect("POST /exceptions/{id}:reject", st, code, http.StatusOK)
 		wantOwner(t, "reject reviewed_by", queryUUID(t, pool, `SELECT reviewed_by FROM compliance_exceptions WHERE id = $1`, other2ID), owner, tokenID)
 
 		st, code, rem := bearerDo(t, url, raw, "POST", "/api/v1/remediation/requests", map[string]any{"host_id": hostID.String(), "rule_id": "tok-rem"})
 		expect("POST /remediation/requests", st, code, http.StatusCreated)
-		remID, _ := rem["id"].(string)
+		remID := responseID(t, "remediation request", rem, "id")
 		wantOwner(t, "remediation_requests.requested_by", queryUUID(t, pool, `SELECT requested_by FROM remediation_requests WHERE id = $1`, remID), owner, tokenID)
 
 		// A pending request opened by another user, reviewed by the token.
 		_, _, prem := sessionDo(t, url, auth.RoleOpsLead, "POST", "/api/v1/remediation/requests", map[string]any{"host_id": hostID.String(), "rule_id": "tok-rem-2"})
-		premID, _ := prem["id"].(string)
+		premID := responseID(t, "pending remediation", prem, "id")
 		if _, err := pool.Exec(ctx, `UPDATE remediation_requests SET status = 'pending_approval', reviewed_by = NULL, reviewed_at = NULL, review_note = NULL WHERE id = $1`, premID); err != nil {
 			t.Fatalf("seed pending: %v", err)
 		}
@@ -248,7 +248,7 @@ func TestTokenSeparationOfDuties_OwnerSessionAndOwnedTokens(t *testing.T) {
 			if st != http.StatusCreated {
 				t.Fatalf("token A request exception = %d", st)
 			}
-			id, _ := b["id"].(string)
+			id := responseID(t, "exception request", b, "id")
 			return id
 		}
 		e1 := mkExcByToken("sod-1")
@@ -269,7 +269,7 @@ func TestTokenSeparationOfDuties_OwnerSessionAndOwnedTokens(t *testing.T) {
 		}
 		// The owner's session opens one; the owner's token may not review it.
 		_, _, sb := sessionDo(t, url, auth.RoleSecurityAdmin, "POST", "/api/v1/hosts/"+hostID.String()+"/exceptions", map[string]any{"rule_id": "sod-2", "reason": "r"})
-		e2, _ := sb["id"].(string)
+		e2 := responseID(t, "session exception", sb, "id")
 		if st, code, _ := bearerDo(t, url, tokA, "POST", "/api/v1/exceptions/"+e2+":reject", map[string]any{"note": "n"}); st != http.StatusConflict || code != "exceptions.self_review" {
 			t.Errorf("owner's token rejecting the owner's session request = %d (error.code exceptions.self_review: %t), want 409", st, code == "exceptions.self_review")
 		}
@@ -289,7 +289,7 @@ func TestTokenSeparationOfDuties_OwnerSessionAndOwnedTokens(t *testing.T) {
 		if st != http.StatusCreated {
 			t.Fatalf("token A remediation request = %d", st)
 		}
-		r1, _ := rb["id"].(string)
+		r1 := responseID(t, "remediation request", rb, "id")
 		if _, err := pool.Exec(ctx, `UPDATE remediation_requests SET status = 'pending_approval', reviewed_by = NULL, reviewed_at = NULL, review_note = NULL WHERE id = $1`, r1); err != nil {
 			t.Fatalf("seed pending: %v", err)
 		}
@@ -401,10 +401,10 @@ func TestTokenSelfService_Refused403(t *testing.T) {
 		for _, c := range cases {
 			st, code, body := bearerDo(t, url, raw, c.method, c.path, c.body)
 			if st != http.StatusForbidden || code != "auth.api_token_not_allowed" {
-				t.Errorf("%s %s with a token = %d (error.code auth.api_token_not_allowed: %t), want 403 auth.api_token_not_allowed", c.method, c.path, st, code == "auth.api_token_not_allowed")
+				t.Errorf("%s %s with a token = %d (error.code auth.api_token_not_allowed: %t), want 403 auth.api_token_not_allowed", c.method, routeTemplate(c.path), st, code == "auth.api_token_not_allowed")
 			}
 			if _, ok := body["items"]; ok {
-				t.Errorf("%s %s returned feed items to a token", c.method, c.path)
+				t.Errorf("%s %s returned feed items to a token", c.method, routeTemplate(c.path))
 			}
 		}
 
@@ -439,7 +439,7 @@ func TestTokenPermissions_NeverInheritOwner(t *testing.T) {
 		// below; the token's role holds none of them.
 		raw, _ := mintTokenAs(t, url, auth.RoleAdmin, auth.RoleOpsLead)
 		_, _, ex := sessionDo(t, url, auth.RoleOpsLead, "POST", "/api/v1/hosts/"+hostID.String()+"/exceptions", map[string]any{"rule_id": "perm-1", "reason": "r"})
-		excID, _ := ex["id"].(string)
+		excID := responseID(t, "exception", ex, "id")
 		viewer := roleUserIDs[auth.RoleViewer]
 
 		denied := []struct {
@@ -455,7 +455,7 @@ func TestTokenPermissions_NeverInheritOwner(t *testing.T) {
 		}
 		for _, d := range denied {
 			if st, _, _ := bearerDo(t, url, raw, d.method, d.path, d.body); st != http.StatusForbidden {
-				t.Errorf("ops_lead token owned by admin: %s %s = %d, want 403", d.method, d.path, st)
+				t.Errorf("ops_lead token owned by admin: %s %s = %d, want 403", d.method, routeTemplate(d.path), st)
 			}
 		}
 		// Nothing those requests would have changed did change.

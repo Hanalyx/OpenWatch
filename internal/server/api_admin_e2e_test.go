@@ -53,7 +53,7 @@ func TestAdminE2E_RealIdentity(t *testing.T) {
 		var createdUser map[string]any
 		_ = json.NewDecoder(resp.Body).Decode(&createdUser)
 		resp.Body.Close()
-		uid := createdUser["id"].(string)
+		uid := responseID(t, "bootstrap user", createdUser, "id")
 
 		req = asRole(t, "POST",
 			url+"/api/v1/users/"+uid+"/roles:assign", "admin",
@@ -93,7 +93,7 @@ func TestAdminE2E_RealIdentity(t *testing.T) {
 			}
 			r, err := http.NewRequest(method, url+path, rdr)
 			if err != nil {
-				t.Fatalf("NewRequest: %v", err)
+				t.Fatalf("building %s %s failed", method, routeTemplate(path))
 			}
 			if payload != nil {
 				r.Header.Set("Content-Type", "application/json")
@@ -146,7 +146,7 @@ func TestAdminE2E_RealIdentity(t *testing.T) {
 		if createdHost["created_by"] != uid {
 			t.Errorf("created_by is not the signed-in user's id (real user)")
 		}
-		hid := createdHost["id"].(string)
+		hid := responseID(t, "created host", createdHost, "id")
 
 		// Step 5 — Create a system-default credential.
 		resp = doReq(t, realReq("POST", "/api/v1/credentials", map[string]any{
@@ -186,7 +186,7 @@ func TestAdminE2E_RealIdentity(t *testing.T) {
 		var hostCred map[string]any
 		_ = json.NewDecoder(resp.Body).Decode(&hostCred)
 		resp.Body.Close()
-		hcid := hostCred["id"].(string)
+		hcid := responseID(t, "host credential", hostCred, "id")
 
 		resp = doReq(t, realReq("POST",
 			"/api/v1/hosts/"+hid+"/credentials:resolve", nil))

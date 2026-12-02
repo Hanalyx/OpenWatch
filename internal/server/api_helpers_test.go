@@ -16,6 +16,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -115,7 +116,7 @@ func doReq(t *testing.T, req *http.Request) *http.Response {
 	attachBrowserCSRF(req)
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
-		t.Fatalf("%s %s: %s", req.Method, req.URL.Path, requestFailure(err))
+		t.Fatalf("%s %s: %s", req.Method, routeTemplate(req.URL.Path), requestFailure(err))
 	}
 	return resp
 }
@@ -135,9 +136,46 @@ func requestFailure(err error) string {
 	return fmt.Sprintf("the request failed (%T)", errors.Unwrap(err))
 }
 
+// responseID returns m[key] when it is a JSON string holding a UUID, in
+// canonical form. A test reuses such an ID in request paths and queries,
+// where a parse or SQL error would quote it, so it is checked on arrival
+// and a failure names only the field.
+func responseID(t *testing.T, what string, m map[string]any, key string) string {
+	t.Helper()
+	s, ok := m[key].(string)
+	if !ok {
+		t.Fatalf("%s.%s is not a string", what, key)
+	}
+	id, err := uuid.Parse(s)
+	if err != nil {
+		t.Fatalf("%s.%s is not a UUID", what, key)
+	}
+	return id.String()
+}
+
+// responseIDIfPresent is responseID for a response that may carry no ID,
+// such as a refused request: it returns "" when the key is absent.
+func responseIDIfPresent(t *testing.T, what string, m map[string]any, key string) string {
+	t.Helper()
+	if _, ok := m[key]; !ok {
+		return ""
+	}
+	return responseID(t, what, m, key)
+}
+
+var uuidInPath = regexp.MustCompile(`[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}`)
+
+// routeTemplate names a request path by its route: each UUID in it becomes
+// {id}, so a diagnostic does not carry the IDs a response supplied.
+func routeTemplate(path string) string {
+	return uuidInPath.ReplaceAllString(path, "{id}")
+}
+
 // cookieSummary describes Set-Cookie results without their values or any
 // name the server chose: a credential cookie is named by the test's own
-// constant, and any other cookie is counted.
+// constant, and any other cookie is "another cookie". It reports an empty
+// value and a requested deletion (MaxAge < 0) separately, because a
+// cleared cookie needs both.
 func cookieSummary(cs []*http.Cookie) string {
 	if len(cs) == 0 {
 		return "no cookies"
@@ -153,11 +191,8 @@ func cookieSummary(cs []*http.Cookie) string {
 		case csrfCookieName:
 			name = csrfCookieName
 		}
-		state := "set"
-		if c.MaxAge < 0 || c.Value == "" {
-			state = "cleared"
-		}
-		parts = append(parts, name+" "+state)
+		parts = append(parts, fmt.Sprintf("%s (value empty: %t, deletion requested: %t)",
+			name, c.Value == "", c.MaxAge < 0))
 	}
 	return strings.Join(parts, ", ")
 }
@@ -186,7 +221,7 @@ func doGet(t *testing.T, url string) *http.Response {
 	t.Helper()
 	resp, err := http.Get(url)
 	if err != nil {
-		t.Fatalf("GET %s: %s", url, requestFailure(err))
+		t.Fatalf("GET %s: %s", routeTemplate(url), requestFailure(err))
 	}
 	return resp
 }

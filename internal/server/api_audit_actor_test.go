@@ -62,7 +62,7 @@ func (c auditCaller) call(t *testing.T, url, method, path string, body any) (int
 	req.Header.Set("Idempotency-Key", "ow099-"+uuid.NewString())
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
-		t.Fatalf("%s %s: %s", method, path, requestFailure(err))
+		t.Fatalf("%s %s: %s", method, routeTemplate(path), requestFailure(err))
 	}
 	defer resp.Body.Close()
 	raw, _ := io.ReadAll(resp.Body)
@@ -130,7 +130,7 @@ func auditCases() []auditCase {
 		if st != http.StatusCreated {
 			t.Fatalf("fixture host: status %d", st)
 		}
-		return b["id"].(string)
+		return responseID(t, "fixture", b, "id")
 	}
 	newCred := func(t *testing.T, url string, admin auditCaller) string {
 		t.Helper()
@@ -140,7 +140,7 @@ func auditCases() []auditCase {
 		if st != http.StatusCreated {
 			t.Fatalf("fixture credential: status %d", st)
 		}
-		return b["id"].(string)
+		return responseID(t, "fixture", b, "id")
 	}
 	newUser := func(t *testing.T, url string, admin auditCaller) string {
 		t.Helper()
@@ -151,7 +151,7 @@ func auditCases() []auditCase {
 		if st != http.StatusCreated {
 			t.Fatalf("fixture user: status %d", st)
 		}
-		return b["id"].(string)
+		return responseID(t, "fixture", b, "id")
 	}
 	host := func(id string) auditRow { return auditRow{ResourceType: "host", ResourceID: id} }
 	cred := func(id string) auditRow { return auditRow{ResourceType: "credential", ResourceID: id} }
@@ -160,7 +160,7 @@ func auditCases() []auditCase {
 		{name: "host created", action: "host.created", wantStatus: 201,
 			run: func(t *testing.T, url string, _ *pgxpool.Pool, c, _ auditCaller) (string, int, auditRow) {
 				st, b, corr := c.call(t, url, "POST", "/api/v1/hosts", map[string]any{"hostname": "ow099-c-" + uuid.NewString()[:8], "ip_address": "198.51.100." + strconv.Itoa(int(uuid.New()[0])%200+20)})
-				id, _ := b["id"].(string)
+				id := responseIDIfPresent(t, "response", b, "id")
 				return corr, st, host(id)
 			}},
 		{name: "host updated (patch)", action: "host.updated", wantStatus: 200,
@@ -190,7 +190,7 @@ func auditCases() []auditCase {
 		{name: "credential created", action: "credential.created", wantStatus: 201,
 			run: func(t *testing.T, url string, _ *pgxpool.Pool, c, _ auditCaller) (string, int, auditRow) {
 				st, b, corr := c.call(t, url, "POST", "/api/v1/credentials", map[string]any{"scope": "system", "name": "ow099-c-" + uuid.NewString()[:8], "username": "u", "auth_method": "password", "password": "pw-ow099"})
-				id, _ := b["id"].(string)
+				id := responseIDIfPresent(t, "response", b, "id")
 				return corr, st, cred(id)
 			}},
 		{name: "credential updated", action: "credential.updated", wantStatus: 200,
@@ -204,7 +204,7 @@ func auditCases() []auditCase {
 				src := newCred(t, url, admin)
 				hid := newHost(t, url, admin)
 				st, b, corr := c.call(t, url, "POST", "/api/v1/credentials/"+src+":clone", map[string]any{"scope": "host", "scope_id": hid, "name": "ow099-clone-" + uuid.NewString()[:8]})
-				id, _ := b["id"].(string)
+				id := responseIDIfPresent(t, "response", b, "id")
 				return corr, st, cred(id)
 			}},
 		{name: "credential deleted", action: "credential.deleted", wantStatus: 204,
@@ -217,7 +217,7 @@ func auditCases() []auditCase {
 			run: func(t *testing.T, url string, _ *pgxpool.Pool, c, _ auditCaller) (string, int, auditRow) {
 				n := "ow099c" + strings.ReplaceAll(uuid.NewString(), "-", "")[:10]
 				st, b, corr := c.call(t, url, "POST", "/api/v1/users", map[string]any{"username": n, "email": n + "@example.test", "password": "Ow099-Fixture-Pass-1!"})
-				id, _ := b["id"].(string)
+				id := responseIDIfPresent(t, "response", b, "id")
 				return corr, st, user(id)
 			}},
 		{name: "user deleted", action: "admin.user.deleted", wantStatus: 204,

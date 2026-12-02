@@ -104,7 +104,7 @@ func TestRBAC_CustomRoleGrantsItsPermissionsAtBindTime(t *testing.T) {
 		url, pool := freshAPIServer(t)
 		createCustomRole(t, url, "host_reader", []string{"host:read"})
 		created := createUser(t, url, "customonly")
-		uid := uuid.MustParse(created["id"].(string))
+		uid := uuid.MustParse(responseID(t, "created user", created, "id"))
 		assignRole(t, url, uid, "host_reader")
 
 		cookie := sessionCookieFor(t, pool, uid)
@@ -179,7 +179,7 @@ func TestRBAC_BuiltInRolePrecedenceIsPreservedOverCustom(t *testing.T) {
 		url, pool := freshAPIServer(t)
 		createCustomRole(t, url, "host_writer", []string{"host:write"})
 		created := createUser(t, url, "viewerpluscustom")
-		uid := uuid.MustParse(created["id"].(string))
+		uid := uuid.MustParse(responseID(t, "created user", created, "id"))
 		assignRole(t, url, uid, "viewer")
 		assignRole(t, url, uid, "host_writer")
 
