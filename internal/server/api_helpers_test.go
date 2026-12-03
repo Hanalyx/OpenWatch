@@ -182,9 +182,12 @@ func listedID(t *testing.T, what, id string) uuid.UUID {
 
 // wantListedIDs checks that a list holds exactly the objects in want, each
 // once, matched by UUID. A length check alone lets a duplicate stand in for
-// a missing object. A failure reports counts, never an ID.
+// a missing object. The expected IDs must be distinct too: two creates that
+// returned the same ID would otherwise let a one-object list pass for two.
+// A failure reports counts, never an ID.
 func wantListedIDs(t *testing.T, what string, items []map[string]any, want ...uuid.UUID) {
 	t.Helper()
+	wantDistinctIDs(t, what, want...)
 	wantSet := map[uuid.UUID]bool{}
 	for _, id := range want {
 		wantSet[id] = true
@@ -212,6 +215,20 @@ func wantListedIDs(t *testing.T, what string, items []map[string]any, want ...uu
 	}
 	if missing != 0 || extra != 0 {
 		t.Errorf("%s lacks %d of the %d expected objects and holds %d others", what, missing, len(wantSet), extra)
+	}
+}
+
+// wantDistinctIDs fails when two seeded objects came back with the same ID.
+// A test that matches a response to its fixtures by ID cannot tell them
+// apart otherwise.
+func wantDistinctIDs(t *testing.T, what string, ids ...uuid.UUID) {
+	t.Helper()
+	seen := map[uuid.UUID]bool{}
+	for _, id := range ids {
+		if seen[id] {
+			t.Fatalf("%s: the seeded objects do not have distinct IDs", what)
+		}
+		seen[id] = true
 	}
 }
 

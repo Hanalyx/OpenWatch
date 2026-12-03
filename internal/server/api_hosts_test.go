@@ -185,8 +185,17 @@ func TestHosts_List_ExcludesDeleted(t *testing.T) {
 		}
 		_ = json.NewDecoder(resp.Body).Decode(&body)
 		// Matched by ID: the list must hold the live host once and not the
-		// soft-deleted one.
-		wantListedIDs(t, "listed host", body.Hosts, uuid.MustParse(responseID(t, "alive host", alive, "id")))
+		// soft-deleted one. The live row must also carry its seeded
+		// hostname, so the deleted host cannot appear under the live ID.
+		aliveID := uuid.MustParse(responseID(t, "alive host", alive, "id"))
+		deadID := uuid.MustParse(responseID(t, "dead host", dead, "id"))
+		wantDistinctIDs(t, "seeded hosts", aliveID, deadID)
+		wantListedIDs(t, "listed host", body.Hosts, aliveID)
+		for _, h := range body.Hosts {
+			if name, ok := h["hostname"].(string); !ok || name != "alive-host" {
+				t.Errorf("the live host's row does not carry its seeded hostname alive-host")
+			}
+		}
 	})
 }
 

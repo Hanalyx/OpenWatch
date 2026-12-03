@@ -480,9 +480,16 @@ func TestHosts_GetHosts_ListLatestScanIDJoined(t *testing.T) {
 		if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
 			t.Fatalf("response body did not decode")
 		}
+		wantDistinctIDs(t, "seeded hosts", withCompletedID, queuedOnlyUUID, uuid.MustParse(noScansID))
+		// Keyed by ID, so a repeated row would overwrite the first; fail on
+		// one instead.
 		seen := map[uuid.UUID]*string{}
 		for _, h := range body.Hosts {
-			seen[listedID(t, "listed host", h.ID)] = h.LatestScanID
+			id := listedID(t, "listed host", h.ID)
+			if _, dup := seen[id]; dup {
+				t.Fatalf("a host appears more than once in /hosts")
+			}
+			seen[id] = h.LatestScanID
 		}
 
 		if got, ok := seen[withCompletedID]; !ok || got == nil {
@@ -543,15 +550,28 @@ func TestHosts_GetHosts_ListScanStateJoined(t *testing.T) {
 		if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
 			t.Fatalf("response body did not decode")
 		}
+		wantDistinctIDs(t, "seeded hosts", queuedUUID, runningUUID, completedUUID)
+		// Keyed by ID, so a repeated row would overwrite the first; fail on
+		// one instead. Each seeded host must be present: a missing host's
+		// zero value would read as a null scan_state.
 		seen := map[uuid.UUID]struct {
 			state  *string
 			latest *string
 		}{}
 		for _, h := range body.Hosts {
-			seen[listedID(t, "listed host", h.ID)] = struct {
+			id := listedID(t, "listed host", h.ID)
+			if _, dup := seen[id]; dup {
+				t.Fatalf("a host appears more than once in /hosts")
+			}
+			seen[id] = struct {
 				state  *string
 				latest *string
 			}{h.ScanState, h.LatestScanID}
+		}
+		for _, id := range []uuid.UUID{queuedUUID, runningUUID, completedUUID} {
+			if _, ok := seen[id]; !ok {
+				t.Fatalf("a seeded host is absent from /hosts")
+			}
 		}
 
 		if got := seen[queuedUUID].state; got == nil || *got != "queued" {

@@ -336,9 +336,9 @@ func TestAuditPrincipal_FilterAndExportFindTokenActions(t *testing.T) {
 		}
 
 		// exportTokenEvents returns the IDs of the export's events that name
-		// the token. It fails on any row the contract does not allow and on
-		// an event ID listed twice.
-		exportTokenEvents := func(actorType string) map[uuid.UUID]bool {
+		// the token, and the IDs of every event in the export. It fails on
+		// any row the contract does not allow and on an event ID listed twice.
+		exportTokenEvents := func(actorType string) (mine, all map[uuid.UUID]bool) {
 			resp := doReq(t, asRole(t, "GET", url+"/api/v1/audit/events/export?format=json&actor_type="+actorType, auth.RoleAdmin, nil))
 			defer resp.Body.Close()
 			b, err := io.ReadAll(resp.Body)
@@ -358,7 +358,7 @@ func TestAuditPrincipal_FilterAndExportFindTokenActions(t *testing.T) {
 				t.Fatalf("export actor_type=%s body is not an array of objects", actorType)
 			}
 			seen := map[uuid.UUID]bool{}
-			mine := map[uuid.UUID]bool{}
+			mine = map[uuid.UUID]bool{}
 			for _, r := range rows {
 				if r == nil {
 					t.Fatalf("export actor_type=%s array holds a null element, not an AuditEvent", actorType)
@@ -394,9 +394,9 @@ func TestAuditPrincipal_FilterAndExportFindTokenActions(t *testing.T) {
 					mine[eventID] = true
 				}
 			}
-			return mine
+			return mine, seen
 		}
-		got := exportTokenEvents("api_key")
+		got, _ := exportTokenEvents("api_key")
 		missing, extra := 0, 0
 		for id := range stored {
 			if !got[id] {
@@ -411,8 +411,21 @@ func TestAuditPrincipal_FilterAndExportFindTokenActions(t *testing.T) {
 		if missing != 0 || extra != 0 {
 			t.Errorf("export actor_type=api_key lacks %d of the token's %d stored events and holds %d the database does not attribute to it", missing, truth, extra)
 		}
-		if n := len(exportTokenEvents("user")); n != 0 {
+		// The user export must hold none of the token's stored events, by
+		// event ID, whatever actor fields a row carries: a token event
+		// relabeled as a user's would otherwise pass the actor check.
+		userMine, userAll := exportTokenEvents("user")
+		if n := len(userMine); n != 0 {
 			t.Errorf("export actor_type=user has %d of the token's rows", n)
+		}
+		leaked := 0
+		for id := range userAll {
+			if stored[id] {
+				leaked++
+			}
+		}
+		if leaked != 0 {
+			t.Errorf("export actor_type=user holds %d of the token's %d stored events", leaked, truth)
 		}
 	})
 }
