@@ -110,6 +110,78 @@ place for the rest of the file, so a few literals are written with `\x28`,
 (SP-OW-083). And Specter does not scan `.test.tsx` at all, so `make spec-check`
 does that check locally (SP-OW-082). Both are temporary.
 
+### Concrete criteria for an API operation
+
+A criterion about an HTTP operation carries `inputs` and `expected_output` in
+this shape. The models are `api-auth` AC-10 (success), AC-16 (rejection),
+AC-02 (a rejection with an audit event) and AC-08 (a success that changes
+stored state).
+
+- **One outcome per criterion.** A criterion describes a success or a
+  rejection, never both. A rejection gets its own id.
+- **`inputs`** names the `operation` (the OpenAPI `operationId`), the `request`
+  (method, path, and the credentials sent, or `none`), the `caller`, and any
+  other starting state, with concrete values.
+- **Named cases.** Several inputs that share one promise go under
+  `inputs.cases`, one named case each. Add a case when it can fail on its
+  own, as the admin caller does for `role`.
+- **`expected_output`** gives `status` as a number (`401`, not `"401"`), the
+  `schema` the contract declares for that status, the promised `body` fields
+  with their values in the contract's nesting (`error: {code: auth.required}`),
+  and the fields that must be `absent`.
+- **References.** A value that starts with `$` is a path into `inputs`,
+  looked up first in the named case and then in the shared inputs
+  (`email: $caller.email`). Any other value is a literal. A reference that
+  does not resolve is an error, so a misspelled one is caught. An input may
+  refer to another input (`refresh_token: $login.refresh_token`). Every
+  reference must resolve wherever it appears: in `inputs`, including the
+  request, and in `expected_output`, including a `then` request. An input
+  that leads back to itself, directly or through other inputs, is an error.
+- **A literal that starts with `$`.** Double the first `$`. A value that
+  starts with `$$` is a literal with one `$` removed, and is never resolved.
+  A display name that is the text `$caller.id` is written
+  `display_name: $$caller.id`, and a reference to it, such as
+  `$caller.display_name`, yields `$caller.id`.
+- **Generated values.** A value the setup creates, such as a new user's id,
+  is declared where the case defines it as `{generated: <source>}`
+  (`id: {generated: users.id}`). The test binds it when it creates the
+  value and compares the response with what it bound.
+- **Values the request creates.** In `expected_output`, a new value such as
+  a rotated token is `{generated: <operation>.<field>}`. Add
+  `differs_from: $<path>` when it must differ from an input
+  (`refresh_token: {generated: postAuthRefresh.refresh_token, differs_from:
+  $login.refresh_token}`). `$response.<path>` refers to this request's
+  response, so no input may be named `response`. A `$response.body.<path>`
+  must name a field that `expected_output.schema` declares.
+- **Effects beyond the response.** `audit` lists the events the request
+  records, matched by its correlation id, each with its `action`, `count`
+  and promised `detail` fields (AC-02). `state` gives stored rows after the
+  request, keyed by table, each naming its row by an input and listing the
+  promised columns (AC-08). Each entry is a fact the integration test reads
+  from the database. A column that stores another row's id names that row
+  by its value: in AC-08, `rotated_to: $response.body.refresh_token` means
+  the old row's `rotated_to_id` holds the id of the row whose token is the
+  returned refresh token. `then` is a later request and the `status` and
+  `schema` it must get, for a promise about what happens next (AC-08).
+- **Independent fixtures.** Give each promised value a fixture that no other
+  input can produce. An email that is the username plus a domain cannot show
+  that the handler returns the stored email. A value that depends on who
+  calls or which account the request names, such as a role, needs at least
+  two cases that differ in it: with one case, a handler that always returns
+  that case's value passes. AC-08 uses a viewer and an ops_lead account,
+  and both sign in before either refreshes.
+- **The test** checks the schema's required fields and every value under
+  `expected_output`, in every named case. Show with a mutation run that it
+  fails when each promised value breaks. It reads `state` before any `then`
+  request, since that request can change it. It checks each field's
+  declared type and enum, since Go decodes JSON `null` into a string without
+  error, and it verifies a returned token with the server's own verifier.
+  Its failure messages give the status, the field and the JSON type found,
+  never a value the server sent: a body can hold a token, and a wrong value
+  can nest one.
+- Do not add `outcome`, `comparison` or other proposed Specter keys while the
+  pin is 0.15.3; its schema rejects them.
+
 CI runs one gate, `scripts/specter-gate.py`, which `make spec-check` runs too so
 the two cannot drift. It pins the Specter version from `.specter-version`,
 rejects every annotation ERROR and WARNING (info is not blocking), and requires

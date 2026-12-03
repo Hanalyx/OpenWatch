@@ -1,7 +1,7 @@
 spec:
   id: api-auth
   title: Auth HTTP surface (login, MFA, refresh, me, password change)
-  version: "1.3.0"
+  version: "1.4.0"
   status: approved
   tier: 1
 
@@ -77,6 +77,14 @@ spec:
         credential, or 503 on mfa:verify.
       type: security
       enforcement: error
+
+    - id: C-08
+      description: >-
+        v1.4.0 - GET /auth/me for a signed-in user MUST return that user's own
+        id, username, email and role. It MUST NOT return an is_admin field;
+        admin status is read from role == "admin".
+      type: technical
+      enforcement: error
   acceptance_criteria:
     - id: AC-01
       description: POST /auth/login with valid username+password (no MFA enrolled) returns 200 with {access_token, refresh_token, user} body, sets the openwatch_session cookie, and emits an auth.login.success audit event.
@@ -86,6 +94,33 @@ spec:
       description: POST /auth/login with a wrong password returns 401 with error.code = "auth.invalid_credentials" and emits auth.login.failure with detail.reason = "wrong_password".
       priority: critical
       references_constraints: [C-01, C-02]
+      inputs:
+        operation: postAuthLogin
+        account:
+          username: ac02
+          status: active
+          mfa: not enrolled
+        request:
+          method: POST
+          path: /api/v1/auth/login
+          credentials: none
+          body:
+            username: ac02
+            password: not-the-ac02-password  # pragma: allowlist secret
+        caller: anonymous
+      expected_output:
+        status: 401
+        schema: ErrorEnvelope
+        body:
+          error:
+            code: auth.invalid_credentials
+            fault: client
+            retryable: false
+        audit:
+          - action: auth.login.failure
+            count: 1
+            detail:
+              reason: wrong_password
     - id: AC-03
       description: POST /auth/login with an unknown username returns 401 with error.code = "auth.invalid_credentials" (same body shape as wrong-password — no enumeration oracle).
       priority: critical
@@ -104,17 +139,104 @@ spec:
       description: POST /auth/logout with a valid session cookie revokes the session (subsequent GET /auth/me returns 401); emits auth.logout audit.
       priority: critical
     - id: AC-08
-      description: POST /auth/refresh with a valid refresh token returns a new (access_token, refresh_token) pair; the old refresh token becomes invalid for any subsequent /auth/refresh call.
+      description: POST /auth/refresh with a valid refresh token returns a new (access_token, refresh_token) pair and a user object that identifies the account whose token was rotated; the old refresh token becomes invalid for any subsequent /auth/refresh call.
       priority: critical
       references_constraints: [C-04]
+      inputs:
+        operation: postAuthRefresh
+        cases:
+          viewer:
+            account:
+              id: {generated: users.id}
+              username: ac08
+              email: rotation.owner@example.org
+              role: viewer
+            login:
+              access_token: {generated: postAuthLogin.access_token}
+              refresh_token: {generated: postAuthLogin.refresh_token}
+          ops_lead:
+            account:
+              id: {generated: users.id}
+              username: ac08lead
+              email: night.shift@example.net
+              role: ops_lead
+            login:
+              access_token: {generated: postAuthLogin.access_token}
+              refresh_token: {generated: postAuthLogin.refresh_token}
+        request:
+          method: POST
+          path: /api/v1/auth/refresh
+          credentials: none
+          body:
+            refresh_token: $login.refresh_token
+        caller: anonymous
+      expected_output:
+        status: 200
+        schema: AuthLoginResponse
+        body:
+          access_token: {generated: postAuthRefresh.access_token, differs_from: $login.access_token}
+          refresh_token: {generated: postAuthRefresh.refresh_token, differs_from: $login.refresh_token}
+          user:
+            id: $account.id
+            username: $account.username
+            email: $account.email
+            role: $account.role
+        state:
+          refresh_tokens:
+            - token: $login.refresh_token
+              rotated_to: $response.body.refresh_token  # rotated_to_id holds the id of that token's row
+              revoked: false
+              reuse_detected: false
+        then:
+          request:
+            method: POST
+            path: /api/v1/auth/refresh
+            credentials: none
+            body:
+              refresh_token: $login.refresh_token
+          status: 401
+          schema: ErrorEnvelope
     - id: AC-09
       description: POST /auth/refresh with a refresh token that was already consumed (reuse) returns 401 error.code = "auth.refresh_reused" AND every active session for the user is revoked.
       priority: critical
       references_constraints: [C-04]
     - id: AC-10
-      description: GET /auth/me with a valid session cookie returns 200 with {id, username, email, role}; GET /auth/me anonymous returns 401 with error.code = "auth.required". Admin status is implicit in role == "admin"; no separate is_admin field is surfaced.
+      description: >-
+        v1.4.0 - GET /api/v1/auth/me (getAuthMe) with the session cookie that
+        the caller's login set returns 200 with the caller's own id, username,
+        email and role, and no is_admin field, for an admin and a non-admin
+        caller alike. The anonymous request is AC-16. A Bearer caller is out
+        of scope here.
       priority: critical
-      references_constraints: [C-06]
+      references_constraints: [C-08]
+      inputs:
+        operation: getAuthMe
+        request:
+          method: GET
+          path: /api/v1/auth/me
+          credentials: openwatch_session cookie set by POST /api/v1/auth/login for the caller
+        cases:
+          auditor:
+            caller:
+              id: {generated: users.id}
+              username: ac10
+              email: audit.desk@example.net
+              role: auditor
+          admin:
+            caller:
+              id: {generated: users.id}
+              username: ac10admin
+              email: admin.contact@example.org
+              role: admin
+      expected_output:
+        status: 200
+        schema: AuthMeResponse
+        body:
+          id: $caller.id
+          username: $caller.username
+          email: $caller.email
+          role: $caller.role
+        absent: [is_admin]
     - id: AC-11
       description: POST /auth/mfa:enroll with a session for a user who is NOT yet enrolled returns 200 with provisioning_uri; second call after VerifyMFA confirms enrollment.
       priority: high
@@ -134,3 +256,26 @@ spec:
         v1.3.0 - With a valid API token, GET and PATCH /auth/me, POST /auth/mfa:enroll, POST /auth/mfa:verify and POST /auth/password:change each answer 403 auth.api_token_not_allowed, and the token owner's profile, MFA enrollment and password are unchanged.
       priority: high
       references_constraints: [C-07]
+    - id: AC-16
+      description: >-
+        v1.4.0 - GET /api/v1/auth/me (getAuthMe) with no session cookie and no
+        Authorization header returns 401 with the canonical error envelope:
+        error.code "auth.required", error.fault "client" and error.retryable
+        false. Split from AC-10 in v1.4.0.
+      priority: critical
+      references_constraints: [C-06]
+      inputs:
+        operation: getAuthMe
+        request:
+          method: GET
+          path: /api/v1/auth/me
+          credentials: none
+        caller: anonymous
+      expected_output:
+        status: 401
+        schema: ErrorEnvelope
+        body:
+          error:
+            code: auth.required
+            fault: client
+            retryable: false
