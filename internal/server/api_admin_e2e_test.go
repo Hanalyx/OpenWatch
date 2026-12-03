@@ -48,12 +48,12 @@ func TestAdminE2E_RealIdentity(t *testing.T) {
 		if resp.StatusCode != http.StatusCreated {
 			b, _ := io.ReadAll(resp.Body)
 			resp.Body.Close()
-			t.Fatalf("bootstrap user create: status=%d body=%s", resp.StatusCode, b)
+			t.Fatalf("bootstrap user create: status=%d; got %s", resp.StatusCode, bodySummary(b))
 		}
 		var createdUser map[string]any
 		_ = json.NewDecoder(resp.Body).Decode(&createdUser)
 		resp.Body.Close()
-		uid := createdUser["id"].(string)
+		uid := responseID(t, "bootstrap user", createdUser, "id")
 
 		req = asRole(t, "POST",
 			url+"/api/v1/users/"+uid+"/roles:assign", "admin",
@@ -74,7 +74,7 @@ func TestAdminE2E_RealIdentity(t *testing.T) {
 		if resp.StatusCode != http.StatusOK {
 			b, _ := io.ReadAll(resp.Body)
 			resp.Body.Close()
-			t.Fatalf("login: status=%d body=%s", resp.StatusCode, b)
+			t.Fatalf("login: status=%d; got %s", resp.StatusCode, bodySummary(b))
 		}
 		cookie := pickSessionCookie(resp)
 		resp.Body.Close()
@@ -93,7 +93,7 @@ func TestAdminE2E_RealIdentity(t *testing.T) {
 			}
 			r, err := http.NewRequest(method, url+path, rdr)
 			if err != nil {
-				t.Fatalf("NewRequest: %v", err)
+				t.Fatalf("building %s failed", requestRoute(method, path))
 			}
 			if payload != nil {
 				r.Header.Set("Content-Type", "application/json")
@@ -108,7 +108,7 @@ func TestAdminE2E_RealIdentity(t *testing.T) {
 		if resp.StatusCode != http.StatusOK {
 			b, _ := io.ReadAll(resp.Body)
 			resp.Body.Close()
-			t.Fatalf("auth/me: status=%d body=%s", resp.StatusCode, b)
+			t.Fatalf("auth/me: status=%d; got %s", resp.StatusCode, bodySummary(b))
 		}
 		var me struct {
 			Username string `json:"username"`
@@ -117,10 +117,10 @@ func TestAdminE2E_RealIdentity(t *testing.T) {
 		_ = json.NewDecoder(resp.Body).Decode(&me)
 		resp.Body.Close()
 		if me.Username != "e2e-admin" {
-			t.Errorf("auth/me username = %q, want e2e-admin", me.Username)
+			t.Errorf("auth/me username is not e2e-admin")
 		}
 		if me.Role != "admin" {
-			t.Errorf("auth/me role = %q, want admin", me.Role)
+			t.Errorf("auth/me role is not admin")
 		}
 
 		// Step 4 — Create a host through real identity.
@@ -133,20 +133,20 @@ func TestAdminE2E_RealIdentity(t *testing.T) {
 		if resp.StatusCode != http.StatusCreated {
 			b, _ := io.ReadAll(resp.Body)
 			resp.Body.Close()
-			t.Fatalf("create host: status=%d body=%s", resp.StatusCode, b)
+			t.Fatalf("create host: status=%d; got %s", resp.StatusCode, bodySummary(b))
 		}
 		var createdHost map[string]any
 		_ = json.NewDecoder(resp.Body).Decode(&createdHost)
 		resp.Body.Close()
 		hostID := createdHost["hostname"]
 		if hostID != "e2e-host" {
-			t.Errorf("hostname = %v, want e2e-host", hostID)
+			t.Errorf("hostname is not e2e-host")
 		}
 		// The host's created_by MUST be the logged-in user's id.
 		if createdHost["created_by"] != uid {
-			t.Errorf("created_by = %v, want %v (real user)", createdHost["created_by"], uid)
+			t.Errorf("created_by is not the signed-in user's id (real user)")
 		}
-		hid := createdHost["id"].(string)
+		hid := responseID(t, "created host", createdHost, "id")
 
 		// Step 5 — Create a system-default credential.
 		resp = doReq(t, realReq("POST", "/api/v1/credentials", map[string]any{
@@ -156,7 +156,7 @@ func TestAdminE2E_RealIdentity(t *testing.T) {
 		if resp.StatusCode != http.StatusCreated {
 			b, _ := io.ReadAll(resp.Body)
 			resp.Body.Close()
-			t.Fatalf("create sys cred: status=%d body=%s", resp.StatusCode, b)
+			t.Fatalf("create sys cred: status=%d; got %s", resp.StatusCode, bodySummary(b))
 		}
 		resp.Body.Close()
 
@@ -168,7 +168,7 @@ func TestAdminE2E_RealIdentity(t *testing.T) {
 		_ = json.NewDecoder(resp.Body).Decode(&resolved)
 		resp.Body.Close()
 		if resolved["scope"] != "system" || resolved["username"] != "sysuser" {
-			t.Errorf("resolve (no host-scope) = %v, want system/sysuser", resolved)
+			t.Errorf("resolve (no host-scope) did not return scope system and username sysuser")
 		}
 
 		// Step 7 — Create a host-scope credential and re-resolve. It
@@ -181,19 +181,19 @@ func TestAdminE2E_RealIdentity(t *testing.T) {
 		if resp.StatusCode != http.StatusCreated {
 			b, _ := io.ReadAll(resp.Body)
 			resp.Body.Close()
-			t.Fatalf("create host cred: status=%d body=%s", resp.StatusCode, b)
+			t.Fatalf("create host cred: status=%d; got %s", resp.StatusCode, bodySummary(b))
 		}
 		var hostCred map[string]any
 		_ = json.NewDecoder(resp.Body).Decode(&hostCred)
 		resp.Body.Close()
-		hcid := hostCred["id"].(string)
+		hcid := responseID(t, "host credential", hostCred, "id")
 
 		resp = doReq(t, realReq("POST",
 			"/api/v1/hosts/"+hid+"/credentials:resolve", nil))
 		_ = json.NewDecoder(resp.Body).Decode(&resolved)
 		resp.Body.Close()
 		if resolved["scope"] != "host" || resolved["username"] != "hostuser" {
-			t.Errorf("resolve (host-scope) = %v, want host/hostuser", resolved)
+			t.Errorf("resolve (host-scope) did not return scope host and username hostuser")
 		}
 
 		// Step 8 — Soft-delete the host-scope cred. Resolver must fall
@@ -208,7 +208,7 @@ func TestAdminE2E_RealIdentity(t *testing.T) {
 		_ = json.NewDecoder(resp.Body).Decode(&resolved)
 		resp.Body.Close()
 		if resolved["scope"] != "system" {
-			t.Errorf("post-delete resolve scope = %v, want system fallback", resolved["scope"])
+			t.Errorf("post-delete resolve scope is not system (want the system fallback)")
 		}
 
 		// Step 9 — Soft-delete the host. GET must 404.

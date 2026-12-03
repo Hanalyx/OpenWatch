@@ -313,11 +313,11 @@ func TestLockWait_BoundedInProductionConfiguration(t *testing.T) {
 				// no family; it is not retryable. Everything else is.
 				wantRetryable := path != "logout"
 				if got.status != http.StatusServiceUnavailable || got.code != "server.error" || got.retryable != wantRetryable {
-					t.Errorf("response = %d %q retryable=%v, want 503 server.error retryable=%v",
-						got.status, got.code, got.retryable, wantRetryable)
+					t.Errorf("response = %d (error.code server.error: %t) retryable=%v, want 503 server.error retryable=%v",
+						got.status, got.code == "server.error", got.retryable, wantRetryable)
 				}
 				if path == "logout" && !strings.Contains(got.message, "account lock") {
-					t.Errorf("logout message %q does not name the account lock", got.message)
+					t.Errorf("logout message does not name the account lock")
 				}
 				if elapsed < identity.LockWaitBound-250*time.Millisecond || elapsed > identity.LockWaitBound+10*time.Second {
 					t.Errorf("answered after %v; the limit is %v", elapsed, identity.LockWaitBound)
@@ -428,26 +428,26 @@ func TestLockWait_LaterLockTimesOut(t *testing.T) {
 				switch tc.path {
 				case "body refresh":
 					if got.status != http.StatusServiceUnavailable || got.code != "server.error" || !got.retryable {
-						t.Errorf("response = %d %q retryable=%v, want 503 server.error retryable", got.status, got.code, got.retryable)
+						t.Errorf("response = %d (error.code server.error: %t) retryable=%v, want 503 server.error retryable", got.status, got.code == "server.error", got.retryable)
 					}
 				case "logout":
 					// A known rollback: this attempt revoked nothing.
 					if got.status != http.StatusInternalServerError || got.code != "auth.logout_incomplete" {
-						t.Errorf("response = %d %q, want 500 auth.logout_incomplete", got.status, got.code)
+						t.Errorf("response = %d (error.code auth.logout_incomplete: %t), want 500 auth.logout_incomplete", got.status, got.code == "auth.logout_incomplete")
 					}
 					if !got.clearsCredential() {
 						t.Error("logout did not clear the cookies")
 					}
 				case "admin disable":
 					if got.status != http.StatusServiceUnavailable || got.code != "server.error" || !got.retryable {
-						t.Errorf("response = %d %q retryable=%v, want 503 server.error retryable", got.status, got.code, got.retryable)
+						t.Errorf("response = %d (error.code server.error: %t) retryable=%v, want 503 server.error retryable", got.status, got.code == "server.error", got.retryable)
 					}
 					if isDisabled(t, pool, li.u.ID) {
 						t.Error("the account was disabled although the transaction rolled back")
 					}
 				}
 				if strings.Contains(got.message, "account lock") {
-					t.Errorf("message %q claims the account lock was not acquired; it was", got.message)
+					t.Errorf("message claims the account lock was not acquired; it was")
 				}
 				if elapsed < identity.LockWaitBound-250*time.Millisecond {
 					t.Errorf("answered after %v, before the %v limit on the later lock", elapsed, identity.LockWaitBound)
@@ -670,7 +670,7 @@ func TestMFA_DecidedUnderTheLock(t *testing.T) {
 				if r.status == http.StatusOK {
 					ok++
 				} else if r.code != "auth.mfa_invalid" {
-					t.Errorf("refused login answered %q, want auth.mfa_invalid", r.code)
+					t.Errorf("refused login answered an error.code other than auth.mfa_invalid")
 				}
 			}
 			if ok != 1 {
@@ -704,7 +704,7 @@ func TestMFA_DecidedUnderTheLock(t *testing.T) {
 			got := loginFor(t, url, f.li.u.Username, f.li.u.Password, &code)
 			srv.handlers.serializer = nil
 			if got.status == http.StatusOK || got.code != "auth.mfa_invalid" {
-				t.Errorf("old-secret code after rotation = %d %q, want 401 auth.mfa_invalid", got.status, got.code)
+				t.Errorf("old-secret code after rotation = %d (error.code auth.mfa_invalid: %t), want 401 auth.mfa_invalid", got.status, got.code == "auth.mfa_invalid")
 			}
 			if s, r := snapshotCredentials(t, pool, f.li.u.ID).added(before); len(s)+len(r) != 0 {
 				t.Errorf("rows written = %d sessions, %d refresh; want none", len(s), len(r))
@@ -729,7 +729,7 @@ func TestMFA_DecidedUnderTheLock(t *testing.T) {
 			got := loginFor(t, url, f.li.u.Username, f.li.u.Password, &code)
 			srv.handlers.serializer = nil
 			if got.status != http.StatusOK {
-				t.Errorf("login after the enrollment was removed = %d %q, want 200 (C-39)", got.status, got.code)
+				t.Errorf("login after the enrollment was removed = %d, want 200 (C-39)", got.status)
 			}
 			if s, r := snapshotCredentials(t, pool, f.li.u.ID).added(before); len(s) != 1 || len(r) != 1 {
 				t.Errorf("rows written = %d sessions, %d refresh; want 1 and 1", len(s), len(r))
@@ -883,7 +883,7 @@ func TestRefresh_NothingReportedBeforeCommit(t *testing.T) {
 				got := doAPI(t, req())
 				srv.handlers.serializer = nil
 				if got.status != http.StatusServiceUnavailable || got.code != "server.error" {
-					t.Errorf("response = %d %q, want 503 server.error", got.status, got.code)
+					t.Errorf("response = %d (error.code server.error: %t), want 503 server.error", got.status, got.code == "server.error")
 				}
 				if got.carriesToken() || got.setsCredential() {
 					t.Error("a credential was reported although its transaction did not commit")
@@ -930,7 +930,7 @@ func TestCookieBinder_AccountStateEndToEnd(t *testing.T) {
 				}
 				if tc.reason != "" {
 					if got := loginFailureReasonFor(t, pool, cid); got != tc.reason {
-						t.Errorf("audit reason = %q, want %q", got, tc.reason)
+						t.Errorf("audit reason is not %q", tc.reason)
 					}
 				}
 			})
@@ -968,7 +968,7 @@ func TestBearer_LookupFailureIs503(t *testing.T) {
 			t.Errorf("Bearer request with the lookup failing = %d, want 503", code)
 		}
 		if got := loginFailureReasonFor(t, pool, cid); got != "session_lookup_failed" {
-			t.Errorf("audit reason = %q, want session_lookup_failed", got)
+			t.Errorf("audit reason is not session_lookup_failed")
 		}
 		if code := authMeBearer(t, url, li.accessToken); code != http.StatusOK {
 			t.Errorf("token after the lookup recovered = %d, want 200", code)

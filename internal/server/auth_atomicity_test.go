@@ -14,7 +14,6 @@ import (
 	"context"
 	"fmt"
 	"net/http"
-	"net/url"
 	"testing"
 	"time"
 
@@ -178,7 +177,7 @@ func TestLogin_OTPAndIssuanceShareTheTransaction(t *testing.T) {
 		if err != nil {
 			t.Fatalf("enroll: %v", err)
 		}
-		secret := ssoExtractSecret(t, uri)
+		secret := otpSecretFromURI(t, uri)
 		// Confirm enrollment so login requires an OTP. Done directly, so
 		// the OTP generated below is the FIRST one this test consumes.
 		if _, err := pool.Exec(ctx,
@@ -220,21 +219,7 @@ func TestLogin_OTPAndIssuanceShareTheTransaction(t *testing.T) {
 
 		// The user-visible point: the same code still works.
 		if again := loginFor(t, url, u.Username, u.Password, &code); again.status != http.StatusOK {
-			t.Errorf("retry with the SAME OTP = %d (%s), want 200", again.status, again.code)
+			t.Errorf("retry with the SAME OTP = %d, want 200", again.status)
 		}
 	})
-}
-
-// ssoExtractSecret pulls the TOTP secret out of an otpauth:// URI.
-func ssoExtractSecret(t *testing.T, uri string) string {
-	t.Helper()
-	u, err := url.Parse(uri)
-	if err != nil {
-		t.Fatalf("parse provisioning uri: %v", err)
-	}
-	secret := u.Query().Get("secret")
-	if secret == "" {
-		t.Fatal("provisioning uri carries no secret")
-	}
-	return secret
 }

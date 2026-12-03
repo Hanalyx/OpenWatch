@@ -45,7 +45,7 @@ func TestSignoff_DoD7_Health(t *testing.T) {
 		}
 		_ = json.NewDecoder(resp.Body).Decode(&got)
 		if got.Status != "healthy" || !got.DbConnected || got.Version == "" {
-			t.Errorf("body = %+v", got)
+			t.Errorf("health body: status healthy %t, db_connected %t, version present %t; want all true", got.Status == "healthy", got.DbConnected, got.Version != "")
 		}
 	})
 }
@@ -70,10 +70,10 @@ func TestSignoff_DoD8_Echo(t *testing.T) {
 		defer resp.Body.Close()
 		if resp.StatusCode != http.StatusOK {
 			b, _ := io.ReadAll(resp.Body)
-			t.Fatalf("status = %d body=%s", resp.StatusCode, b)
+			t.Fatalf("status = %d; got %s", resp.StatusCode, bodySummary(b))
 		}
 		if resp.Header.Get("X-Correlation-Id") != "dod8-001" {
-			t.Errorf("X-Correlation-Id = %q, want dod8-001", resp.Header.Get("X-Correlation-Id"))
+			t.Errorf("X-Correlation-Id is not dod8-001")
 		}
 	})
 }
@@ -191,11 +191,11 @@ func TestSignoff_DoD12_RBACDenialOnHostWrite(t *testing.T) {
 		defer resp.Body.Close()
 		if resp.StatusCode != http.StatusForbidden {
 			b, _ := io.ReadAll(resp.Body)
-			t.Fatalf("status = %d, want 403 body=%s", resp.StatusCode, b)
+			t.Fatalf("status = %d, want 403; got %s", resp.StatusCode, bodySummary(b))
 		}
 		b, _ := io.ReadAll(resp.Body)
 		if !strings.Contains(string(b), "authz.permission_denied") {
-			t.Errorf("body lacks authz.permission_denied: %s", b)
+			t.Errorf("body lacks authz.permission_denied; got %s", bodySummary(b))
 		}
 		time.Sleep(200 * time.Millisecond)
 		var detail string
@@ -204,7 +204,7 @@ func TestSignoff_DoD12_RBACDenialOnHostWrite(t *testing.T) {
 			   WHERE action = 'authz.permission.denied' AND correlation_id = 'dod12-001'`,
 		).Scan(&detail)
 		if !strings.Contains(detail, `"host:write"`) {
-			t.Errorf("audit detail lacks host:write: %s", detail)
+			t.Errorf("audit detail lacks host:write")
 		}
 	})
 }
@@ -224,11 +224,11 @@ func TestSignoff_DoD13_LicenseGate402(t *testing.T) {
 		defer resp.Body.Close()
 		if resp.StatusCode != http.StatusPaymentRequired {
 			b, _ := io.ReadAll(resp.Body)
-			t.Fatalf("status = %d, want 402 body=%s", resp.StatusCode, b)
+			t.Fatalf("status = %d, want 402; got %s", resp.StatusCode, bodySummary(b))
 		}
 		b, _ := io.ReadAll(resp.Body)
 		if !strings.Contains(string(b), "license.feature_unavailable") {
-			t.Errorf("body lacks license.feature_unavailable: %s", b)
+			t.Errorf("body lacks license.feature_unavailable; got %s", bodySummary(b))
 		}
 	})
 }
@@ -258,7 +258,7 @@ func TestSignoff_DoD14_EvaluateAlert(t *testing.T) {
 		defer resp.Body.Close()
 		if resp.StatusCode != http.StatusOK {
 			b, _ := io.ReadAll(resp.Body)
-			t.Fatalf("status = %d body=%s", resp.StatusCode, b)
+			t.Fatalf("status = %d; got %s", resp.StatusCode, bodySummary(b))
 		}
 		var got struct {
 			Outcome       string `json:"outcome"`
@@ -266,10 +266,10 @@ func TestSignoff_DoD14_EvaluateAlert(t *testing.T) {
 		}
 		_ = json.NewDecoder(resp.Body).Decode(&got)
 		if got.Outcome != "high" {
-			t.Errorf("outcome = %q, want high", got.Outcome)
+			t.Errorf("outcome is not high")
 		}
 		if got.PolicyVersion != "0.0.0" {
-			t.Errorf("policy_version = %q, want 0.0.0 (built-in default)", got.PolicyVersion)
+			t.Errorf("policy_version is not 0.0.0 (built-in default)")
 		}
 	})
 }
@@ -307,14 +307,14 @@ func TestSignoff_DoD15_PolicyReload(t *testing.T) {
 		defer resp.Body.Close()
 		if resp.StatusCode != http.StatusOK {
 			b, _ := io.ReadAll(resp.Body)
-			t.Fatalf("reload status = %d body=%s", resp.StatusCode, b)
+			t.Fatalf("reload status = %d; got %s", resp.StatusCode, bodySummary(b))
 		}
 		var reloadResp struct {
 			Outcomes map[string]string `json:"outcomes"`
 		}
 		_ = json.NewDecoder(resp.Body).Decode(&reloadResp)
 		if reloadResp.Outcomes["alert_thresholds"] != "loaded" {
-			t.Errorf("outcome = %q, want loaded", reloadResp.Outcomes["alert_thresholds"])
+			t.Errorf("alert_thresholds outcome is not loaded")
 		}
 
 		// Re-evaluate with the new policy in effect, as viewer. Viewer holds
@@ -332,11 +332,11 @@ func TestSignoff_DoD15_PolicyReload(t *testing.T) {
 		}
 		_ = json.NewDecoder(resp.Body).Decode(&got)
 		if got.PolicyVersion != "1.0.0" {
-			t.Errorf("policy_version = %q, want 1.0.0", got.PolicyVersion)
+			t.Errorf("policy_version is not 1.0.0")
 		}
 		// With critical<20, high<30, medium<40: score=65 → ok.
 		if got.Outcome != "ok" {
-			t.Errorf("outcome = %q, want ok (65 > all new thresholds)", got.Outcome)
+			t.Errorf("outcome is not ok (65 > all new thresholds)")
 		}
 	})
 }
@@ -355,7 +355,7 @@ func TestSignoff_DoD16_QueueWorkerCorrelation(t *testing.T) {
 		defer resp.Body.Close()
 		if resp.StatusCode != http.StatusAccepted {
 			b, _ := io.ReadAll(resp.Body)
-			t.Fatalf("enqueue status = %d body=%s", resp.StatusCode, b)
+			t.Fatalf("enqueue status = %d; got %s", resp.StatusCode, bodySummary(b))
 		}
 
 		// Poll for the worker's audit event (up to 2s per DoD).

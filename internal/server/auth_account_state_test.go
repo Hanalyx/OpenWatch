@@ -63,7 +63,7 @@ func loginFresh(t *testing.T, url string, pool *pgxpool.Pool, name string) logge
 	if resp.StatusCode != http.StatusOK {
 		b, _ := io.ReadAll(resp.Body)
 		resp.Body.Close()
-		t.Fatalf("login %s: status %d body %s", name, resp.StatusCode, b)
+		t.Fatalf("login %s: status %d, want 200; got %s", name, resp.StatusCode, bodySummary(b))
 	}
 	var body struct {
 		AccessToken  string `json:"access_token"`

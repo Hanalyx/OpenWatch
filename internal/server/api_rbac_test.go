@@ -38,7 +38,7 @@ func TestAPI_RBAC_AllowsWithPermission(t *testing.T) {
 		defer resp.Body.Close()
 		if resp.StatusCode != http.StatusOK {
 			b, _ := io.ReadAll(resp.Body)
-			t.Fatalf("status = %d, want 200; body=%s", resp.StatusCode, b)
+			t.Fatalf("status = %d, want 200; got %s", resp.StatusCode, bodySummary(b))
 		}
 	})
 }
@@ -58,11 +58,11 @@ func TestAPI_RBAC_DeniesWithoutPermission(t *testing.T) {
 		defer resp.Body.Close()
 		if resp.StatusCode != http.StatusUnauthorized {
 			b, _ := io.ReadAll(resp.Body)
-			t.Fatalf("anonymous status = %d, want 401; body=%s", resp.StatusCode, b)
+			t.Fatalf("anonymous status = %d, want 401; got %s", resp.StatusCode, bodySummary(b))
 		}
 		b, _ := io.ReadAll(resp.Body)
 		if !strings.Contains(string(b), "auth.required") {
-			t.Errorf("anonymous body lacks auth.required: %s", b)
+			t.Errorf("anonymous body lacks auth.required; got %s", bodySummary(b))
 		}
 
 		// Authenticated caller whose role lacks the permission still gets 403
@@ -74,11 +74,11 @@ func TestAPI_RBAC_DeniesWithoutPermission(t *testing.T) {
 		defer vresp.Body.Close()
 		if vresp.StatusCode != http.StatusForbidden {
 			vb, _ := io.ReadAll(vresp.Body)
-			t.Fatalf("authenticated viewer status = %d, want 403; body=%s", vresp.StatusCode, vb)
+			t.Fatalf("authenticated viewer status = %d, want 403; got %s", vresp.StatusCode, bodySummary(vb))
 		}
 		vb, _ := io.ReadAll(vresp.Body)
 		if !strings.Contains(string(vb), "authz.permission_denied") {
-			t.Errorf("authenticated-denial body lacks authz.permission_denied: %s", vb)
+			t.Errorf("authenticated-denial body lacks authz.permission_denied; got %s", bodySummary(vb))
 		}
 	})
 }
@@ -102,11 +102,11 @@ func TestAPI_RBAC_RBACPassesLicenseFails(t *testing.T) {
 		defer resp.Body.Close()
 		if resp.StatusCode != http.StatusPaymentRequired {
 			b, _ := io.ReadAll(resp.Body)
-			t.Fatalf("status = %d, want 402; body=%s", resp.StatusCode, b)
+			t.Fatalf("status = %d, want 402; got %s", resp.StatusCode, bodySummary(b))
 		}
 		b, _ := io.ReadAll(resp.Body)
 		if !strings.Contains(string(b), "license.feature_unavailable") {
-			t.Errorf("body lacks license.feature_unavailable: %s", b)
+			t.Errorf("body lacks license.feature_unavailable; got %s", bodySummary(b))
 		}
 	})
 }
@@ -161,7 +161,7 @@ func TestAPI_RBAC_DenialEmitsAudit(t *testing.T) {
 			t.Errorf("authz.permission.denied audit count = %d, want 1", count)
 		}
 		if !strings.Contains(detail, "host:read") {
-			t.Errorf("audit detail missing required_permission=host:read: %s", detail)
+			t.Errorf("audit detail missing required_permission=host:read")
 		}
 	})
 }
@@ -189,7 +189,7 @@ func TestAPI_RBAC_GetAuthMePermissions(t *testing.T) {
 		}
 		_ = json.NewDecoder(resp.Body).Decode(&got)
 		if got.Identity.Role != string(auth.RoleOpsLead) {
-			t.Errorf("identity.role = %q, want ops_lead", got.Identity.Role)
+			t.Errorf("identity.role is not ops_lead")
 		}
 		if got.Identity.IsAnonymous {
 			t.Error("is_anonymous = true; expected role-bound identity")
@@ -251,10 +251,10 @@ func TestAPI_RBAC_GetPermissionsRegistry(t *testing.T) {
 		found := false
 		for _, p := range got.Permissions {
 			if _, bad := p["license_gated"]; bad {
-				t.Errorf("permission %v carries license_gated; entitlement is gated on the route (x-required-feature), not the permission", p["id"])
+				t.Errorf("a permission carries license_gated; entitlement is gated on the route (x-required-feature), not the permission")
 			}
 			if _, ok := p["dangerous"]; !ok {
-				t.Errorf("permission %v is missing the dangerous marker", p["id"])
+				t.Errorf("a permission is missing the dangerous marker")
 			}
 			if p["id"] == "audit:export" {
 				found = true
@@ -278,7 +278,7 @@ func TestAPI_RBAC_GetRoles(t *testing.T) {
 		defer resp.Body.Close()
 		if resp.StatusCode != http.StatusOK {
 			b, _ := io.ReadAll(resp.Body)
-			t.Fatalf("status = %d, want 200; body=%s", resp.StatusCode, b)
+			t.Fatalf("status = %d, want 200; got %s", resp.StatusCode, bodySummary(b))
 		}
 		var got struct {
 			Roles []struct {
@@ -295,7 +295,7 @@ func TestAPI_RBAC_GetRoles(t *testing.T) {
 		for _, r := range got.Roles {
 			seen[r.ID] = true
 			if !r.IsBuiltIn {
-				t.Errorf("role %q is_built_in = false, want true", r.ID)
+				t.Errorf("a registry role has is_built_in = false, want true for every role")
 			}
 		}
 		for _, expected := range []string{"viewer", "auditor", "ops_lead", "security_admin", "admin"} {
@@ -347,22 +347,22 @@ func TestAPI_RBAC_RBACBeforeFeatureInBothLicenseStates(t *testing.T) {
 		// before the caller's lack of a session, and the caller would get 402.
 		unlicensedCode, unlicensedBody := anonymousCall("rbac-first-unlicensed")
 		if unlicensedCode != http.StatusUnauthorized {
-			t.Errorf("unlicensed anonymous status = %d, want 401; body=%s",
-				unlicensedCode, unlicensedBody)
+			t.Errorf("unlicensed anonymous status = %d, want 401; got %s",
+				unlicensedCode, bodySummary([]byte(unlicensedBody)))
 		}
 		if unlicensedCode == http.StatusPaymentRequired {
 			t.Error("402 on an unlicensed instance makes the status an entitlement oracle")
 		}
 		if !strings.Contains(unlicensedBody, "auth.required") {
-			t.Errorf("unlicensed anonymous body lacks auth.required: %s", unlicensedBody)
+			t.Errorf("unlicensed anonymous body lacks auth.required; got %s", bodySummary([]byte(unlicensedBody)))
 		}
 
 		// Licensed for premium_diagnostics.
 		installEnterpriseLicense(t, "premium_diagnostics")
 		licensedCode, licensedBody := anonymousCall("rbac-first-licensed")
 		if licensedCode != http.StatusUnauthorized {
-			t.Errorf("licensed anonymous status = %d, want 401; body=%s",
-				licensedCode, licensedBody)
+			t.Errorf("licensed anonymous status = %d, want 401; got %s",
+				licensedCode, bodySummary([]byte(licensedBody)))
 		}
 		if licensedCode != unlicensedCode {
 			t.Errorf("status differs with license state: %d unlicensed vs %d licensed. "+

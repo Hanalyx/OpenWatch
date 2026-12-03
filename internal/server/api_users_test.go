@@ -34,7 +34,7 @@ func asRole(t *testing.T, method, url string, role auth.RoleID, body any) *http.
 	}
 	req, err := http.NewRequest(method, url, rdr)
 	if err != nil {
-		t.Fatalf("NewRequest: %v", err)
+		t.Fatalf("building %s failed", requestRoute(method, url))
 	}
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")

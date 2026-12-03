@@ -8,6 +8,7 @@ package server
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"strings"
 	"testing"
@@ -87,8 +88,10 @@ func TestAccessToken_BindingIsRequiredAndAlwaysIssued(t *testing.T) {
 
 		// Password login mints a bound token and a bound refresh row.
 		claims, err := identity.VerifyJWT(li.accessToken)
-		if err != nil {
-			t.Fatalf("login token does not verify: %v", err)
+		if errors.Is(err, identity.ErrJWTExpired) {
+			t.Fatal("login token does not verify: expired")
+		} else if err != nil {
+			t.Fatal("login token does not verify: invalid")
 		}
 		if claims.SessionID == "" {
 			t.Error("password login minted an access token with no session binding")
@@ -123,7 +126,7 @@ func TestAccessToken_BindingIsRequiredAndAlwaysIssued(t *testing.T) {
 		// minting tokens with no binding at all. The vocabulary is the
 		// recorded one (OW-062 section 4).
 		if reason := loginFailureReasonFor(t, pool, cid); reason != "sid_absent" {
-			t.Errorf("audit reason for an unbound token = %q, want sid_absent", reason)
+			t.Errorf("audit reason for an unbound token is not sid_absent")
 		}
 
 		// A body refresh preserves the binding rather than dropping it.
@@ -132,8 +135,10 @@ func TestAccessToken_BindingIsRequiredAndAlwaysIssued(t *testing.T) {
 			t.Fatalf("body refresh = %d, want 200", code)
 		}
 		rc, err := identity.VerifyJWT(rotated)
-		if err != nil {
-			t.Fatalf("rotated token does not verify: %v", err)
+		if errors.Is(err, identity.ErrJWTExpired) {
+			t.Fatal("rotated token does not verify: expired")
+		} else if err != nil {
+			t.Fatal("rotated token does not verify: invalid")
 		}
 		if rc.SessionID == "" {
 			t.Error("the body refresh minted an access token with no session binding")
@@ -195,7 +200,7 @@ func loginFailureReasonFor(t *testing.T, pool *pgxpool.Pool, correlationID strin
 		}
 		rows.Close()
 		if len(reasons) > 1 {
-			t.Fatalf("request %s recorded %d login failures, want 1: %v", correlationID, len(reasons), reasons)
+			t.Fatalf("request %s recorded %d login failures, want 1", correlationID, len(reasons))
 		}
 		if len(reasons) == 1 {
 			return reasons[0]

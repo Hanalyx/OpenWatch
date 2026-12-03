@@ -9,10 +9,17 @@ package server
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
+	"path/filepath"
+	"regexp"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -42,6 +49,7 @@ import (
 	"github.com/Hanalyx/openwatch/internal/worker"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"gopkg.in/yaml.v3"
 )
 
 // Per-test fixture state. freshAPIServer seeds one user per built-in
@@ -111,9 +119,151 @@ func doReq(t *testing.T, req *http.Request) *http.Response {
 	attachBrowserCSRF(req)
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
-		t.Fatalf("%s %s: %v", req.Method, req.URL.Path, err)
+		t.Fatalf("%s: %s", requestRoute(req.Method, req.URL.Path), requestFailure(err))
 	}
 	return resp
+}
+
+// requestFailure describes a failed request by its kind only. The
+// client's error text can quote a malformed response or a Location header
+// the server sent.
+func requestFailure(err error) string {
+	var ue *url.Error
+	if errors.As(err, &ue) && ue.Timeout() {
+		return "the request timed out"
+	}
+	var op *net.OpError
+	if errors.As(err, &op) {
+		return "a network error during " + op.Op
+	}
+	return fmt.Sprintf("the request failed (%T)", errors.Unwrap(err))
+}
+
+// responseID returns m[key] when it is a JSON string in the hyphenated
+// UUID form, exactly as sent. A test reuses such an ID in request paths and
+// queries, where a parse or SQL error would quote it, so it is checked on
+// arrival and a failure names only the field. The string is not parsed and
+// re-printed: uuid.Parse accepts other forms (it drops the first and last
+// character of any 38-character string), which would repair a malformed ID.
+func responseID(t *testing.T, what string, m map[string]any, key string) string {
+	t.Helper()
+	s, ok := m[key].(string)
+	if !ok {
+		t.Fatalf("%s.%s is not a string", what, key)
+	}
+	if !hyphenatedUUID.MatchString(s) {
+		t.Fatalf("%s.%s is not a UUID", what, key)
+	}
+	return s
+}
+
+var hyphenatedUUID = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
+
+// responseIDIfPresent is responseID for a response that may carry no ID,
+// such as a refused request: it returns "" when the key is absent.
+func responseIDIfPresent(t *testing.T, what string, m map[string]any, key string) string {
+	t.Helper()
+	if _, ok := m[key]; !ok {
+		return ""
+	}
+	return responseID(t, what, m, key)
+}
+
+// requestRoute names a request by its method and the OpenAPI route its
+// path matches, such as "POST /api/v1/credentials/{id}:clone". The route
+// text comes from the contract, never from the path, which can hold IDs a
+// response supplied. When no route matches, it gives the method alone.
+func requestRoute(method, rawURL string) string {
+	path := rawURL
+	if i := strings.Index(path, "/api/"); i >= 0 {
+		path = path[i:]
+	} else {
+		return method + " (route not recognized)"
+	}
+	if i := strings.IndexAny(path, "?#"); i >= 0 {
+		path = path[:i]
+	}
+	best, bestLiteral := "", -1
+	for _, r := range contractRoutes() {
+		if r.pattern.MatchString(path) && r.literal > bestLiteral {
+			best, bestLiteral = r.template, r.literal
+		}
+	}
+	if best == "" {
+		return method + " (route not recognized)"
+	}
+	return method + " " + best
+}
+
+type contractRoute struct {
+	template string
+	pattern  *regexp.Regexp
+	literal  int // characters outside {params}; the most specific match wins
+}
+
+var (
+	contractRoutesOnce sync.Once
+	contractRouteList  []contractRoute
+)
+
+// contractRoutes reads the path templates in api/openapi.yaml once. A read
+// failure leaves the list empty, so requestRoute gives the method alone.
+func contractRoutes() []contractRoute {
+	contractRoutesOnce.Do(func() {
+		raw, err := os.ReadFile(filepath.Join("..", "..", "api", "openapi.yaml"))
+		if err != nil {
+			return
+		}
+		var doc struct {
+			Paths map[string]any `yaml:"paths"`
+		}
+		if yaml.Unmarshal(raw, &doc) != nil {
+			return
+		}
+		param := regexp.MustCompile(`\{[^}/]+\}`)
+		for tmpl := range doc.Paths {
+			var re strings.Builder
+			re.WriteString("^")
+			literal, last := 0, 0
+			for _, loc := range param.FindAllStringIndex(tmpl, -1) {
+				re.WriteString(regexp.QuoteMeta(tmpl[last:loc[0]]))
+				re.WriteString("[^/]+")
+				literal += loc[0] - last
+				last = loc[1]
+			}
+			re.WriteString(regexp.QuoteMeta(tmpl[last:]))
+			re.WriteString("$")
+			literal += len(tmpl) - last
+			contractRouteList = append(contractRouteList, contractRoute{tmpl, regexp.MustCompile(re.String()), literal})
+		}
+	})
+	return contractRouteList
+}
+
+// cookieSummary describes Set-Cookie results without their values or any
+// name the server chose: a credential cookie is named by the test's own
+// constant, and any other cookie is "another cookie". It reports an empty
+// value and a requested deletion (MaxAge < 0) separately, because a
+// cleared cookie needs both.
+func cookieSummary(cs []*http.Cookie) string {
+	if len(cs) == 0 {
+		return "no cookies"
+	}
+	parts := make([]string, 0, len(cs))
+	for _, c := range cs {
+		name := "another cookie"
+		switch c.Name {
+		case identity.SessionCookieName:
+			name = identity.SessionCookieName
+		case identity.RefreshCookieName:
+			name = identity.RefreshCookieName
+		case csrfCookieName:
+			name = csrfCookieName
+		}
+		parts = append(parts, fmt.Sprintf("%s (value empty: %t, deletion requested: %t)",
+			name, c.Value == "", c.MaxAge < 0))
+	}
+	return strings.Join(parts, ", ")
 }
 
 // attachBrowserCSRF simulates a real browser's double-submit on a
@@ -140,7 +290,7 @@ func doGet(t *testing.T, url string) *http.Response {
 	t.Helper()
 	resp, err := http.Get(url)
 	if err != nil {
-		t.Fatalf("GET %s: %v", url, err)
+		t.Fatalf("%s: %s", requestRoute("GET", url), requestFailure(err))
 	}
 	return resp
 }
