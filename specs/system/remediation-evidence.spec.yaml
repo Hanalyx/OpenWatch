@@ -17,8 +17,10 @@ spec:
   # over negative zero fails after JSONB (C-02, AC-19); the writer refuses an
   # explicitly empty original (C-06, AC-18); the transaction_id value must be a
   # canonical hyphenated UUID (C-06, AC-17); AC-15 and AC-16 each keep one
-  # outcome, with refusals in AC-17 and AC-18.
-  version: "1.3.0"
+  # outcome, with refusals in AC-17 and AC-18. 1.4.0, after review of
+  # 89f4348c: the stored journal id gets the same spelling check (C-06,
+  # AC-20, AC-21), and the installed column comment matches C-02 (AC-03).
+  version: "1.4.0"
   status: draft
   tier: 1
 
@@ -145,7 +147,10 @@ spec:
         no two top-level keys equal under case folding, its transaction_id
         key is spelled exactly so and holds a canonical hyphenated UUID
         string (8-4-4-4-12 hex digits, either case), and that UUID is the
-        transaction's Kensa transaction id. The case rule applies to the key;
+        transaction's Kensa transaction id. The stored journal id
+        (kensa_txn_id) must pass the same spelling check before the values
+        are compared; the writer always stores the canonical form, so a
+        malformed stored id means a damaged row. The case rule applies to the key;
         hex digits may be uppercase. An explicitly empty original (a
         zero-length, non-nil EnvelopeRaw) fails the same way the reader's
         zero-byte check does; nil means the writer supplied no original. RecordExecution refuses the
@@ -218,7 +223,7 @@ spec:
         kensa_txn_id: "11111111-2222-3333-4444-555555555555"
         then_migrate_to: 69
       expected_output:
-        column: {name: evidence_envelope_raw, data_type: bytea, is_nullable: "YES", column_default: null}
+        column: {name: evidence_envelope_raw, data_type: bytea, is_nullable: "YES", column_default: null, comment: "Exact serialized Kensa evidence envelope as the adapter produced it. Auditors verify the signature over these bytes when present. When NULL, a signed v1 envelope in the evidence JSONB projection can be submitted to the Kensa v1 verifier and may fail verification; a v2 projection cannot substitute for the original. NULL when there is no envelope or the row predates migration 0069."}
         row: {evidence_envelope_raw: null}
         form: legacy_v1_projection
         bytes: the row's evidence column as PostgreSQL returns it
@@ -565,3 +570,41 @@ spec:
         projection_number_token: "0"
         signature: equal to the original envelope's
         verification: {valid: false, error: signature does not verify}
+    - id: AC-20
+      description: >
+        A row whose stored journal transaction id is not a canonical UUID is
+        invalid, with no verification bytes, beside an unchanged valid signed
+        envelope.
+      priority: high
+      references_constraints: [C-02, C-06]
+      inputs:
+        reader: remediation.Service.TransactionEvidence
+        row: inserted directly
+        evidence_envelope_raw: {generated: "v2/distinct-a-number-exponent envelope, exact bytes, unchanged"}
+        signed_id: "0b7e2f10-5c4d-4e3a-8f21-6d9c0a1b2c3d"
+        cases:
+          parenthesized_journal_id: {kensa_txn_id: "(0b7e2f10-5c4d-4e3a-8f21-6d9c0a1b2c3d)"}
+          braced_journal_id: {kensa_txn_id: "{0b7e2f10-5c4d-4e3a-8f21-6d9c0a1b2c3d}"}
+        control: {kensa_txn_id: $signed_id, outcome: "signed_original; that outcome is AC-21"}
+      expected_output:
+        form: invalid
+        problem: journal transaction id is not a UUID string
+        bytes: null
+    - id: AC-21
+      description: >
+        A stored journal transaction id in canonical hyphenated form, in
+        either hex letter case, matches the unchanged envelope that signs it,
+        and the reader returns the signed original.
+      priority: high
+      references_constraints: [C-02, C-06]
+      inputs:
+        reader: remediation.Service.TransactionEvidence
+        row: inserted directly
+        evidence_envelope_raw: {generated: "v2/distinct-a-number-exponent envelope, exact bytes, unchanged"}
+        cases:
+          lowercase_journal_id: {kensa_txn_id: "0b7e2f10-5c4d-4e3a-8f21-6d9c0a1b2c3d"}
+          uppercase_journal_id: {kensa_txn_id: "0B7E2F10-5C4D-4E3A-8F21-6D9C0A1B2C3D"}
+      expected_output:
+        form: signed_original
+        bytes_equal_input: true
+        verification: {schema_version: v2, valid: true}

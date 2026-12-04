@@ -31,6 +31,10 @@ import (
 	"github.com/Hanalyx/openwatch/internal/remediation/evidencecheck"
 )
 
+// evidenceRawColumnComment is the COMMENT migration 0069 installs on
+// evidence_envelope_raw (system-remediation-evidence AC-03).
+const evidenceRawColumnComment = "Exact serialized Kensa evidence envelope as the adapter produced it. Auditors verify the signature over these bytes when present. When NULL, a signed v1 envelope in the evidence JSONB projection can be submitted to the Kensa v1 verifier and may fail verification; a v2 projection cannot substitute for the original. NULL when there is no envelope or the row predates migration 0069."
+
 // fixtureTxnID is the transaction id every published Kensa vector signs.
 var fixtureTxnID = uuid.MustParse("11111111-2222-3333-4444-555555555555")
 
@@ -274,6 +278,18 @@ func TestEvidence_HistoricalV1Row(t *testing.T) {
 		}
 		if dataType != "bytea" || nullable != "YES" || def.Valid {
 			t.Errorf("column is (%s, nullable %s, default set %v), want (bytea, YES, false)", dataType, nullable, def.Valid)
+		}
+		var comment sql.NullString
+		if err := pool.QueryRow(ctx,
+			`SELECT col_description('remediation_transactions'::regclass, attnum)
+			   FROM pg_attribute
+			  WHERE attrelid = 'remediation_transactions'::regclass AND attname = 'evidence_envelope_raw'`).
+			Scan(&comment); err != nil {
+			t.Fatalf("read column comment: %v", err)
+		}
+		if comment.String != evidenceRawColumnComment {
+			t.Errorf("installed column comment is not the documented text (%d bytes, sha256 %s)",
+				len(comment.String), shortHash([]byte(comment.String)))
 		}
 		if _, has := rawColumn(t, pool, reqID); has {
 			t.Error("evidence_envelope_raw was filled for a row written before the column existed")
@@ -1051,6 +1067,73 @@ func TestEvidence_LegacyV1NegativeZeroFailsVerification(t *testing.T) {
 		t.Logf("verifier result for the legacy v1 bytes: %v", verr)
 		if !errors.Is(verr, evidencecheck.ErrSignature) {
 			t.Errorf("legacy bytes verification: %v, want ErrSignature", verr)
+		}
+	})
+}
+
+// @ac AC-20
+// A row whose stored journal transaction id is not a canonical UUID is
+// invalid, with no verification bytes, even beside a valid signed envelope.
+// The envelope is unchanged; only the stored id varies. A paired control
+// stores the canonical id.
+func TestEvidence_MalformedJournalIDIsInvalid(t *testing.T) {
+	t.Run("system-remediation-evidence/AC-20", func(t *testing.T) {
+		pool := freshPool(t)
+		svc := NewService(pool, fakeEmitter(&[]emitCall{}))
+		a, _ := distinctVectors(t)
+		id := distinctIDA.String()
+		const problem = "journal transaction id is not a UUID string"
+		cases := []struct{ name, stored string }{
+			{"parenthesized_journal_id", "(" + id + ")"},
+			{"braced_journal_id", "{" + id + "}"},
+		}
+		t.Run("control_canonical_journal_id", func(t *testing.T) {
+			reqID := executingRequest(t, pool, svc, "ev-ac20-control")
+			insertRawRow(t, pool, reqID, id, a.Envelope, a.Envelope)
+			if got := readOne(t, svc, reqID); got.Form != EvidenceSignedOriginal {
+				t.Fatalf("control: form %q problem %q, want %q", got.Form, got.Problem, EvidenceSignedOriginal)
+			}
+		})
+		for _, c := range cases {
+			t.Run(c.name, func(t *testing.T) {
+				reqID := executingRequest(t, pool, svc, "ev-ac20-"+c.name)
+				insertRawRow(t, pool, reqID, c.stored, a.Envelope, a.Envelope)
+				got := readOne(t, svc, reqID)
+				if got.Form != EvidenceInvalid || got.Problem != problem {
+					t.Errorf("form %q problem %q, want %q with %q", got.Form, got.Problem, EvidenceInvalid, problem)
+				}
+				if got.Bytes != nil {
+					t.Errorf("reader offered %d verification bytes, want none", len(got.Bytes))
+				}
+			})
+		}
+	})
+}
+
+// @ac AC-21
+// A stored journal transaction id in canonical hyphenated form matches the
+// envelope that signs it in either hex letter case, and the reader returns
+// the signed original. The envelope is unchanged; only the stored id varies.
+func TestEvidence_CanonicalJournalIDMatches(t *testing.T) {
+	t.Run("system-remediation-evidence/AC-21", func(t *testing.T) {
+		pool := freshPool(t)
+		svc := NewService(pool, fakeEmitter(&[]emitCall{}))
+		a, _ := distinctVectors(t)
+		id := distinctIDA.String()
+		for _, c := range []struct{ name, stored string }{
+			{"lowercase_journal_id", id},
+			{"uppercase_journal_id", strings.ToUpper(id)},
+		} {
+			t.Run(c.name, func(t *testing.T) {
+				reqID := executingRequest(t, pool, svc, "ev-ac21-"+c.name)
+				insertRawRow(t, pool, reqID, c.stored, a.Envelope, a.Envelope)
+				got := readOne(t, svc, reqID)
+				if got.Form != EvidenceSignedOriginal || got.Problem != "" {
+					t.Errorf("form %q problem %q, want %q", got.Form, got.Problem, EvidenceSignedOriginal)
+				}
+				wantSameBytes(t, "reader bytes", got.Bytes, a.Envelope)
+				wantVerifies(t, "reader bytes", got.Bytes, a, "v2")
+			})
 		}
 	})
 }
