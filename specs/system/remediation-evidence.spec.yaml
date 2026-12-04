@@ -432,6 +432,9 @@ spec:
             evidence_envelope_raw: null
             evidence: '{"transaction_id":"0b7e2f10-5c4d-4e3a-8f21-6d9c0a1b2c3d","status":"errored","steps":0}'
             want_problem: transaction id differs from the row
+          summary_in_original_bytes:
+            evidence_envelope_raw: '{"transaction_id":"11111111-2222-3333-4444-555555555555","status":"errored","steps":0}'
+            want_problem: missing schema_version
       expected_output:
         form: invalid
         bytes: null

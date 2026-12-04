@@ -687,6 +687,8 @@ func TestEvidence_DamagedIsInvalid(t *testing.T) {
 				[]byte(`{"transaction_id":"` + row + `","status":"errored","steps":"0"}`), true},
 			{"summary_names_other_transaction", "transaction id differs from the row",
 				[]byte(`{"transaction_id":"` + distinctIDA.String() + `","status":"errored","steps":0}`), true},
+			{"summary_in_original_bytes", "missing schema_version",
+				[]byte(`{"transaction_id":"` + row + `","status":"errored","steps":0}`), false},
 		}
 		for _, c := range cases {
 			t.Run(c.name, func(t *testing.T) {
