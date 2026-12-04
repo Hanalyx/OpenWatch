@@ -17,6 +17,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -352,13 +353,19 @@ func TestEvidence_ProjectionFailsForExponents(t *testing.T) {
 	})
 }
 
+// summaryTxnID is the transaction the AC-06 summary names and is journaled
+// under.
+var summaryTxnID = uuid.MustParse("7b0d4a52-6f1e-4c3a-9d8b-2e5f6a7c8d90")
+
 // @ac AC-06
-// Evidence without a signature is reported as unsigned.
+// Evidence without a signature is reported as unsigned: the adapter's
+// summary, an envelope Kensa leaves unsigned, and the empty object the writer
+// stores when it is given no evidence at all.
 func TestEvidence_Unsigned(t *testing.T) {
 	t.Run("system-remediation-evidence/AC-06", func(t *testing.T) {
 		pool := freshPool(t)
 		svc := NewService(pool, fakeEmitter(&[]emitCall{}))
-		summary := []byte(`{"transaction_id":"7b0d4a52-6f1e-4c3a-9d8b-2e5f6a7c8d90","status":"errored","steps":0}`)
+		summary := []byte(`{"transaction_id":"` + summaryTxnID.String() + `","status":"errored","steps":0}`)
 		unsigned := unsignedEnvelope(t, vectors(t)["v2/number-exponent"].Envelope)
 		cases := []struct {
 			name      string
@@ -366,17 +373,16 @@ func TestEvidence_Unsigned(t *testing.T) {
 			wantRaw   []byte
 			wantBytes func(TransactionEvidence) []byte
 		}{
-			{"summary", ExecTxn{Status: "errored", Evidence: summary}, nil,
+			{"summary", ExecTxn{TxnID: summaryTxnID, Status: "errored", Evidence: summary}, nil,
 				func(e TransactionEvidence) []byte { return e.Projection }},
 			{"unsigned_envelope", ExecTxn{TxnID: fixtureTxnID, Status: "errored", Evidence: unsigned, EnvelopeRaw: unsigned}, unsigned,
 				func(TransactionEvidence) []byte { return unsigned }},
+			{"empty_object_projection", ExecTxn{TxnID: summaryTxnID, Status: "errored"}, nil,
+				func(TransactionEvidence) []byte { return []byte("{}") }},
 		}
 		for _, c := range cases {
 			t.Run(c.name, func(t *testing.T) {
 				reqID := executingRequest(t, pool, svc, "ev-ac06-"+c.name)
-				if c.txn.TxnID == uuid.Nil {
-					c.txn.TxnID = uuid.Must(uuid.NewV7())
-				}
 				if _, err := svc.RecordExecution(context.Background(), reqID, "ev-ac06-"+c.name, []ExecTxn{c.txn}); err != nil {
 					t.Fatalf("RecordExecution: %v", err)
 				}
@@ -535,9 +541,24 @@ func TestEvidence_RepeatedWriteRefused(t *testing.T) {
 	})
 }
 
+// distinctIDC is a third journal id that no fixture signs.
+var distinctIDC = uuid.MustParse("9a4f3e2d-1c0b-4a98-8b76-5e4d3c2b1a09")
+
+// requestStatusOf reads a request's status.
+func requestStatusOf(t *testing.T, pool *pgxpool.Pool, reqID uuid.UUID) string {
+	t.Helper()
+	var status string
+	if err := pool.QueryRow(context.Background(), `SELECT status FROM remediation_requests WHERE id = $1`, reqID).Scan(&status); err != nil {
+		t.Fatalf("read request status: %v", err)
+	}
+	return status
+}
+
 // @ac AC-12
 // Envelope bytes that sign another transaction than the journaled one are
-// refused, and the journal is left unchanged.
+// refused, and the journal is left unchanged. The two journal ids differ, so
+// only the mismatch can explain the refusal, and the corrected pairing then
+// succeeds on the same request.
 func TestEvidence_MismatchedSignedIDRefused(t *testing.T) {
 	t.Run("system-remediation-evidence/AC-12", func(t *testing.T) {
 		ctx := context.Background()
@@ -547,21 +568,29 @@ func TestEvidence_MismatchedSignedIDRefused(t *testing.T) {
 		reqID := executingRequest(t, pool, svc, "ev-ac12")
 		txns := []ExecTxn{
 			{TxnID: distinctIDA, Status: "committed", Evidence: a.Envelope, EnvelopeRaw: a.Envelope},
-			// b signs distinctIDB, but is journaled under distinctIDA.
-			{TxnID: distinctIDA, Status: "committed", Evidence: b.Envelope, EnvelopeRaw: b.Envelope},
+			// b signs distinctIDB, but is journaled under distinctIDC.
+			{TxnID: distinctIDC, Status: "committed", Evidence: b.Envelope, EnvelopeRaw: b.Envelope},
 		}
-		if _, err := svc.RecordExecution(ctx, reqID, "ev-ac12", txns); !errors.Is(err, ErrEvidenceMismatch) {
+		if txns[0].TxnID == txns[1].TxnID {
+			t.Fatal("the two journal ids must differ")
+		}
+		_, err := svc.RecordExecution(ctx, reqID, "ev-ac12", txns)
+		if !errors.Is(err, ErrEvidenceMismatch) {
 			t.Errorf("RecordExecution: %v, want ErrEvidenceMismatch", err)
 		}
 		if snap := journalSnapshot(t, pool, reqID); snap != "" {
 			t.Errorf("journal has %d rows after the refused write, want 0", strings.Count(snap, "\n"))
 		}
-		var status string
-		if err := pool.QueryRow(ctx, `SELECT status FROM remediation_requests WHERE id = $1`, reqID).Scan(&status); err != nil {
-			t.Fatalf("read request status: %v", err)
+		if st := requestStatusOf(t, pool, reqID); st != string(StatusExecuting) {
+			t.Errorf("request status %q after the refused write, want executing", st)
 		}
-		if status != string(StatusExecuting) {
-			t.Errorf("request status %q after the refused write, want executing", status)
+		// Control: the same request accepts the envelopes on their own rows.
+		txns[1].TxnID = distinctIDB
+		if _, err := svc.RecordExecution(ctx, reqID, "ev-ac12", txns); err != nil {
+			t.Fatalf("corrected RecordExecution: %v", err)
+		}
+		if snap := journalSnapshot(t, pool, reqID); strings.Count(snap, "\n") != 2 {
+			t.Errorf("corrected write left %d journal rows, want 2", strings.Count(snap, "\n"))
 		}
 	})
 }
@@ -628,26 +657,46 @@ func TestEvidence_DamagedIsInvalid(t *testing.T) {
 		svc := NewService(pool, fakeEmitter(&[]emitCall{}))
 		base := vectors(t)["v2/number-exponent"].Envelope
 		a, _ := distinctVectors(t)
+		row := fixtureTxnID.String()
 		cases := []struct {
 			name, problem string
 			raw           []byte
+			// projectionOnly stores raw as the JSONB projection with a NULL
+			// evidence_envelope_raw, as summaries and older writers are stored.
+			projectionOnly bool
 		}{
 			{"malformed_signature", "malformed signature",
-				envelopeEdit(t, base, func(m map[string]any) { m["signature"] = "not-base64!" })},
+				envelopeEdit(t, base, func(m map[string]any) { m["signature"] = "not-base64!" }), false},
 			{"signature_without_schema_version", "missing schema_version",
-				envelopeEdit(t, base, func(m map[string]any) { delete(m, "schema_version") })},
+				envelopeEdit(t, base, func(m map[string]any) { delete(m, "schema_version") }), false},
 			{"malformed_original_bytes", "not a JSON object",
-				[]byte(`{"schema_version":"v2","transaction_id":`)},
+				[]byte(`{"schema_version":"v2","transaction_id":`), false},
 			{"signature_missing_on_committed", "signature missing",
-				envelopeEdit(t, base, func(m map[string]any) { delete(m, "signature"); delete(m, "signing_key_id") })},
-			{"signed_id_differs_from_row", "signed transaction id differs from the row", a.Envelope},
+				envelopeEdit(t, base, func(m map[string]any) { delete(m, "signature"); delete(m, "signing_key_id") }), false},
+			{"signed_id_differs_from_row", "transaction id differs from the row", a.Envelope, false},
+			{"unsigned_envelope_names_other_transaction", "transaction id differs from the row",
+				unsignedEnvelope(t, a.Envelope), false},
+			{"signing_key_id_missing", "malformed signing_key_id",
+				envelopeEdit(t, base, func(m map[string]any) { delete(m, "signing_key_id") }), false},
+			{"signing_key_id_not_lower_hex", "malformed signing_key_id",
+				envelopeEdit(t, base, func(m map[string]any) { m["signing_key_id"] = strings.ToUpper(m["signing_key_id"].(string)) }), false},
+			{"original_is_empty_object", "transaction_id missing or not a UUID string", []byte("{}"), false},
+			{"partial_summary", "malformed summary",
+				[]byte(`{"transaction_id":"` + row + `","status":"errored"}`), true},
+			{"summary_steps_is_a_string", "malformed summary",
+				[]byte(`{"transaction_id":"` + row + `","status":"errored","steps":"0"}`), true},
+			{"summary_names_other_transaction", "transaction id differs from the row",
+				[]byte(`{"transaction_id":"` + distinctIDA.String() + `","status":"errored","steps":0}`), true},
 		}
 		for _, c := range cases {
 			t.Run(c.name, func(t *testing.T) {
 				reqID := executingRequest(t, pool, svc, "ev-ac14-"+c.name)
-				projection := c.raw
+				projection, raw := c.raw, c.raw
 				if !json.Valid(projection) {
 					projection = []byte("{}")
+				}
+				if c.projectionOnly {
+					raw = nil
 				}
 				// Inserted directly: the writer refuses some of these, and the
 				// reader must still classify a row that storage damage or
@@ -657,7 +706,7 @@ func TestEvidence_DamagedIsInvalid(t *testing.T) {
 						(id, request_id, ordinal, rule_id, kensa_txn_id, phase_result, evidence,
 						 steps, pre_state, dry_run, applied_at, evidence_envelope_raw)
 					VALUES ($1,$2,0,$3,$4,'committed',$5::jsonb,'[]'::jsonb,'[]'::jsonb,false,now(),$6::bytea)`,
-					uuid.Must(uuid.NewV7()), reqID, "ev-ac14-"+c.name, fixtureTxnID.String(), string(projection), c.raw); err != nil {
+					uuid.Must(uuid.NewV7()), reqID, "ev-ac14-"+c.name, row, string(projection), raw); err != nil {
 					t.Fatalf("insert damaged row: %v", err)
 				}
 				got := readOne(t, svc, reqID)
@@ -670,6 +719,161 @@ func TestEvidence_DamagedIsInvalid(t *testing.T) {
 				if got.Problem != c.problem {
 					t.Errorf("problem %q, want %q", got.Problem, c.problem)
 				}
+			})
+		}
+	})
+}
+
+// insertRawRow journals one row directly, as storage damage or another writer
+// would leave it. raw nil stores SQL NULL.
+func insertRawRow(t *testing.T, pool *pgxpool.Pool, reqID uuid.UUID, rowTxnID string, projection, raw []byte) {
+	t.Helper()
+	if _, err := pool.Exec(context.Background(), `
+		INSERT INTO remediation_transactions
+			(id, request_id, ordinal, rule_id, kensa_txn_id, phase_result, evidence,
+			 steps, pre_state, dry_run, applied_at, evidence_envelope_raw)
+		VALUES ($1,$2,0,'ev-direct',$3,'committed',$4::jsonb,'[]'::jsonb,'[]'::jsonb,false,now(),$5::bytea)`,
+		uuid.Must(uuid.NewV7()), reqID, rowTxnID, string(projection), raw); err != nil {
+		t.Fatalf("insert row: %v", err)
+	}
+}
+
+// txnIDKey matches the envelope's one top-level transaction_id key.
+var txnIDKey = regexp.MustCompile(`"transaction_id"\s*:`)
+
+// withTopLevelField appends `,"key":value` as the envelope's last field, so
+// a later duplicate wins in decoders that keep the last value.
+func withTopLevelField(t *testing.T, env []byte, key, value string) []byte {
+	t.Helper()
+	end := bytes.LastIndexByte(env, '}')
+	if end < 0 {
+		t.Fatal("fixture envelope is not an object")
+	}
+	out := append([]byte{}, env[:end]...)
+	out = append(out, []byte(`,"`+key+`":`+value)...)
+	return append(out, env[end:]...)
+}
+
+// @ac AC-15
+// The writer and the reader apply one transaction_id check: the contract's
+// exact spelling, a UUID string, no duplicate or case-variant keys, equal to
+// the row's id. Input the writer refuses reads back as invalid with the same
+// problem when it is stored directly; input it accepts reads back signed.
+func TestEvidence_TransactionIDCheckSharedByWriterAndReader(t *testing.T) {
+	t.Run("system-remediation-evidence/AC-15", func(t *testing.T) {
+		ctx := context.Background()
+		pool := freshPool(t)
+		svc := NewService(pool, fakeEmitter(&[]emitCall{}))
+		a, _ := distinctVectors(t)
+		if n := len(txnIDKey.FindAllIndex(a.Envelope, -1)); n != 1 {
+			t.Fatalf("fixture has %d transaction_id keys, want 1", n)
+		}
+		quoted := func(id uuid.UUID) string { return `"` + id.String() + `"` }
+		cases := []struct {
+			name, problem string
+			raw           []byte
+		}{
+			{"exact_spelling", "", a.Envelope},
+			{"uppercase_key_only", "transaction_id missing or not a UUID string",
+				txnIDKey.ReplaceAll(a.Envelope, []byte(`"TRANSACTION_ID":`))},
+			{"both_spellings", "duplicate or case-variant key",
+				withTopLevelField(t, a.Envelope, "TRANSACTION_ID", quoted(distinctIDB))},
+			{"repeated_key", "duplicate or case-variant key",
+				withTopLevelField(t, a.Envelope, "transaction_id", quoted(distinctIDB))},
+			{"not_a_string", "transaction_id missing or not a UUID string",
+				envelopeEdit(t, a.Envelope, func(m map[string]any) { m["transaction_id"] = 12345 })},
+		}
+		for _, c := range cases {
+			t.Run(c.name, func(t *testing.T) {
+				// Writer.
+				reqW := executingRequest(t, pool, svc, "ev-ac15-w-"+c.name)
+				txn := ExecTxn{TxnID: distinctIDA, Status: "committed", Evidence: c.raw, EnvelopeRaw: c.raw}
+				_, err := svc.RecordExecution(ctx, reqW, "ev-ac15-w-"+c.name, []ExecTxn{txn})
+				if c.problem == "" {
+					if err != nil {
+						t.Fatalf("RecordExecution: %v, want success", err)
+					}
+					if got := readOne(t, svc, reqW); got.Form != EvidenceSignedOriginal {
+						t.Errorf("written row: form %q problem %q, want %q", got.Form, got.Problem, EvidenceSignedOriginal)
+					}
+					return
+				}
+				if !errors.Is(err, ErrEvidenceMismatch) {
+					t.Errorf("RecordExecution: %v, want ErrEvidenceMismatch", err)
+				} else if !strings.Contains(err.Error(), c.problem) {
+					t.Errorf("RecordExecution refused for another reason than %q", c.problem)
+				}
+				if snap := journalSnapshot(t, pool, reqW); snap != "" {
+					t.Errorf("journal has %d rows after the refused write, want 0", strings.Count(snap, "\n"))
+				}
+				if st := requestStatusOf(t, pool, reqW); st != string(StatusExecuting) {
+					t.Errorf("request status %q after the refused write, want executing", st)
+				}
+				// Reader, on the same bytes stored directly.
+				reqR := executingRequest(t, pool, svc, "ev-ac15-r-"+c.name)
+				insertRawRow(t, pool, reqR, distinctIDA.String(), c.raw, c.raw)
+				got := readOne(t, svc, reqR)
+				if got.Form != EvidenceInvalid || got.Problem != c.problem {
+					t.Errorf("stored row: form %q problem %q, want %q with %q", got.Form, got.Problem, EvidenceInvalid, c.problem)
+				}
+				if got.Bytes != nil {
+					t.Errorf("reader offered %d verification bytes, want none", len(got.Bytes))
+				}
+			})
+		}
+	})
+}
+
+// @ac AC-16
+// Only a NULL evidence_envelope_raw falls back to the projection. A stored
+// original of zero bytes is invalid, against the same signed v1 projection.
+func TestEvidence_EmptyOriginalIsNotNull(t *testing.T) {
+	t.Run("system-remediation-evidence/AC-16", func(t *testing.T) {
+		ctx := context.Background()
+		pool := freshPool(t)
+		svc := NewService(pool, fakeEmitter(&[]emitCall{}))
+		v := vectors(t)["v1/integer"]
+		cases := []struct {
+			name, sqlRaw string
+			form         EvidenceForm
+			problem      string
+		}{
+			{"null_original", "NULL", EvidenceLegacyV1Projection, ""},
+			{"zero_byte_original", `'\x'::bytea`, EvidenceInvalid, "stored original is empty"},
+		}
+		for _, c := range cases {
+			t.Run(c.name, func(t *testing.T) {
+				reqID := executingRequest(t, pool, svc, "ev-ac16-"+c.name)
+				if _, err := pool.Exec(ctx, `
+					INSERT INTO remediation_transactions
+						(id, request_id, ordinal, rule_id, kensa_txn_id, phase_result, evidence,
+						 steps, pre_state, dry_run, applied_at, evidence_envelope_raw)
+					VALUES ($1,$2,0,'ev-ac16',$3,'committed',$4::jsonb,'[]'::jsonb,'[]'::jsonb,false,now(),`+c.sqlRaw+`)`,
+					uuid.Must(uuid.NewV7()), reqID, fixtureTxnID.String(), string(v.Envelope)); err != nil {
+					t.Fatalf("insert: %v", err)
+				}
+				var isNull bool
+				var n int
+				if err := pool.QueryRow(ctx, `
+					SELECT evidence_envelope_raw IS NULL, COALESCE(octet_length(evidence_envelope_raw), -1)
+					  FROM remediation_transactions WHERE request_id = $1`, reqID).Scan(&isNull, &n); err != nil {
+					t.Fatalf("read column: %v", err)
+				}
+				if isNull != (c.sqlRaw == "NULL") || (!isNull && n != 0) {
+					t.Fatalf("stored column is null=%v length=%d, not the case under test", isNull, n)
+				}
+				got := readOne(t, svc, reqID)
+				if got.Form != c.form || got.Problem != c.problem {
+					t.Errorf("form %q problem %q, want %q with %q", got.Form, got.Problem, c.form, c.problem)
+				}
+				if c.form == EvidenceInvalid {
+					if got.Bytes != nil {
+						t.Errorf("reader offered %d verification bytes, want none", len(got.Bytes))
+					}
+					return
+				}
+				wantSameBytes(t, "reader bytes vs stored projection", got.Bytes, got.Projection)
+				wantVerifies(t, "legacy v1 bytes", got.Bytes, evidencecheck.Vector{PublicKey: v.PublicKey}, "v1")
 			})
 		}
 	})

@@ -14,18 +14,18 @@ import (
 	"github.com/Hanalyx/openwatch/internal/remediation/evidencecheck"
 )
 
-// countEnvelopeMarshals replaces marshalEnvelope with a wrapper that counts
-// its calls and still serializes with encoding/json, for the test's duration.
-func countEnvelopeMarshals(t *testing.T) *int {
-	t.Helper()
-	n := 0
-	orig := marshalEnvelope
-	marshalEnvelope = func(env *kensaapi.EvidenceEnvelope) ([]byte, error) {
-		n++
-		return json.Marshal(env)
-	}
-	t.Cleanup(func() { marshalEnvelope = orig })
-	return &n
+// countingNumber stands in for one number inside a fixture envelope. Its
+// MarshalJSON emits the number's original token and counts each time
+// encoding/json visits it, so every serialization of the envelope is counted,
+// however it is called.
+type countingNumber struct {
+	token  json.Number
+	visits *int
+}
+
+func (c countingNumber) MarshalJSON() ([]byte, error) {
+	*c.visits++
+	return []byte(c.token), nil
 }
 
 // @ac AC-08
@@ -44,12 +44,20 @@ func TestMapTxns_EnvelopeSerializedOnce(t *testing.T) {
 		if err := dec.Decode(&env); err != nil {
 			t.Fatalf("decode fixture into api.EvidenceEnvelope: %v", err)
 		}
-		calls := countEnvelopeMarshals(t)
+		if len(env.PreStateBundle) != 1 {
+			t.Fatalf("fixture has %d pre-states, want 1", len(env.PreStateBundle))
+		}
+		tok, ok := env.PreStateBundle[0].Data["number"].(json.Number)
+		if !ok {
+			t.Fatal("fixture pre-state has no number to count with")
+		}
+		visits := 0
+		env.PreStateBundle[0].Data["number"] = countingNumber{token: tok, visits: &visits}
 		out := mapTxns([]kensaapi.TransactionResult{{
 			TransactionID: env.TransactionID, Status: kensaapi.StatusCommitted, Envelope: &env,
 		}})
-		if *calls != 1 {
-			t.Errorf("envelope serialized %d times, want exactly 1", *calls)
+		if visits != 1 {
+			t.Errorf("envelope serialized %d times, want exactly 1", visits)
 		}
 		if len(out) != 1 {
 			t.Fatalf("mapTxns returned %d transactions, want 1", len(out))
@@ -72,16 +80,11 @@ func TestMapTxns_EnvelopeSerializedOnce(t *testing.T) {
 }
 
 // @ac AC-11
-// Without an envelope mapTxns returns a summary, no envelope bytes and no
-// envelope serialization.
+// Without an envelope mapTxns returns the summary and no envelope bytes.
 func TestMapTxns_SummaryWithoutEnvelope(t *testing.T) {
 	t.Run("system-remediation-evidence/AC-11", func(t *testing.T) {
-		calls := countEnvelopeMarshals(t)
 		id := uuid.MustParse("3c2b1a09-8f7e-4d6c-b5a4-938271605f4e")
 		out := mapTxns([]kensaapi.TransactionResult{{TransactionID: id, Status: kensaapi.StatusErrored}})
-		if *calls != 0 {
-			t.Errorf("envelope serialized %d times for a transaction without one, want 0", *calls)
-		}
 		if len(out) != 1 {
 			t.Fatalf("mapTxns returned %d transactions, want 1", len(out))
 		}
