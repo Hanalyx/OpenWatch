@@ -1,0 +1,47 @@
+package evidencecheck
+
+import (
+	"crypto/ed25519"
+	"embed"
+	"encoding/json"
+	"fmt"
+)
+
+//go:embed testdata/v1-vectors.json testdata/v2-vectors.json testdata/numeric-vectors.json
+var vectorFS embed.FS
+
+// Vector is one of Kensa's published signing vectors (testdata/README.md).
+type Vector struct {
+	Name string
+	// Envelope is the envelope exactly as the vector file spells it, so its
+	// numeric tokens keep their signed spelling.
+	Envelope  []byte
+	PublicKey ed25519.PublicKey
+	// Hash is the lower-hex SHA-256 of the canonical JSON.
+	Hash string
+}
+
+// NumericVectors returns Kensa's numeric vectors keyed by name, such as
+// "v2/number-exponent".
+func NumericVectors() (map[string]Vector, error) {
+	raw, err := vectorFS.ReadFile("testdata/numeric-vectors.json")
+	if err != nil {
+		return nil, err
+	}
+	var f struct {
+		Vectors []struct {
+			Name      string          `json:"name"`
+			Envelope  json.RawMessage `json:"envelope"`
+			PublicKey []byte          `json:"public_key"`
+			Hash      string          `json:"hash"`
+		} `json:"vectors"`
+	}
+	if err := json.Unmarshal(raw, &f); err != nil {
+		return nil, fmt.Errorf("evidencecheck: numeric vectors: %w", err)
+	}
+	out := make(map[string]Vector, len(f.Vectors))
+	for _, v := range f.Vectors {
+		out[v.Name] = Vector{Name: v.Name, Envelope: []byte(v.Envelope), PublicKey: ed25519.PublicKey(v.PublicKey), Hash: v.Hash}
+	}
+	return out, nil
+}

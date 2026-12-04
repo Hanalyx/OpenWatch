@@ -58,7 +58,11 @@ type RemediationTxn struct {
 	TxnID    uuid.UUID
 	Status   string
 	Evidence json.RawMessage
-	Err      string
+	// EnvelopeRaw is the serialized signed evidence envelope, nil when the
+	// transaction has none. The journal stores it unchanged beside the JSONB
+	// projection (spec system-remediation-evidence).
+	EnvelopeRaw json.RawMessage
+	Err         string
 	// HostUnchanged mirrors api.TransactionResult.HostUnchanged: true if and
 	// only if Kensa can prove the host is in its pre-transaction state.
 	HostUnchanged bool

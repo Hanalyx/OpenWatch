@@ -460,6 +460,7 @@ func mapExecTxns(in []kensa.RemediationTxn) []remediation.ExecTxn {
 			TxnID:            t.TxnID,
 			Status:           t.Status,
 			Evidence:         t.Evidence,
+			EnvelopeRaw:      t.EnvelopeRaw,
 			Err:              t.Err,
 			HostUnchanged:    t.HostUnchanged,
 			AlreadyCompliant: t.AlreadyCompliant,
