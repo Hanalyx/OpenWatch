@@ -50,13 +50,20 @@ type TransactionEvidence struct {
 }
 
 // TransactionEvidence returns the evidence of every journal row of a
-// request, in ordinal order, classified for verification.
+// request, in ordinal order, classified for verification
+// (system-remediation-evidence C-02):
 //
-// This version reads only the JSONB evidence column, which is all the
-// journal stores, and offers it as the signed bytes.
+//   - stored envelope bytes, signed: signed_original, Bytes are those bytes;
+//   - stored envelope bytes, unsigned: unsigned, Bytes are those bytes;
+//   - no stored bytes, signed v1 projection: legacy_v1_projection, Bytes are
+//     the projection;
+//   - no stored bytes, any other signed envelope: original_unavailable, no
+//     Bytes;
+//   - no stored bytes, no signature (a summary): unsigned, Bytes are the
+//     projection.
 func (s *Service) TransactionEvidence(ctx context.Context, requestID uuid.UUID) ([]TransactionEvidence, error) {
 	rows, err := s.pool.Query(ctx, `
-		SELECT id, ordinal, COALESCE(kensa_txn_id, ''), evidence
+		SELECT id, ordinal, COALESCE(kensa_txn_id, ''), evidence, evidence_envelope_raw
 		  FROM remediation_transactions
 		 WHERE request_id = $1
 		 ORDER BY ordinal`, requestID)
@@ -67,20 +74,37 @@ func (s *Service) TransactionEvidence(ctx context.Context, requestID uuid.UUID) 
 	var out []TransactionEvidence
 	for rows.Next() {
 		var e TransactionEvidence
-		if err := rows.Scan(&e.ID, &e.Ordinal, &e.KensaTxnID, &e.Projection); err != nil {
+		var raw []byte
+		if err := rows.Scan(&e.ID, &e.Ordinal, &e.KensaTxnID, &e.Projection, &raw); err != nil {
 			return nil, fmt.Errorf("remediation: evidence scan: %w", err)
 		}
-		if signed, _ := envelopeHead(e.Projection); signed {
-			e.Form, e.Bytes = EvidenceSignedOriginal, e.Projection
-		} else {
-			e.Form, e.Bytes = EvidenceUnsigned, e.Projection
-		}
+		e.Form, e.Bytes = classifyEvidence(raw, e.Projection)
 		out = append(out, e)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("remediation: evidence rows: %w", err)
 	}
 	return out, nil
+}
+
+// classifyEvidence picks the verification form and bytes for one row from
+// its stored envelope bytes (nil when absent) and its JSONB projection.
+func classifyEvidence(raw, projection []byte) (EvidenceForm, []byte) {
+	if raw != nil {
+		if signed, _ := envelopeHead(raw); signed {
+			return EvidenceSignedOriginal, raw
+		}
+		return EvidenceUnsigned, raw
+	}
+	signed, version := envelopeHead(projection)
+	switch {
+	case !signed:
+		return EvidenceUnsigned, projection
+	case version == "v1":
+		return EvidenceLegacyV1Projection, projection
+	default:
+		return EvidenceOriginalUnavailable, nil
+	}
 }
 
 // envelopeHead reports whether b is a signed evidence envelope and its

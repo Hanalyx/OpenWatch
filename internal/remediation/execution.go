@@ -157,7 +157,17 @@ func (s *Service) RecordExecution(ctx context.Context, id uuid.UUID, ruleID stri
 			phase := phaseResult(t)
 			ev := t.Evidence
 			if len(ev) == 0 {
+				ev = t.EnvelopeRaw
+			}
+			if len(ev) == 0 {
 				ev = []byte("{}")
+			}
+			// The envelope bytes go in unchanged beside the projection, in
+			// this same INSERT; nil stores NULL (system-remediation-evidence
+			// C-01).
+			var raw []byte
+			if len(t.EnvelopeRaw) > 0 {
+				raw = t.EnvelopeRaw
 			}
 			steps := t.Steps
 			if len(steps) == 0 {
@@ -172,10 +182,10 @@ func (s *Service) RecordExecution(ctx context.Context, id uuid.UUID, ruleID stri
 				INSERT INTO remediation_transactions
 					(id, request_id, ordinal, rule_id, kensa_txn_id,
 					 mechanism, phase_result, evidence, steps, pre_state,
-					 kensa_version, dry_run, applied_at)
-				VALUES ($1,$2,$3,$4,$5,$6,$7,$8::jsonb,$9::jsonb,$10::jsonb,$11,false,now())`,
+					 kensa_version, dry_run, applied_at, evidence_envelope_raw)
+				VALUES ($1,$2,$3,$4,$5,$6,$7,$8::jsonb,$9::jsonb,$10::jsonb,$11,false,now(),$12::bytea)`,
 				txnID, id, i, ruleID, t.TxnID.String(), nullIfEmpty(t.Mechanism),
-				phase, ev, steps, pre, nullIfEmpty(t.KensaVersion)); err != nil {
+				phase, ev, steps, pre, nullIfEmpty(t.KensaVersion), raw); err != nil {
 				return Request{}, fmt.Errorf("remediation: insert journal: %w", err)
 			}
 		}
