@@ -45,3 +45,42 @@ func NumericVectors() (map[string]Vector, error) {
 	}
 	return out, nil
 }
+
+//go:embed testdata/distinct-transaction-vectors.json
+var distinctFS embed.FS
+
+// DistinctTransactionVectors returns two signed v2 envelopes whose signed
+// transaction ids differ, keyed by name (testdata/README.md). Kensa's published
+// vectors all sign one transaction id, so they cannot show that a signature
+// belongs to the journal row it is stored on.
+func DistinctTransactionVectors() (map[string]Vector, error) {
+	raw, err := distinctFS.ReadFile("testdata/distinct-transaction-vectors.json")
+	if err != nil {
+		return nil, err
+	}
+	var f struct {
+		Vectors []struct {
+			Name      string          `json:"name"`
+			Envelope  json.RawMessage `json:"envelope"`
+			PublicKey []byte          `json:"public_key"`
+			Hash      string          `json:"hash"`
+		} `json:"vectors"`
+	}
+	if err := json.Unmarshal(raw, &f); err != nil {
+		return nil, fmt.Errorf("evidencecheck: distinct transaction vectors: %w", err)
+	}
+	out := make(map[string]Vector, len(f.Vectors))
+	for _, v := range f.Vectors {
+		out[v.Name] = Vector{Name: v.Name, Envelope: []byte(v.Envelope), PublicKey: ed25519.PublicKey(v.PublicKey), Hash: v.Hash}
+	}
+	return out, nil
+}
+
+// SignedTransactionID returns the transaction id an envelope's bytes carry.
+func SignedTransactionID(raw []byte) (string, error) {
+	env, err := Decode(raw)
+	if err != nil {
+		return "", err
+	}
+	return env.TransactionID.String(), nil
+}

@@ -3,6 +3,7 @@ package remediation
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 
 	"github.com/google/uuid"
@@ -30,7 +31,15 @@ const (
 	// signature. Bytes are the stored original when there is one, otherwise
 	// the projection. There is nothing to verify.
 	EvidenceUnsigned EvidenceForm = "unsigned"
+	// EvidenceInvalid: the stored evidence is damaged or does not belong to
+	// its row. Bytes is nil and Problem names the defect.
+	EvidenceInvalid EvidenceForm = "invalid"
 )
+
+// ErrEvidenceMismatch is returned by RecordExecution when a transaction's
+// envelope bytes are not a JSON object or sign another transaction id than
+// the one being journaled. Nothing is written.
+var ErrEvidenceMismatch = errors.New("remediation: evidence envelope does not belong to its transaction")
 
 // TransactionEvidence is one journal row's evidence, for a verifier.
 type TransactionEvidence struct {
@@ -47,6 +56,8 @@ type TransactionEvidence struct {
 	// Projection is the JSONB evidence column as PostgreSQL returns it, for
 	// display and querying. Never verify a v2 signature over it.
 	Projection []byte
+	// Problem names the defect when Form is EvidenceInvalid, else "".
+	Problem string
 }
 
 // TransactionEvidence returns the evidence of every journal row of a

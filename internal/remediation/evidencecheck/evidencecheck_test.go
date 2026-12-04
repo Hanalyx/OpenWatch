@@ -143,3 +143,36 @@ func TestVerifyRejectsChangedSpelling(t *testing.T) {
 		})
 	}
 }
+
+// TestDistinctTransactionVectors: the two Kensa-signed fixtures verify, carry
+// the hash Kensa reported, and sign different transaction ids.
+func TestDistinctTransactionVectors(t *testing.T) {
+	vs, err := DistinctTransactionVectors()
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{
+		"v2/distinct-a-number-exponent":       "0b7e2f10-5c4d-4e3a-8f21-6d9c0a1b2c3d",
+		"v2/distinct-b-inexact-large-integer": "5d1c9e8a-2b3f-4a6d-9c7e-1f0a2b3c4d5e",
+	}
+	if len(vs) != len(want) {
+		t.Fatalf("got %d vectors, want %d", len(vs), len(want))
+	}
+	for name, id := range want {
+		v, ok := vs[name]
+		if !ok {
+			t.Fatalf("missing %s", name)
+		}
+		res, err := Verify(v.Envelope, v.PublicKey)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if hex.EncodeToString(res.Hash[:]) != v.Hash {
+			t.Errorf("%s: canonical hash differs from Kensa's", name)
+		}
+		got, err := SignedTransactionID(v.Envelope)
+		if err != nil || got != id {
+			t.Errorf("%s: signed transaction id %q (%v), want %q", name, got, err, id)
+		}
+	}
+}

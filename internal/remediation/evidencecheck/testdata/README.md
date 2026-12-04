@@ -19,3 +19,22 @@ OpenWatch pins Kensa v0.12.0, which cannot verify v2. These files let
 `evidencecheck` prove it reproduces Kensa's v1 and v2 signing contract byte
 for byte, and give the `system-remediation-evidence` tests signed envelopes
 with known numeric spellings.
+
+## distinct-transaction-vectors.json
+
+Every published vector signs transaction `11111111-2222-3333-4444-555555555555`,
+so none can show that a signature belongs to the journal row it is stored on.
+This file holds two v2 envelopes that sign different transaction ids:
+
+| Name | Source vector | Signed transaction id |
+|---|---|---|
+| `v2/distinct-a-number-exponent` | `v2/number-exponent` (`1e20`) | `0b7e2f10-5c4d-4e3a-8f21-6d9c0a1b2c3d` |
+| `v2/distinct-b-inexact-large-integer` | `v2/inexact-large-integer` (`9007199254740993`) | `5d1c9e8a-2b3f-4a6d-9c7e-1f0a2b3c4d5e` |
+
+SHA-256 `d843ef66897a9a147a62e3b1651f8ac70f2d210ac72232456def8423de60b4f4`.
+Generated 2026-12-04 in a scratch copy of Kensa v0.13.0 by a test in
+`internal/evidence` that decoded each source vector with `UseNumber`, set the
+transaction id, signed it with Kensa's own `evidence.New` signer and the public
+test seed, and verified it with Kensa before and after serialization. The
+v0.13.0 `kensa verify` command also reports both valid. The generator is kept
+in OpenWatch's `.workflow/scratch/ow-97-2026-12-04/criteria-r2/`.

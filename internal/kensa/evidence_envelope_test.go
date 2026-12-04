@@ -14,67 +14,92 @@ import (
 	"github.com/Hanalyx/openwatch/internal/remediation/evidencecheck"
 )
 
+// countEnvelopeMarshals replaces marshalEnvelope with a wrapper that counts
+// its calls and still serializes with encoding/json, for the test's duration.
+func countEnvelopeMarshals(t *testing.T) *int {
+	t.Helper()
+	n := 0
+	orig := marshalEnvelope
+	marshalEnvelope = func(env *kensaapi.EvidenceEnvelope) ([]byte, error) {
+		n++
+		return json.Marshal(env)
+	}
+	t.Cleanup(func() { marshalEnvelope = orig })
+	return &n
+}
+
 // @ac AC-08
-// mapTxns serializes a typed envelope once and returns those bytes as both
-// the envelope bytes and the projection; without an envelope it returns a
-// summary and no envelope bytes.
-func TestMapTxns_EnvelopeBytes(t *testing.T) {
+// mapTxns serializes a typed envelope exactly once and returns those bytes as
+// both the envelope bytes and the projection.
+func TestMapTxns_EnvelopeSerializedOnce(t *testing.T) {
 	t.Run("system-remediation-evidence/AC-08", func(t *testing.T) {
 		vs, err := evidencecheck.NumericVectors()
 		if err != nil {
 			t.Fatalf("vectors: %v", err)
 		}
-		t.Run("signed_v2", func(t *testing.T) {
-			v := vs["v2/number-exponent"]
-			var env kensaapi.EvidenceEnvelope
-			dec := json.NewDecoder(bytes.NewReader(v.Envelope))
-			dec.UseNumber()
-			if err := dec.Decode(&env); err != nil {
-				t.Fatalf("decode fixture into api.EvidenceEnvelope: %v", err)
+		v := vs["v2/number-exponent"]
+		var env kensaapi.EvidenceEnvelope
+		dec := json.NewDecoder(bytes.NewReader(v.Envelope))
+		dec.UseNumber()
+		if err := dec.Decode(&env); err != nil {
+			t.Fatalf("decode fixture into api.EvidenceEnvelope: %v", err)
+		}
+		calls := countEnvelopeMarshals(t)
+		out := mapTxns([]kensaapi.TransactionResult{{
+			TransactionID: env.TransactionID, Status: kensaapi.StatusCommitted, Envelope: &env,
+		}})
+		if *calls != 1 {
+			t.Errorf("envelope serialized %d times, want exactly 1", *calls)
+		}
+		if len(out) != 1 {
+			t.Fatalf("mapTxns returned %d transactions, want 1", len(out))
+		}
+		if out[0].EnvelopeRaw == nil {
+			t.Fatal("EnvelopeRaw is nil for a transaction with an envelope")
+		}
+		if !bytes.Equal(out[0].EnvelopeRaw, out[0].Evidence) {
+			t.Errorf("EnvelopeRaw (%d bytes) and Evidence (%d bytes) differ; want one serialization",
+				len(out[0].EnvelopeRaw), len(out[0].Evidence))
+		}
+		res, err := evidencecheck.Verify(out[0].EnvelopeRaw, v.PublicKey)
+		if err != nil {
+			t.Fatalf("EnvelopeRaw verification: %v", err)
+		}
+		if res.SchemaVersion != "v2" {
+			t.Errorf("schema_version %q, want v2", res.SchemaVersion)
+		}
+	})
+}
+
+// @ac AC-11
+// Without an envelope mapTxns returns a summary, no envelope bytes and no
+// envelope serialization.
+func TestMapTxns_SummaryWithoutEnvelope(t *testing.T) {
+	t.Run("system-remediation-evidence/AC-11", func(t *testing.T) {
+		calls := countEnvelopeMarshals(t)
+		id := uuid.MustParse("3c2b1a09-8f7e-4d6c-b5a4-938271605f4e")
+		out := mapTxns([]kensaapi.TransactionResult{{TransactionID: id, Status: kensaapi.StatusErrored}})
+		if *calls != 0 {
+			t.Errorf("envelope serialized %d times for a transaction without one, want 0", *calls)
+		}
+		if len(out) != 1 {
+			t.Fatalf("mapTxns returned %d transactions, want 1", len(out))
+		}
+		if out[0].EnvelopeRaw != nil {
+			t.Errorf("EnvelopeRaw is %d bytes, want nil without an envelope", len(out[0].EnvelopeRaw))
+		}
+		var summary map[string]any
+		if err := json.Unmarshal(out[0].Evidence, &summary); err != nil {
+			t.Fatalf("summary is not a JSON object: %v", err)
+		}
+		want := map[string]any{"transaction_id": id.String(), "status": "errored", "steps": float64(0)}
+		if len(summary) != len(want) {
+			t.Errorf("summary has %d keys, want %d", len(summary), len(want))
+		}
+		for k, w := range want {
+			if summary[k] != w {
+				t.Errorf("summary %s does not match", k)
 			}
-			out := mapTxns([]kensaapi.TransactionResult{{
-				TransactionID: env.TransactionID, Status: kensaapi.StatusCommitted, Envelope: &env,
-			}})
-			if len(out) != 1 {
-				t.Fatalf("mapTxns returned %d transactions, want 1", len(out))
-			}
-			if out[0].EnvelopeRaw == nil {
-				t.Fatal("EnvelopeRaw is nil for a transaction with an envelope")
-			}
-			if !bytes.Equal(out[0].EnvelopeRaw, out[0].Evidence) {
-				t.Errorf("EnvelopeRaw (%d bytes) and Evidence (%d bytes) differ; want one serialization",
-					len(out[0].EnvelopeRaw), len(out[0].Evidence))
-			}
-			res, err := evidencecheck.Verify(out[0].EnvelopeRaw, v.PublicKey)
-			if err != nil {
-				t.Fatalf("EnvelopeRaw verification: %v", err)
-			}
-			if res.SchemaVersion != "v2" {
-				t.Errorf("schema_version %q, want v2", res.SchemaVersion)
-			}
-		})
-		t.Run("no_envelope", func(t *testing.T) {
-			id := uuid.MustParse("3c2b1a09-8f7e-4d6c-b5a4-938271605f4e")
-			out := mapTxns([]kensaapi.TransactionResult{{TransactionID: id, Status: kensaapi.StatusErrored}})
-			if len(out) != 1 {
-				t.Fatalf("mapTxns returned %d transactions, want 1", len(out))
-			}
-			if out[0].EnvelopeRaw != nil {
-				t.Errorf("EnvelopeRaw is %d bytes, want nil without an envelope", len(out[0].EnvelopeRaw))
-			}
-			var summary map[string]any
-			if err := json.Unmarshal(out[0].Evidence, &summary); err != nil {
-				t.Fatalf("summary is not a JSON object: %v", err)
-			}
-			want := map[string]any{"transaction_id": id.String(), "status": "errored", "steps": float64(0)}
-			if len(summary) != len(want) {
-				t.Errorf("summary has %d keys, want %d", len(summary), len(want))
-			}
-			for k, w := range want {
-				if summary[k] != w {
-					t.Errorf("summary %s does not match", k)
-				}
-			}
-		})
+		}
 	})
 }

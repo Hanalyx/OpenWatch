@@ -30,6 +30,9 @@ import (
 	"github.com/Hanalyx/openwatch/internal/remediation/evidencecheck"
 )
 
+// fixtureTxnID is the transaction id every published Kensa vector signs.
+var fixtureTxnID = uuid.MustParse("11111111-2222-3333-4444-555555555555")
+
 func vectors(t *testing.T) map[string]evidencecheck.Vector {
 	t.Helper()
 	v, err := evidencecheck.NumericVectors()
@@ -151,7 +154,7 @@ func TestEvidence_SignedV2RoundTrip(t *testing.T) {
 					t.Fatalf("fixture %s spells the number %q, want %q", c.vector, got, c.token)
 				}
 				reqID := executingRequest(t, pool, svc, "ev-ac01-"+c.name)
-				txn := ExecTxn{TxnID: uuid.Must(uuid.NewV7()), Status: "committed", Evidence: v.Envelope, EnvelopeRaw: v.Envelope}
+				txn := ExecTxn{TxnID: fixtureTxnID, Status: "committed", Evidence: v.Envelope, EnvelopeRaw: v.Envelope}
 				if _, err := svc.RecordExecution(context.Background(), reqID, "ev-ac01-"+c.name, []ExecTxn{txn}); err != nil {
 					t.Fatalf("RecordExecution: %v", err)
 				}
@@ -174,7 +177,7 @@ func TestEvidence_SignedV1RoundTrip(t *testing.T) {
 		svc := NewService(pool, fakeEmitter(&[]emitCall{}))
 		v := vectors(t)["v1/integer"]
 		reqID := executingRequest(t, pool, svc, "ev-ac02")
-		txn := ExecTxn{TxnID: uuid.Must(uuid.NewV7()), Status: "committed", Evidence: v.Envelope, EnvelopeRaw: v.Envelope}
+		txn := ExecTxn{TxnID: fixtureTxnID, Status: "committed", Evidence: v.Envelope, EnvelopeRaw: v.Envelope}
 		if _, err := svc.RecordExecution(context.Background(), reqID, "ev-ac02", []ExecTxn{txn}); err != nil {
 			t.Fatalf("RecordExecution: %v", err)
 		}
@@ -252,7 +255,7 @@ func TestEvidence_HistoricalV1Row(t *testing.T) {
 				 mechanism, phase_result, evidence, steps, pre_state,
 				 kensa_version, dry_run, applied_at)
 			VALUES ($1,$2,$3,$4,$5,$6,$7,$8::jsonb,$9::jsonb,$10::jsonb,$11,false,now())`,
-			uuid.Must(uuid.NewV7()), reqID, 0, "ev-ac03", uuid.NewString(), nil,
+			uuid.Must(uuid.NewV7()), reqID, 0, "ev-ac03", fixtureTxnID.String(), nil,
 			"committed", v.Envelope, []byte("[]"), []byte("[]"), "v0.12.0"); err != nil {
 			t.Fatalf("0068-era insert: %v", err)
 		}
@@ -292,7 +295,7 @@ func TestEvidence_V2WithoutOriginalBytes(t *testing.T) {
 		svc := NewService(pool, fakeEmitter(&[]emitCall{}))
 		v := vectors(t)["v2/number-exponent"]
 		reqID := executingRequest(t, pool, svc, "ev-ac04")
-		txn := ExecTxn{TxnID: uuid.Must(uuid.NewV7()), Status: "committed", Evidence: v.Envelope}
+		txn := ExecTxn{TxnID: fixtureTxnID, Status: "committed", Evidence: v.Envelope}
 		if _, err := svc.RecordExecution(context.Background(), reqID, "ev-ac04", []ExecTxn{txn}); err != nil {
 			t.Fatalf("RecordExecution: %v", err)
 		}
@@ -329,7 +332,7 @@ func TestEvidence_ProjectionFailsForExponents(t *testing.T) {
 			t.Run(c.name, func(t *testing.T) {
 				v := vs[c.vector]
 				reqID := executingRequest(t, pool, svc, "ev-ac05-"+c.name)
-				txn := ExecTxn{TxnID: uuid.Must(uuid.NewV7()), Status: "committed", Evidence: v.Envelope, EnvelopeRaw: v.Envelope}
+				txn := ExecTxn{TxnID: fixtureTxnID, Status: "committed", Evidence: v.Envelope, EnvelopeRaw: v.Envelope}
 				if _, err := svc.RecordExecution(context.Background(), reqID, "ev-ac05-"+c.name, []ExecTxn{txn}); err != nil {
 					t.Fatalf("RecordExecution: %v", err)
 				}
@@ -365,13 +368,15 @@ func TestEvidence_Unsigned(t *testing.T) {
 		}{
 			{"summary", ExecTxn{Status: "errored", Evidence: summary}, nil,
 				func(e TransactionEvidence) []byte { return e.Projection }},
-			{"unsigned_envelope", ExecTxn{Status: "errored", Evidence: unsigned, EnvelopeRaw: unsigned}, unsigned,
+			{"unsigned_envelope", ExecTxn{TxnID: fixtureTxnID, Status: "errored", Evidence: unsigned, EnvelopeRaw: unsigned}, unsigned,
 				func(TransactionEvidence) []byte { return unsigned }},
 		}
 		for _, c := range cases {
 			t.Run(c.name, func(t *testing.T) {
 				reqID := executingRequest(t, pool, svc, "ev-ac06-"+c.name)
-				c.txn.TxnID = uuid.Must(uuid.NewV7())
+				if c.txn.TxnID == uuid.Nil {
+					c.txn.TxnID = uuid.Must(uuid.NewV7())
+				}
 				if _, err := svc.RecordExecution(context.Background(), reqID, "ev-ac06-"+c.name, []ExecTxn{c.txn}); err != nil {
 					t.Fatalf("RecordExecution: %v", err)
 				}
@@ -413,53 +418,259 @@ func unsignedEnvelope(t *testing.T, signed []byte) []byte {
 	return b
 }
 
+func distinctVectors(t *testing.T) (a, b evidencecheck.Vector) {
+	t.Helper()
+	vs, err := evidencecheck.DistinctTransactionVectors()
+	if err != nil {
+		t.Fatalf("load distinct vectors: %v", err)
+	}
+	return vs["v2/distinct-a-number-exponent"], vs["v2/distinct-b-inexact-large-integer"]
+}
+
+var (
+	distinctIDA = uuid.MustParse("0b7e2f10-5c4d-4e3a-8f21-6d9c0a1b2c3d")
+	distinctIDB = uuid.MustParse("5d1c9e8a-2b3f-4a6d-9c7e-1f0a2b3c4d5e")
+)
+
+// journalSnapshot is every column the evidence tests promise about a
+// request's journal, for before-and-after comparison.
+func journalSnapshot(t *testing.T, pool *pgxpool.Pool, reqID uuid.UUID) string {
+	t.Helper()
+	rows, err := pool.Query(context.Background(), `
+		SELECT id, ordinal, COALESCE(kensa_txn_id, ''), evidence::text, COALESCE(encode(evidence_envelope_raw, 'hex'), '')
+		  FROM remediation_transactions WHERE request_id = $1 ORDER BY ordinal`, reqID)
+	if err != nil {
+		t.Fatalf("journal snapshot: %v", err)
+	}
+	defer rows.Close()
+	var b strings.Builder
+	for rows.Next() {
+		var id uuid.UUID
+		var ord int
+		var k, ev, raw string
+		if err := rows.Scan(&id, &ord, &k, &ev, &raw); err != nil {
+			t.Fatalf("journal snapshot scan: %v", err)
+		}
+		fmt.Fprintf(&b, "%s|%d|%s|%s|%s\n", id, ord, k, shortHash([]byte(ev)), shortHash([]byte(raw)))
+	}
+	return b.String()
+}
+
 // @ac AC-07
-// Each row keeps its own bytes beside its own Kensa transaction id, and a
-// repeated RecordExecution changes neither.
+// Two transactions written together each keep the envelope that signs their
+// own Kensa transaction id.
 func TestEvidence_PairedPerTransaction(t *testing.T) {
 	t.Run("system-remediation-evidence/AC-07", func(t *testing.T) {
 		ctx := context.Background()
 		pool := freshPool(t)
 		svc := NewService(pool, fakeEmitter(&[]emitCall{}))
-		vs := vectors(t)
-		first, second := vs["v2/number-exponent"], vs["v2/inexact-large-integer"]
-		id0 := uuid.MustParse("0b7e2f10-5c4d-4e3a-8f21-6d9c0a1b2c3d")
-		id1 := uuid.MustParse("5d1c9e8a-2b3f-4a6d-9c7e-1f0a2b3c4d5e")
+		a, b := distinctVectors(t)
 		reqID := executingRequest(t, pool, svc, "ev-ac07")
 		txns := []ExecTxn{
-			{TxnID: id0, Status: "committed", Evidence: first.Envelope, EnvelopeRaw: first.Envelope},
-			{TxnID: id1, Status: "committed", Evidence: second.Envelope, EnvelopeRaw: second.Envelope},
+			{TxnID: distinctIDA, Status: "committed", Evidence: a.Envelope, EnvelopeRaw: a.Envelope},
+			{TxnID: distinctIDB, Status: "committed", Evidence: b.Envelope, EnvelopeRaw: b.Envelope},
 		}
 		if _, err := svc.RecordExecution(ctx, reqID, "ev-ac07", txns); err != nil {
 			t.Fatalf("RecordExecution: %v", err)
 		}
-		check := func(stage string) {
-			got, err := svc.TransactionEvidence(ctx, reqID)
+		got, err := svc.TransactionEvidence(ctx, reqID)
+		if err != nil {
+			t.Fatalf("reader: %v", err)
+		}
+		if len(got) != 2 {
+			t.Fatalf("reader returned %d records, want 2", len(got))
+		}
+		for i, want := range []struct {
+			id uuid.UUID
+			v  evidencecheck.Vector
+		}{{distinctIDA, a}, {distinctIDB, b}} {
+			rec := got[i]
+			if rec.Ordinal != i {
+				t.Errorf("record %d has ordinal %d", i, rec.Ordinal)
+			}
+			if rec.KensaTxnID != want.id.String() {
+				t.Errorf("record %d: journal Kensa transaction id is not the one written", i)
+			}
+			signed, err := evidencecheck.SignedTransactionID(rec.Bytes)
 			if err != nil {
-				t.Fatalf("%s: reader: %v", stage, err)
+				t.Errorf("record %d: read signed transaction id: %v", i, err)
+			} else if signed != rec.KensaTxnID {
+				t.Errorf("record %d: envelope signs another transaction than its journal row", i)
 			}
-			if len(got) != 2 {
-				t.Fatalf("%s: reader returned %d records, want 2", stage, len(got))
-			}
-			for i, want := range []struct {
-				id uuid.UUID
-				v  evidencecheck.Vector
-			}{{id0, first}, {id1, second}} {
-				if got[i].Ordinal != i {
-					t.Errorf("%s: record %d has ordinal %d", stage, i, got[i].Ordinal)
-				}
-				if got[i].KensaTxnID != want.id.String() {
-					t.Errorf("%s: record %d is paired with another Kensa transaction id", stage, i)
-				}
-				wantVerifies(t, fmt.Sprintf("%s: record %d", stage, i), got[i].Bytes, want.v, "v2")
-				wantSameBytes(t, fmt.Sprintf("%s: record %d bytes", stage, i), got[i].Bytes, want.v.Envelope)
+			wantVerifies(t, fmt.Sprintf("record %d", i), rec.Bytes, want.v, "v2")
+			wantSameBytes(t, fmt.Sprintf("record %d bytes", i), rec.Bytes, want.v.Envelope)
+			if rec.Form != EvidenceSignedOriginal {
+				t.Errorf("record %d: form %q, want %q", i, rec.Form, EvidenceSignedOriginal)
 			}
 		}
-		check("first write")
-		swapped := []ExecTxn{txns[1], txns[0]}
-		if _, err := svc.RecordExecution(ctx, reqID, "ev-ac07", swapped); !errors.Is(err, ErrWrongState) {
+	})
+}
+
+// @ac AC-10
+// A repeated RecordExecution is refused and changes no journal row.
+func TestEvidence_RepeatedWriteRefused(t *testing.T) {
+	t.Run("system-remediation-evidence/AC-10", func(t *testing.T) {
+		ctx := context.Background()
+		pool := freshPool(t)
+		svc := NewService(pool, fakeEmitter(&[]emitCall{}))
+		a, b := distinctVectors(t)
+		reqID := executingRequest(t, pool, svc, "ev-ac10")
+		txns := []ExecTxn{
+			{TxnID: distinctIDA, Status: "committed", Evidence: a.Envelope, EnvelopeRaw: a.Envelope},
+			{TxnID: distinctIDB, Status: "committed", Evidence: b.Envelope, EnvelopeRaw: b.Envelope},
+		}
+		if _, err := svc.RecordExecution(ctx, reqID, "ev-ac10", txns); err != nil {
+			t.Fatalf("first RecordExecution: %v", err)
+		}
+		before := journalSnapshot(t, pool, reqID)
+		if strings.Count(before, "\n") != 2 {
+			t.Fatalf("first write left %d journal rows, want 2", strings.Count(before, "\n"))
+		}
+		if _, err := svc.RecordExecution(ctx, reqID, "ev-ac10", []ExecTxn{txns[1], txns[0]}); !errors.Is(err, ErrWrongState) {
 			t.Errorf("repeated RecordExecution: %v, want ErrWrongState", err)
 		}
-		check("after repeat")
+		if after := journalSnapshot(t, pool, reqID); after != before {
+			t.Error("the refused retry changed the journal")
+		}
+	})
+}
+
+// @ac AC-12
+// Envelope bytes that sign another transaction than the journaled one are
+// refused, and the journal is left unchanged.
+func TestEvidence_MismatchedSignedIDRefused(t *testing.T) {
+	t.Run("system-remediation-evidence/AC-12", func(t *testing.T) {
+		ctx := context.Background()
+		pool := freshPool(t)
+		svc := NewService(pool, fakeEmitter(&[]emitCall{}))
+		a, b := distinctVectors(t)
+		reqID := executingRequest(t, pool, svc, "ev-ac12")
+		txns := []ExecTxn{
+			{TxnID: distinctIDA, Status: "committed", Evidence: a.Envelope, EnvelopeRaw: a.Envelope},
+			// b signs distinctIDB, but is journaled under distinctIDA.
+			{TxnID: distinctIDA, Status: "committed", Evidence: b.Envelope, EnvelopeRaw: b.Envelope},
+		}
+		if _, err := svc.RecordExecution(ctx, reqID, "ev-ac12", txns); !errors.Is(err, ErrEvidenceMismatch) {
+			t.Errorf("RecordExecution: %v, want ErrEvidenceMismatch", err)
+		}
+		if snap := journalSnapshot(t, pool, reqID); snap != "" {
+			t.Errorf("journal has %d rows after the refused write, want 0", strings.Count(snap, "\n"))
+		}
+		var status string
+		if err := pool.QueryRow(ctx, `SELECT status FROM remediation_requests WHERE id = $1`, reqID).Scan(&status); err != nil {
+			t.Fatalf("read request status: %v", err)
+		}
+		if status != string(StatusExecuting) {
+			t.Errorf("request status %q after the refused write, want executing", status)
+		}
+	})
+}
+
+// @ac AC-13
+// With envelope bytes and a different projection in one input, both stored
+// forms come from the envelope bytes.
+func TestEvidence_ProjectionComesFromEnvelopeBytes(t *testing.T) {
+	t.Run("system-remediation-evidence/AC-13", func(t *testing.T) {
+		ctx := context.Background()
+		pool := freshPool(t)
+		svc := NewService(pool, fakeEmitter(&[]emitCall{}))
+		vs := vectors(t)
+		raw, other := vs["v2/float-tiny"], vs["v2/number-exponent"]
+		reqID := executingRequest(t, pool, svc, "ev-ac13")
+		txn := ExecTxn{TxnID: fixtureTxnID, Status: "committed", EnvelopeRaw: raw.Envelope, Evidence: other.Envelope}
+		if _, err := svc.RecordExecution(ctx, reqID, "ev-ac13", []ExecTxn{txn}); err != nil {
+			t.Fatalf("RecordExecution: %v", err)
+		}
+		stored, _ := rawColumn(t, pool, reqID)
+		wantSameBytes(t, "evidence_envelope_raw", stored, raw.Envelope)
+		var fromRaw bool
+		var projection []byte
+		if err := pool.QueryRow(ctx,
+			`SELECT evidence = $2::jsonb, evidence FROM remediation_transactions WHERE request_id = $1`,
+			reqID, string(raw.Envelope)).Scan(&fromRaw, &projection); err != nil {
+			t.Fatalf("compare projection: %v", err)
+		}
+		if !fromRaw {
+			t.Error("evidence projection is not the JSONB of the stored envelope bytes")
+		}
+		if got := numberToken(projection); got != "0.0000001" {
+			t.Errorf("projection spells the number %q, want 0.0000001 (the stored envelope's 1e-7)", got)
+		}
+		got := readOne(t, svc, reqID)
+		wantVerifies(t, "reader bytes", got.Bytes, raw, "v2")
+	})
+}
+
+// envelopeEdit returns a fixture envelope with numbers kept as tokens and
+// edit applied to its top-level fields.
+func envelopeEdit(t *testing.T, signed []byte, edit func(map[string]any)) []byte {
+	t.Helper()
+	dec := json.NewDecoder(bytes.NewReader(signed))
+	dec.UseNumber()
+	var m map[string]any
+	if err := dec.Decode(&m); err != nil {
+		t.Fatalf("decode fixture: %v", err)
+	}
+	edit(m)
+	b, err := json.Marshal(m)
+	if err != nil {
+		t.Fatalf("encode edited envelope: %v", err)
+	}
+	return b
+}
+
+// @ac AC-14
+// Damaged evidence on a stored row is invalid, with no verification bytes.
+func TestEvidence_DamagedIsInvalid(t *testing.T) {
+	t.Run("system-remediation-evidence/AC-14", func(t *testing.T) {
+		ctx := context.Background()
+		pool := freshPool(t)
+		svc := NewService(pool, fakeEmitter(&[]emitCall{}))
+		base := vectors(t)["v2/number-exponent"].Envelope
+		a, _ := distinctVectors(t)
+		cases := []struct {
+			name, problem string
+			raw           []byte
+		}{
+			{"malformed_signature", "malformed signature",
+				envelopeEdit(t, base, func(m map[string]any) { m["signature"] = "not-base64!" })},
+			{"signature_without_schema_version", "missing schema_version",
+				envelopeEdit(t, base, func(m map[string]any) { delete(m, "schema_version") })},
+			{"malformed_original_bytes", "not a JSON object",
+				[]byte(`{"schema_version":"v2","transaction_id":`)},
+			{"signature_missing_on_committed", "signature missing",
+				envelopeEdit(t, base, func(m map[string]any) { delete(m, "signature"); delete(m, "signing_key_id") })},
+			{"signed_id_differs_from_row", "signed transaction id differs from the row", a.Envelope},
+		}
+		for _, c := range cases {
+			t.Run(c.name, func(t *testing.T) {
+				reqID := executingRequest(t, pool, svc, "ev-ac14-"+c.name)
+				projection := c.raw
+				if !json.Valid(projection) {
+					projection = []byte("{}")
+				}
+				// Inserted directly: the writer refuses some of these, and the
+				// reader must still classify a row that storage damage or
+				// another writer left behind.
+				if _, err := pool.Exec(ctx, `
+					INSERT INTO remediation_transactions
+						(id, request_id, ordinal, rule_id, kensa_txn_id, phase_result, evidence,
+						 steps, pre_state, dry_run, applied_at, evidence_envelope_raw)
+					VALUES ($1,$2,0,$3,$4,'committed',$5::jsonb,'[]'::jsonb,'[]'::jsonb,false,now(),$6::bytea)`,
+					uuid.Must(uuid.NewV7()), reqID, "ev-ac14-"+c.name, fixtureTxnID.String(), string(projection), c.raw); err != nil {
+					t.Fatalf("insert damaged row: %v", err)
+				}
+				got := readOne(t, svc, reqID)
+				if got.Form != EvidenceInvalid {
+					t.Errorf("form %q, want %q", got.Form, EvidenceInvalid)
+				}
+				if got.Bytes != nil {
+					t.Errorf("reader offered %d verification bytes, want none", len(got.Bytes))
+				}
+				if got.Problem != c.problem {
+					t.Errorf("problem %q, want %q", got.Problem, c.problem)
+				}
+			})
+		}
 	})
 }

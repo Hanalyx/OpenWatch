@@ -40,7 +40,7 @@ func TestRemediationWorker_KeepsEnvelopeBytes(t *testing.T) {
 			return &kensa.RemediationRunResult{
 				HostID: h, RuleID: r, StartedAt: now, CompletedAt: now,
 				Transactions: []kensa.RemediationTxn{{
-					TxnID: uuid.Must(uuid.NewV7()), Status: "committed",
+					TxnID: uuid.MustParse("11111111-2222-3333-4444-555555555555"), Status: "committed",
 					Evidence: bytes.Clone(v.Envelope), EnvelopeRaw: bytes.Clone(v.Envelope),
 				}},
 			}, "", nil

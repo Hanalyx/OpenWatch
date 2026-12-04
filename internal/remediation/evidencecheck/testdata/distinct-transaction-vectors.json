@@ -1,0 +1,71 @@
+{
+  "source": "Kensa v0.13.0 internal/evidence Signer (evidence.New) with the public test seed of numeric-vectors.json; transaction_id changed from the source vector, then signed and verified by Kensa; generator recorded in OpenWatch .workflow/scratch/ow-97-2026-12-04/criteria-r2/",
+  "vectors": [
+    {
+      "name": "v2/distinct-a-number-exponent",
+      "source_vector": "v2/number-exponent",
+      "transaction_id": "0b7e2f10-5c4d-4e3a-8f21-6d9c0a1b2c3d",
+      "envelope": {
+        "schema_version": "v2",
+        "transaction_id": "0b7e2f10-5c4d-4e3a-8f21-6d9c0a1b2c3d",
+        "rule_id": "numeric-control",
+        "host_id": "offline-fixture",
+        "started_at": "2026-10-20T12:00:00.123456789Z",
+        "finished_at": "2026-10-20T12:00:00.123456789Z",
+        "pre_state_bundle": [
+          {
+            "StepIndex": 0,
+            "Mechanism": "fixture",
+            "Capturable": true,
+            "Data": {
+              "number": 1e20
+            },
+            "CapturedAt": "2026-10-20T12:00:00.123456789Z"
+          }
+        ],
+        "apply_steps": null,
+        "validator_results": null,
+        "decision": "committed",
+        "post_state_bundle": null,
+        "framework_refs": null,
+        "signing_key_id": "56475aa75463474c0285df5dbf2bcab73da651358839e9b77481b2eab107708c",
+        "signature": "sjQwcdn4qTlMm6X+makcZXxDFZ9dxWNoA4FPoXOO3vbcD7hrFm4fyzqk7L1GMNYnjw3aLHP+0wrzDi7yJ5RyAA=="
+      },
+      "public_key": "A6EHv/POEL4dcN0Y50vAmWfk1jCbpQ1fHdyGZBJVMbg=",
+      "hash": "4f4f7b94cbd3e94f3c0fd8b6c61b6592a41b5255c96f63c937e6b3d6c869d49b"
+    },
+    {
+      "name": "v2/distinct-b-inexact-large-integer",
+      "source_vector": "v2/inexact-large-integer",
+      "transaction_id": "5d1c9e8a-2b3f-4a6d-9c7e-1f0a2b3c4d5e",
+      "envelope": {
+        "schema_version": "v2",
+        "transaction_id": "5d1c9e8a-2b3f-4a6d-9c7e-1f0a2b3c4d5e",
+        "rule_id": "numeric-control",
+        "host_id": "offline-fixture",
+        "started_at": "2026-10-20T12:00:00.123456789Z",
+        "finished_at": "2026-10-20T12:00:00.123456789Z",
+        "pre_state_bundle": [
+          {
+            "StepIndex": 0,
+            "Mechanism": "fixture",
+            "Capturable": true,
+            "Data": {
+              "number": 9007199254740993
+            },
+            "CapturedAt": "2026-10-20T12:00:00.123456789Z"
+          }
+        ],
+        "apply_steps": null,
+        "validator_results": null,
+        "decision": "committed",
+        "post_state_bundle": null,
+        "framework_refs": null,
+        "signing_key_id": "56475aa75463474c0285df5dbf2bcab73da651358839e9b77481b2eab107708c",
+        "signature": "SgFICy/l8mOmXFaLf5LiIaOHswop6Hj7Usn6x4aw5F5QFiWH/ZQjOQV+t3H0INtVHCQw34zOVhEWi0SAziQbBA=="
+      },
+      "public_key": "A6EHv/POEL4dcN0Y50vAmWfk1jCbpQ1fHdyGZBJVMbg=",
+      "hash": "c642d88e955323267d61992037ea8fc17138b723e585ef6ca9f205e36dcf5212"
+    }
+  ]
+}
