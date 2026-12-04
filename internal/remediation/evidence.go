@@ -13,12 +13,16 @@ import (
 	"github.com/google/uuid"
 )
 
-// envelopeBelongsTo reports ErrEvidenceMismatch unless raw is empty or
-// passes the transaction_id check the reader applies, for txnID
+// envelopeBelongsTo reports ErrEvidenceMismatch unless raw is nil (the
+// writer supplied no original) or passes the checks the reader applies to a
+// stored original for txnID: not empty, and the transaction_id check
 // (system-remediation-evidence C-06). The error names the reader's problem.
 func envelopeBelongsTo(raw []byte, txnID uuid.UUID) error {
-	if len(raw) == 0 {
+	if raw == nil {
 		return nil
+	}
+	if len(raw) == 0 {
+		return fmt.Errorf("%w: %s", ErrEvidenceMismatch, problemEmptyOriginal)
 	}
 	fields, problem := topLevelFields(raw)
 	if problem == "" {
@@ -65,12 +69,18 @@ func topLevelFields(b []byte) (map[string]json.RawMessage, string) {
 	return fields, ""
 }
 
+// canonicalUUID is the hyphenated 8-4-4-4-12 form, in either case. uuid.Parse
+// also accepts braces, a urn:uuid: prefix and 32 bare hex digits, and at the
+// braced length it discards the outer characters without checking them, so
+// "(...)" parses too. The spelling is checked before the value.
+var canonicalUUID = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
+
 // belongsToRow is the transaction_id check shared by the writer and the
-// reader: the exact key transaction_id holds a UUID string equal to the row's
-// Kensa transaction id.
+// reader: the exact key transaction_id holds a canonical UUID string equal to
+// the row's Kensa transaction id.
 func belongsToRow(fields map[string]json.RawMessage, rowTxnID string) string {
 	var named string
-	if err := json.Unmarshal(fields["transaction_id"], &named); err != nil {
+	if err := json.Unmarshal(fields["transaction_id"], &named); err != nil || !canonicalUUID.MatchString(named) {
 		return problemTxnID
 	}
 	got, err := uuid.Parse(named)
@@ -91,10 +101,12 @@ const (
 	// EvidenceSignedOriginal: Bytes are the signed envelope exactly as the
 	// adapter serialized it. Verify them under their schema version.
 	EvidenceSignedOriginal EvidenceForm = "signed_original"
-	// EvidenceLegacyV1Projection: the row predates stored envelope bytes and
-	// holds a signed v1 envelope. Bytes are its JSONB projection. Kensa's v1
-	// verifier decodes numbers as float64, so the projection verifies the
-	// same as the original did, with v1's historical precision limits.
+	// EvidenceLegacyV1Projection: the row has no stored original and holds a
+	// signed v1 envelope. Bytes are its JSONB projection, with the original
+	// signature unchanged, for an auditor to submit to Kensa's v1 verifier,
+	// whose result decides. v1 reads numbers as float64, so a respelled
+	// number still verifies, but a value JSONB changed does not: JSONB stores
+	// negative zero as 0, and such a projection fails verification.
 	EvidenceLegacyV1Projection EvidenceForm = "legacy_v1_projection"
 	// EvidenceOriginalUnavailable: the row holds a signed envelope of a
 	// schema other than v1 and no stored original bytes. Bytes is nil: the
@@ -111,9 +123,10 @@ const (
 )
 
 // ErrEvidenceMismatch is returned by RecordExecution when a transaction's
-// envelope bytes fail the transaction_id check the reader also applies: one
-// JSON object, no keys equal under case folding, an exact transaction_id key
-// holding a UUID string equal to the journaled id. Nothing is written.
+// envelope bytes are empty but not nil, or fail the transaction_id check the
+// reader also applies: one JSON object, no keys equal under case folding, an
+// exact transaction_id key holding a canonical UUID string equal to the
+// journaled id. Nothing is written.
 var ErrEvidenceMismatch = errors.New("remediation: evidence envelope does not belong to its transaction")
 
 // TransactionEvidence is one journal row's evidence, for a verifier.
@@ -142,7 +155,7 @@ type TransactionEvidence struct {
 //   - stored envelope bytes, a well-formed signed envelope for this row:
 //     signed_original, Bytes are those bytes;
 //   - evidence_envelope_raw NULL, signed v1 projection: legacy_v1_projection,
-//     Bytes are the projection;
+//     Bytes are the projection for Kensa's v1 verifier to judge;
 //   - evidence_envelope_raw NULL, any other signed envelope:
 //     original_unavailable, no Bytes;
 //   - the adapter's summary or the writer's empty object, stored as a

@@ -184,7 +184,9 @@ type ExecTxn struct {
 	// remediation_transactions.evidence JSONB column.
 	Evidence []byte
 	// EnvelopeRaw is the serialized evidence envelope exactly as the adapter
-	// produced it, or nil when the transaction has no envelope. Kensa v2
+	// produced it, or nil when the transaction has no envelope. An empty,
+	// non-nil value is an empty original, and RecordExecution refuses it
+	// (system-remediation-evidence C-06). Kensa v2
 	// signs each number's exact spelling, and JSONB rewrites spellings, so
 	// verification needs these bytes rather than the projection
 	// (spec system-remediation-evidence).
