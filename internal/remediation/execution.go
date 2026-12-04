@@ -120,6 +120,14 @@ func (s *Service) transitionFrom(ctx context.Context, id uuid.UUID, eligible fun
 // finalStatus is computed from the transactions; the caller does not pass it.
 // Returns the updated Request.
 func (s *Service) RecordExecution(ctx context.Context, id uuid.UUID, ruleID string, txns []ExecTxn) (Request, error) {
+	// Envelope bytes must belong to the transaction they are journaled
+	// under; check every one before writing anything
+	// (system-remediation-evidence C-06).
+	for _, t := range txns {
+		if err := envelopeBelongsTo(t.EnvelopeRaw, t.TxnID); err != nil {
+			return Request{}, err
+		}
+	}
 	final, failReason := rollUpOutcome(ctx, txns)
 
 	tx, err := s.pool.Begin(ctx)
@@ -155,19 +163,19 @@ func (s *Service) RecordExecution(ctx context.Context, id uuid.UUID, ruleID stri
 	if existing == 0 {
 		for i, t := range txns {
 			phase := phaseResult(t)
+			// With envelope bytes, both stored forms come from them: the bytes
+			// go in unchanged and the projection is their JSONB parse, in
+			// this same INSERT. Without them (older writers), the given
+			// projection is stored and the bytes column is NULL
+			// (system-remediation-evidence C-01).
+			var raw []byte
 			ev := t.Evidence
-			if len(ev) == 0 {
+			if len(t.EnvelopeRaw) > 0 {
+				raw = t.EnvelopeRaw
 				ev = t.EnvelopeRaw
 			}
 			if len(ev) == 0 {
 				ev = []byte("{}")
-			}
-			// The envelope bytes go in unchanged beside the projection, in
-			// this same INSERT; nil stores NULL (system-remediation-evidence
-			// C-01).
-			var raw []byte
-			if len(t.EnvelopeRaw) > 0 {
-				raw = t.EnvelopeRaw
 			}
 			steps := t.Steps
 			if len(steps) == 0 {
