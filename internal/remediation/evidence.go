@@ -77,7 +77,8 @@ var canonicalUUID = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-
 
 // belongsToRow is the transaction_id check shared by the writer and the
 // reader: the exact key transaction_id holds a canonical UUID string equal to
-// the row's Kensa transaction id.
+// the row's Kensa transaction id, which must be canonical too. The writer
+// always passes a canonical id, so a malformed one is a damaged row.
 func belongsToRow(fields map[string]json.RawMessage, rowTxnID string) string {
 	var named string
 	if err := json.Unmarshal(fields["transaction_id"], &named); err != nil || !canonicalUUID.MatchString(named) {
@@ -86,6 +87,9 @@ func belongsToRow(fields map[string]json.RawMessage, rowTxnID string) string {
 	got, err := uuid.Parse(named)
 	if err != nil {
 		return problemTxnID
+	}
+	if !canonicalUUID.MatchString(rowTxnID) {
+		return problemRowTxnID
 	}
 	if row, err := uuid.Parse(rowTxnID); err != nil || row != got {
 		return problemOtherRow
@@ -202,6 +206,7 @@ const (
 	problemKeyCollision  = "duplicate or case-variant key"
 	problemTxnID         = "transaction_id missing or not a UUID string"
 	problemOtherRow      = "transaction id differs from the row"
+	problemRowTxnID      = "journal transaction id is not a UUID string"
 	problemEmptyOriginal = "stored original is empty"
 	problemSummary       = "malformed summary"
 	problemNoSchema      = "missing schema_version"

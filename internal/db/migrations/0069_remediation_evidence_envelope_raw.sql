@@ -36,7 +36,7 @@ ALTER TABLE remediation_transactions
     ADD COLUMN evidence_envelope_raw BYTEA;
 
 COMMENT ON COLUMN remediation_transactions.evidence_envelope_raw IS
-    'Exact serialized Kensa evidence envelope as the adapter produced it; verify signatures over these bytes, never over the evidence JSONB projection. NULL when there is no envelope or the row predates migration 0069.';
+    'Exact serialized Kensa evidence envelope as the adapter produced it. Auditors verify the signature over these bytes when present. When NULL, a signed v1 envelope in the evidence JSONB projection can be submitted to the Kensa v1 verifier and may fail verification; a v2 projection cannot substitute for the original. NULL when there is no envelope or the row predates migration 0069.';
 
 -- +goose Down
 -- Dropping the column discards the only copy of the signed bytes. Rows
