@@ -58,7 +58,11 @@ type RemediationTxn struct {
 	TxnID    uuid.UUID
 	Status   string
 	Evidence json.RawMessage
-	Err      string
+	// EnvelopeRaw is the serialized signed evidence envelope, nil when the
+	// transaction has none. The journal stores it unchanged beside the JSONB
+	// projection (spec system-remediation-evidence).
+	EnvelopeRaw json.RawMessage
+	Err         string
 	// HostUnchanged mirrors api.TransactionResult.HostUnchanged: true if and
 	// only if Kensa can prove the host is in its pre-transaction state.
 	HostUnchanged bool
@@ -293,10 +297,12 @@ func findRule(rules []*kensaapi.Rule, ruleID string) *kensaapi.Rule {
 func mapTxns(in []kensaapi.TransactionResult) []RemediationTxn {
 	out := make([]RemediationTxn, 0, len(in))
 	for _, t := range in {
+		evidence, envelope := txnEvidence(t)
 		txn := RemediationTxn{
 			TxnID:            t.TransactionID,
 			Status:           string(t.Status),
-			Evidence:         txnEvidence(t),
+			Evidence:         evidence,
+			EnvelopeRaw:      envelope,
 			HostUnchanged:    t.HostUnchanged,
 			AlreadyCompliant: t.AlreadyCompliant,
 			Steps:            mapSteps(t.Steps),
@@ -329,12 +335,16 @@ func friendlyTxnErr(raw string) string {
 	return raw
 }
 
-// txnEvidence marshals the signed evidence envelope (or a transaction
-// summary) for the journal.
-func txnEvidence(t kensaapi.TransactionResult) json.RawMessage {
+// txnEvidence returns the journal's evidence projection and the envelope
+// bytes. A typed envelope is serialized once and the same bytes are both
+// values, so the journal keeps exactly what the projection was made from
+// (system-remediation-evidence C-04). Without an envelope, or if it cannot be
+// serialized, the projection is a transaction summary and there are no
+// envelope bytes.
+func txnEvidence(t kensaapi.TransactionResult) (evidence, envelope json.RawMessage) {
 	if t.Envelope != nil {
 		if b, err := json.Marshal(t.Envelope); err == nil {
-			return b
+			return b, b
 		}
 	}
 	b, _ := json.Marshal(map[string]any{
@@ -342,7 +352,7 @@ func txnEvidence(t kensaapi.TransactionResult) json.RawMessage {
 		"status":         string(t.Status),
 		"steps":          len(t.Steps),
 	})
-	return b
+	return b, nil
 }
 
 // mapSteps carries Kensa's per-phase journal across the package boundary.

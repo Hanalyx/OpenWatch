@@ -120,6 +120,14 @@ func (s *Service) transitionFrom(ctx context.Context, id uuid.UUID, eligible fun
 // finalStatus is computed from the transactions; the caller does not pass it.
 // Returns the updated Request.
 func (s *Service) RecordExecution(ctx context.Context, id uuid.UUID, ruleID string, txns []ExecTxn) (Request, error) {
+	// Envelope bytes must belong to the transaction they are journaled
+	// under; check every one before writing anything
+	// (system-remediation-evidence C-06).
+	for _, t := range txns {
+		if err := envelopeBelongsTo(t.EnvelopeRaw, t.TxnID); err != nil {
+			return Request{}, err
+		}
+	}
 	final, failReason := rollUpOutcome(ctx, txns)
 
 	tx, err := s.pool.Begin(ctx)
@@ -155,7 +163,17 @@ func (s *Service) RecordExecution(ctx context.Context, id uuid.UUID, ruleID stri
 	if existing == 0 {
 		for i, t := range txns {
 			phase := phaseResult(t)
+			// With envelope bytes, both stored forms come from them: the bytes
+			// go in unchanged and the projection is their JSONB parse, in
+			// this same INSERT. Without them (older writers), the given
+			// projection is stored and the bytes column is NULL
+			// (system-remediation-evidence C-01).
+			var raw []byte
 			ev := t.Evidence
+			if len(t.EnvelopeRaw) > 0 {
+				raw = t.EnvelopeRaw
+				ev = t.EnvelopeRaw
+			}
 			if len(ev) == 0 {
 				ev = []byte("{}")
 			}
@@ -172,10 +190,10 @@ func (s *Service) RecordExecution(ctx context.Context, id uuid.UUID, ruleID stri
 				INSERT INTO remediation_transactions
 					(id, request_id, ordinal, rule_id, kensa_txn_id,
 					 mechanism, phase_result, evidence, steps, pre_state,
-					 kensa_version, dry_run, applied_at)
-				VALUES ($1,$2,$3,$4,$5,$6,$7,$8::jsonb,$9::jsonb,$10::jsonb,$11,false,now())`,
+					 kensa_version, dry_run, applied_at, evidence_envelope_raw)
+				VALUES ($1,$2,$3,$4,$5,$6,$7,$8::jsonb,$9::jsonb,$10::jsonb,$11,false,now(),$12::bytea)`,
 				txnID, id, i, ruleID, t.TxnID.String(), nullIfEmpty(t.Mechanism),
-				phase, ev, steps, pre, nullIfEmpty(t.KensaVersion)); err != nil {
+				phase, ev, steps, pre, nullIfEmpty(t.KensaVersion), raw); err != nil {
 				return Request{}, fmt.Errorf("remediation: insert journal: %w", err)
 			}
 		}

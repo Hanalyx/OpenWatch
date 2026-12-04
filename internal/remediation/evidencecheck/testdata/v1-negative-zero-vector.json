@@ -1,0 +1,37 @@
+{
+  "source": "Kensa v0.12.0 internal/evidence Signer (evidence.New) with the public test seed of numeric-vectors.json; v1/integer with its pre-state number set to float64 negative zero, then signed and verified by Kensa; generator recorded in OpenWatch .workflow/scratch/ow-97-2026-12-04/criteria-r4/",
+  "vectors": [
+    {
+      "name": "v1/negative-zero",
+      "source_vector": "v1/integer",
+      "envelope": {
+        "schema_version": "v1",
+        "transaction_id": "11111111-2222-3333-4444-555555555555",
+        "rule_id": "numeric-control",
+        "host_id": "offline-fixture",
+        "started_at": "2026-10-20T12:00:00.123456789Z",
+        "finished_at": "2026-10-20T12:00:00.123456789Z",
+        "pre_state_bundle": [
+          {
+            "StepIndex": 0,
+            "Mechanism": "fixture",
+            "Capturable": true,
+            "Data": {
+              "number": -0
+            },
+            "CapturedAt": "2026-10-20T12:00:00.123456789Z"
+          }
+        ],
+        "apply_steps": null,
+        "validator_results": null,
+        "decision": "committed",
+        "post_state_bundle": null,
+        "framework_refs": null,
+        "signing_key_id": "56475aa75463474c0285df5dbf2bcab73da651358839e9b77481b2eab107708c",
+        "signature": "5jxnyZSZJWWlkoRKCc04vWhC2rnvlax08uqiROc7Y6dVKjVQfJTHl2ymloNyYKdVOZKxLgqR84P5p6dkNU1KCg=="
+      },
+      "public_key": "A6EHv/POEL4dcN0Y50vAmWfk1jCbpQ1fHdyGZBJVMbg=",
+      "hash": "290e329b8251975cfd3944554b6272719e5a3037c4f1ac5ecdf614eb0bcadc47"
+    }
+  ]
+}
