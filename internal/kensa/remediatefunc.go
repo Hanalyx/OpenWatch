@@ -335,10 +335,6 @@ func friendlyTxnErr(raw string) string {
 	return raw
 }
 
-// marshalEnvelope serializes a typed evidence envelope. It is a variable so a
-// test can count the calls (system-remediation-evidence AC-08, AC-11).
-var marshalEnvelope = func(env *kensaapi.EvidenceEnvelope) ([]byte, error) { return json.Marshal(env) }
-
 // txnEvidence returns the journal's evidence projection and the envelope
 // bytes. A typed envelope is serialized once and the same bytes are both
 // values, so the journal keeps exactly what the projection was made from
@@ -347,7 +343,7 @@ var marshalEnvelope = func(env *kensaapi.EvidenceEnvelope) ([]byte, error) { ret
 // envelope bytes.
 func txnEvidence(t kensaapi.TransactionResult) (evidence, envelope json.RawMessage) {
 	if t.Envelope != nil {
-		if b, err := marshalEnvelope(t.Envelope); err == nil {
+		if b, err := json.Marshal(t.Envelope); err == nil {
 			return b, b
 		}
 	}

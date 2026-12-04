@@ -1,32 +1,86 @@
 package remediation
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
+	"strings"
 
 	"github.com/google/uuid"
 )
 
-// envelopeBelongsTo reports ErrEvidenceMismatch unless raw is empty or a
-// JSON object whose transaction_id is txnID.
+// envelopeBelongsTo reports ErrEvidenceMismatch unless raw is empty or
+// passes the transaction_id check the reader applies, for txnID
+// (system-remediation-evidence C-06). The error names the reader's problem.
 func envelopeBelongsTo(raw []byte, txnID uuid.UUID) error {
 	if len(raw) == 0 {
 		return nil
 	}
-	var head struct {
-		TransactionID string `json:"transaction_id"`
+	fields, problem := topLevelFields(raw)
+	if problem == "" {
+		problem = belongsToRow(fields, txnID.String())
 	}
-	if err := json.Unmarshal(raw, &head); err != nil {
-		return fmt.Errorf("%w: envelope bytes are not a JSON object", ErrEvidenceMismatch)
-	}
-	signed, err := uuid.Parse(head.TransactionID)
-	if err != nil || signed != txnID {
-		return fmt.Errorf("%w: envelope signs another transaction id", ErrEvidenceMismatch)
+	if problem != "" {
+		return fmt.Errorf("%w: %s", ErrEvidenceMismatch, problem)
 	}
 	return nil
+}
+
+// topLevelFields decodes b as one JSON object and returns its top-level
+// fields. It refuses two keys equal under case folding: encoding/json matches
+// struct fields case-insensitively and keeps the last duplicate, so such keys
+// can make Kensa's verifier read a different value than an exact-key lookup.
+func topLevelFields(b []byte) (map[string]json.RawMessage, string) {
+	if !json.Valid(b) {
+		return nil, problemNotObject
+	}
+	dec := json.NewDecoder(bytes.NewReader(b))
+	if tok, err := dec.Token(); err != nil || tok != json.Delim('{') {
+		return nil, problemNotObject
+	}
+	fields := map[string]json.RawMessage{}
+	keys := make([]string, 0, 16)
+	for dec.More() {
+		tok, err := dec.Token()
+		k, ok := tok.(string)
+		if err != nil || !ok {
+			return nil, problemNotObject
+		}
+		for _, seen := range keys {
+			if strings.EqualFold(seen, k) {
+				return nil, problemKeyCollision
+			}
+		}
+		keys = append(keys, k)
+		var v json.RawMessage
+		if err := dec.Decode(&v); err != nil {
+			return nil, problemNotObject
+		}
+		fields[k] = v
+	}
+	return fields, ""
+}
+
+// belongsToRow is the transaction_id check shared by the writer and the
+// reader: the exact key transaction_id holds a UUID string equal to the row's
+// Kensa transaction id.
+func belongsToRow(fields map[string]json.RawMessage, rowTxnID string) string {
+	var named string
+	if err := json.Unmarshal(fields["transaction_id"], &named); err != nil {
+		return problemTxnID
+	}
+	got, err := uuid.Parse(named)
+	if err != nil {
+		return problemTxnID
+	}
+	if row, err := uuid.Parse(rowTxnID); err != nil || row != got {
+		return problemOtherRow
+	}
+	return ""
 }
 
 // EvidenceForm says what a journal row's evidence can be used for
@@ -57,8 +111,9 @@ const (
 )
 
 // ErrEvidenceMismatch is returned by RecordExecution when a transaction's
-// envelope bytes are not a JSON object or sign another transaction id than
-// the one being journaled. Nothing is written.
+// envelope bytes fail the transaction_id check the reader also applies: one
+// JSON object, no keys equal under case folding, an exact transaction_id key
+// holding a UUID string equal to the journaled id. Nothing is written.
 var ErrEvidenceMismatch = errors.New("remediation: evidence envelope does not belong to its transaction")
 
 // TransactionEvidence is one journal row's evidence, for a verifier.
@@ -84,22 +139,25 @@ type TransactionEvidence struct {
 // request, in ordinal order, classified for verification
 // (system-remediation-evidence C-02):
 //
-//   - stored envelope bytes, signed for this row: signed_original, Bytes are
-//     those bytes;
-//   - no stored bytes, signed v1 projection: legacy_v1_projection, Bytes are
-//     the projection;
-//   - no stored bytes, any other signed envelope: original_unavailable, no
-//     Bytes;
-//   - a transaction summary, or an envelope Kensa leaves unsigned by design
-//     (decision errored or recovered): unsigned, Bytes are the stored bytes
-//     or else the projection;
-//   - anything else (not a JSON object, missing or unknown schema_version,
-//     a signature that is not 64 bytes, a missing signature on a decision
-//     Kensa signs, or a signed transaction id other than the row's): invalid,
-//     no Bytes, and Problem says which.
+//   - stored envelope bytes, a well-formed signed envelope for this row:
+//     signed_original, Bytes are those bytes;
+//   - evidence_envelope_raw NULL, signed v1 projection: legacy_v1_projection,
+//     Bytes are the projection;
+//   - evidence_envelope_raw NULL, any other signed envelope:
+//     original_unavailable, no Bytes;
+//   - the adapter's summary or the writer's empty object, stored as a
+//     projection, or an envelope Kensa leaves unsigned by design (decision
+//     errored or recovered): unsigned, Bytes are the stored bytes or else the
+//     projection;
+//   - anything else, including a zero-byte stored original: invalid, no
+//     Bytes, and Problem says which check failed.
+//
+// These are format checks. Whether a signature verifies is for Kensa's
+// verifier to decide.
 func (s *Service) TransactionEvidence(ctx context.Context, requestID uuid.UUID) ([]TransactionEvidence, error) {
 	rows, err := s.pool.Query(ctx, `
-		SELECT id, ordinal, COALESCE(kensa_txn_id, ''), evidence, evidence_envelope_raw
+		SELECT id, ordinal, COALESCE(kensa_txn_id, ''), evidence,
+		       evidence_envelope_raw IS NOT NULL, COALESCE(evidence_envelope_raw, ''::bytea)
 		  FROM remediation_transactions
 		 WHERE request_id = $1
 		 ORDER BY ordinal`, requestID)
@@ -111,10 +169,11 @@ func (s *Service) TransactionEvidence(ctx context.Context, requestID uuid.UUID) 
 	for rows.Next() {
 		var e TransactionEvidence
 		var raw []byte
-		if err := rows.Scan(&e.ID, &e.Ordinal, &e.KensaTxnID, &e.Projection, &raw); err != nil {
+		var hasRaw bool
+		if err := rows.Scan(&e.ID, &e.Ordinal, &e.KensaTxnID, &e.Projection, &hasRaw, &raw); err != nil {
 			return nil, fmt.Errorf("remediation: evidence scan: %w", err)
 		}
-		e.Form, e.Bytes, e.Problem = classifyEvidence(raw, e.Projection, e.KensaTxnID)
+		e.Form, e.Bytes, e.Problem = classifyEvidence(raw, hasRaw, e.Projection, e.KensaTxnID)
 		out = append(out, e)
 	}
 	if err := rows.Err(); err != nil {
@@ -123,34 +182,50 @@ func (s *Service) TransactionEvidence(ctx context.Context, requestID uuid.UUID) 
 	return out, nil
 }
 
-// Problems the reader reports with EvidenceInvalid.
+// Problems the reader reports with EvidenceInvalid. The writer refuses with
+// the first four.
 const (
-	problemNotObject      = "not a JSON object"
-	problemNoSchema       = "missing schema_version"
-	problemUnknownSchema  = "unknown schema_version"
-	problemBadSignature   = "malformed signature"
-	problemNoSignature    = "signature missing"
-	problemSignedOtherRow = "signed transaction id differs from the row"
+	problemNotObject     = "not a JSON object"
+	problemKeyCollision  = "duplicate or case-variant key"
+	problemTxnID         = "transaction_id missing or not a UUID string"
+	problemOtherRow      = "transaction id differs from the row"
+	problemEmptyOriginal = "stored original is empty"
+	problemSummary       = "malformed summary"
+	problemNoSchema      = "missing schema_version"
+	problemUnknownSchema = "unknown schema_version"
+	problemBadSignature  = "malformed signature"
+	problemBadKeyID      = "malformed signing_key_id"
+	problemNoSignature   = "signature missing"
 )
 
-// summaryKeys are the only keys of the adapter's transaction summary.
+// summaryKeys are the keys of the adapter's transaction summary.
 var summaryKeys = map[string]bool{"transaction_id": true, "status": true, "steps": true}
 
+// keyIDFormat is the only signing_key_id form Kensa's signer emits and its
+// verifier can select a trust key by: lowercase hex SHA-256.
+var keyIDFormat = regexp.MustCompile(`^[a-f0-9]{64}$`)
+
+// stepsFormat is a non-negative JSON integer, as len(steps) serializes.
+var stepsFormat = regexp.MustCompile(`^(0|[1-9][0-9]*)$`)
+
 // classifyEvidence picks the verification form, bytes and problem for one row
-// from its stored envelope bytes (nil when absent), its JSONB projection and
-// its Kensa transaction id (system-remediation-evidence C-02).
-func classifyEvidence(raw, projection []byte, kensaTxnID string) (EvidenceForm, []byte, string) {
-	src := raw
-	if len(raw) == 0 {
-		src = projection
+// from its stored envelope bytes, whether that column is non-NULL, its JSONB
+// projection and its Kensa transaction id (system-remediation-evidence C-02).
+func classifyEvidence(raw []byte, hasRaw bool, projection []byte, kensaTxnID string) (EvidenceForm, []byte, string) {
+	if hasRaw && len(raw) == 0 {
+		return EvidenceInvalid, nil, problemEmptyOriginal
 	}
-	kind, version, problem := inspectEvidence(src, kensaTxnID)
+	src := projection
+	if hasRaw {
+		src = raw
+	}
+	kind, version, problem := inspectEvidence(src, !hasRaw, kensaTxnID)
 	switch {
 	case kind == evidenceDamaged:
 		return EvidenceInvalid, nil, problem
 	case kind == evidenceUnsigned:
 		return EvidenceUnsigned, src, ""
-	case len(raw) > 0:
+	case hasRaw:
 		return EvidenceSignedOriginal, raw, ""
 	case version == "v1":
 		return EvidenceLegacyV1Projection, projection, ""
@@ -167,22 +242,29 @@ const (
 	evidenceSigned
 )
 
-// inspectEvidence decides whether b is a summary or unsigned-by-design
-// envelope, a well-formed signed envelope for the row, or damaged.
-func inspectEvidence(b []byte, kensaTxnID string) (evidenceKind, string, string) {
-	var fields map[string]json.RawMessage
-	if err := json.Unmarshal(b, &fields); err != nil || fields == nil {
-		return evidenceDamaged, "", problemNotObject
+// inspectEvidence decides whether b is unsigned (a summary or the empty
+// object, accepted only as a projection, or an envelope unsigned by design),
+// a well-formed signed envelope for the row, or damaged.
+func inspectEvidence(b []byte, projection bool, kensaTxnID string) (evidenceKind, string, string) {
+	fields, problem := topLevelFields(b)
+	if problem != "" {
+		return evidenceDamaged, "", problem
 	}
-	summary := true
-	for k := range fields {
-		if !summaryKeys[k] {
-			summary = false
-			break
-		}
-	}
-	if summary {
+	if projection && len(fields) == 0 {
+		// The writer stores {} when it is given no evidence at all.
 		return evidenceUnsigned, "", ""
+	}
+	if problem := belongsToRow(fields, kensaTxnID); problem != "" {
+		return evidenceDamaged, "", problem
+	}
+	if _, ok := fields["schema_version"]; !ok {
+		if projection && isSummaryShape(fields) {
+			return evidenceUnsigned, "", ""
+		}
+		if projection && onlySummaryKeys(fields) {
+			return evidenceDamaged, "", problemSummary
+		}
+		return evidenceDamaged, "", problemNoSchema
 	}
 	var version string
 	if err := json.Unmarshal(fields["schema_version"], &version); err != nil || version == "" {
@@ -196,23 +278,43 @@ func inspectEvidence(b []byte, kensaTxnID string) (evidenceKind, string, string)
 		if err := json.Unmarshal(sigRaw, &sig); err != nil || len(sig) != ed25519.SignatureSize {
 			return evidenceDamaged, version, problemBadSignature
 		}
-	} else {
-		// Kensa signs every decision except errored and recovered, which it
-		// records unsigned by design. A missing signature on any other
-		// decision means it was removed.
-		var decision string
-		_ = json.Unmarshal(fields["decision"], &decision)
-		if decision == "errored" || decision == "recovered" {
-			return evidenceUnsigned, version, ""
+		var keyID string
+		if err := json.Unmarshal(fields["signing_key_id"], &keyID); err != nil || !keyIDFormat.MatchString(keyID) {
+			return evidenceDamaged, version, problemBadKeyID
 		}
-		return evidenceDamaged, version, problemNoSignature
+		return evidenceSigned, version, ""
 	}
-	var signedID string
-	_ = json.Unmarshal(fields["transaction_id"], &signedID)
-	a, errA := uuid.Parse(signedID)
-	r, errR := uuid.Parse(kensaTxnID)
-	if errA != nil || errR != nil || a != r {
-		return evidenceDamaged, version, problemSignedOtherRow
+	// Kensa signs every decision except errored and recovered, which it
+	// records unsigned by design. A missing signature on any other decision
+	// means it was removed.
+	var decision string
+	_ = json.Unmarshal(fields["decision"], &decision)
+	if decision == "errored" || decision == "recovered" {
+		return evidenceUnsigned, version, ""
 	}
-	return evidenceSigned, version, ""
+	return evidenceDamaged, version, problemNoSignature
+}
+
+// onlySummaryKeys reports whether every key is one of the summary's.
+func onlySummaryKeys(fields map[string]json.RawMessage) bool {
+	for k := range fields {
+		if !summaryKeys[k] {
+			return false
+		}
+	}
+	return true
+}
+
+// isSummaryShape reports whether fields are exactly the adapter's summary: a
+// transaction_id (checked by belongsToRow), a non-empty status string and a
+// non-negative integer steps.
+func isSummaryShape(fields map[string]json.RawMessage) bool {
+	if len(fields) != len(summaryKeys) || !onlySummaryKeys(fields) {
+		return false
+	}
+	var status string
+	if err := json.Unmarshal(fields["status"], &status); err != nil || status == "" {
+		return false
+	}
+	return stepsFormat.Match(bytes.TrimSpace(fields["steps"]))
 }
