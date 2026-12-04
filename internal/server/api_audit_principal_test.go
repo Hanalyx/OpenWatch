@@ -46,8 +46,6 @@ type principalEnv struct {
 	host  string
 }
 
-func idOf(m map[string]any) string { s, _ := m["id"].(string); return s }
-
 func principalCases() []principalCase {
 	// An exception opened by another user, so the admin's session or token
 	// may review it under separation of duties.
@@ -57,7 +55,7 @@ func principalCases() []principalCase {
 		defer r.Body.Close()
 		var b map[string]any
 		_ = json.NewDecoder(r.Body).Decode(&b)
-		return idOf(b)
+		return responseID(t, "fixture", b, "id")
 	}
 	pendingByOther := func(t *testing.T, env principalEnv, rule string) string {
 		t.Helper()
@@ -65,7 +63,7 @@ func principalCases() []principalCase {
 		defer r.Body.Close()
 		var b map[string]any
 		_ = json.NewDecoder(r.Body).Decode(&b)
-		id := idOf(b)
+		id := responseID(t, "fixture", b, "id")
 		if _, err := env.pool.Exec(context.Background(), `UPDATE remediation_requests SET status = 'pending_approval', reviewed_by = NULL, reviewed_at = NULL, review_note = NULL WHERE id = $1`, id); err != nil {
 			t.Fatalf("seed pending: %v", err)
 		}
@@ -101,17 +99,17 @@ func principalCases() []principalCase {
 		}, 201},
 		{"report schedule toggled", []string{"report.schedule.toggled"}, func(t *testing.T, env principalEnv, c auditCaller) (string, int) {
 			_, b, _ := env.admin.call(t, env.url, "POST", "/api/v1/reports/schedules", scheduleBody(t, env, tag(c, "sch-t")))
-			st, _, corr := c.call(t, env.url, "PATCH", "/api/v1/reports/schedules/"+idOf(b), map[string]any{"enabled": false})
+			st, _, corr := c.call(t, env.url, "PATCH", "/api/v1/reports/schedules/"+responseID(t, "fixture", b, "id"), map[string]any{"enabled": false})
 			return corr, st
 		}, 200},
 		{"report schedule deleted", []string{"report.schedule.deleted"}, func(t *testing.T, env principalEnv, c auditCaller) (string, int) {
 			_, b, _ := env.admin.call(t, env.url, "POST", "/api/v1/reports/schedules", scheduleBody(t, env, tag(c, "sch-d")))
-			st, _, corr := c.call(t, env.url, "DELETE", "/api/v1/reports/schedules/"+idOf(b), nil)
+			st, _, corr := c.call(t, env.url, "DELETE", "/api/v1/reports/schedules/"+responseID(t, "fixture", b, "id"), nil)
 			return corr, st
 		}, 204},
 		{"remediation execute intent", []string{"remediation.executed"}, func(t *testing.T, env principalEnv, c auditCaller) (string, int) {
 			_, b, _ := env.admin.call(t, env.url, "POST", "/api/v1/remediation/requests", map[string]any{"host_id": env.host, "rule_id": tag(c, "rem-x")})
-			st, _, corr := c.call(t, env.url, "POST", "/api/v1/remediation/requests/"+idOf(b)+":execute", map[string]any{})
+			st, _, corr := c.call(t, env.url, "POST", "/api/v1/remediation/requests/"+responseID(t, "fixture", b, "id")+":execute", map[string]any{})
 			return corr, st
 		}, 202},
 		{"diagnostics echo", []string{"integration.plugin.executed"}, func(t *testing.T, env principalEnv, c auditCaller) (string, int) {
@@ -191,7 +189,7 @@ func runPrincipalCase(t *testing.T, env principalEnv, tc principalCase, c auditC
 		}
 		for _, r := range rows {
 			if r.ActorType != c.actorTyp || r.ActorID != c.actorID {
-				t.Errorf("%s as %s: %s actor = %s/%s, want %s/%s", tc.name, c.mode, action, r.ActorType, r.ActorID, c.actorTyp, c.actorID)
+				t.Errorf("%s as %s: %s actor (type matches: %t, id matches: %t), want actor type %s", tc.name, c.mode, action, r.ActorType == c.actorTyp, r.ActorID == c.actorID, c.actorTyp)
 			}
 			if c.mode == "token" && r.ActorID == owner {
 				t.Errorf("%s as token: %s names the token's owner as the actor (OW-100)", tc.name, action)
@@ -237,7 +235,7 @@ func TestAuditPrincipal_PermissionDeniedNamesTheCaller(t *testing.T) {
 			}
 			rows := auditRowsFor(t, pool, corr, "authz.permission.denied")
 			if len(rows) != 1 || rows[0].ActorType != c.actorTyp || rows[0].ActorID != c.actorID {
-				t.Errorf("token denial rows = %+v, want one %s/%s", rows, c.actorTyp, c.actorID)
+				t.Errorf("token denial: %d rows, or the row names another actor; want one row naming the token as %s", len(rows), c.actorTyp)
 			}
 		}
 		// A viewer session, denied the same way, is a user.
@@ -251,7 +249,7 @@ func TestAuditPrincipal_PermissionDeniedNamesTheCaller(t *testing.T) {
 		}
 		rows := auditRowsFor(t, pool, corr, "authz.permission.denied")
 		if len(rows) != 1 || rows[0].ActorType != "user" || rows[0].ActorID != roleUserIDs[auth.RoleViewer].String() {
-			t.Errorf("session denial rows = %+v, want one user/%s", rows, roleUserIDs[auth.RoleViewer])
+			t.Errorf("session denial: %d rows, or the row names another actor; want one row naming the viewer as user", len(rows))
 		}
 	})
 }
@@ -275,10 +273,26 @@ func TestAuditPrincipal_FilterAndExportFindTokenActions(t *testing.T) {
 		}
 		time.Sleep(300 * time.Millisecond)
 
-		var truth int
-		if err := pool.QueryRow(context.Background(), `SELECT count(*) FROM audit_events WHERE actor_id = $1`, tokenID.String()).Scan(&truth); err != nil {
-			t.Fatalf("count: %v", err)
+		// The token's events as stored. The export is compared with this set
+		// by event ID, so a duplicate cannot stand in for a missing event.
+		stored := map[uuid.UUID]bool{}
+		idRows, err := pool.Query(context.Background(), `SELECT id FROM audit_events WHERE actor_id = $1`, tokenID.String())
+		if err != nil {
+			t.Fatalf("stored token events could not be queried")
 		}
+		for idRows.Next() {
+			var id uuid.UUID
+			if err := idRows.Scan(&id); err != nil {
+				idRows.Close()
+				t.Fatalf("stored token event ID could not be read")
+			}
+			stored[id] = true
+		}
+		idRows.Close()
+		if idRows.Err() != nil {
+			t.Fatalf("stored token events could not be read in full")
+		}
+		truth := len(stored)
 		if truth < 20 {
 			t.Fatalf("only %d rows name the token; the cases did not run", truth)
 		}
@@ -321,33 +335,97 @@ func TestAuditPrincipal_FilterAndExportFindTokenActions(t *testing.T) {
 			t.Errorf("GET /audit/events?actor_type=user returned %d of the token's rows; they must not be filed as user", got)
 		}
 
-		exportCount := func(actorType string) int {
+		// exportTokenEvents returns the IDs of the export's events that name
+		// the token, and the IDs of every event in the export. It fails on
+		// any row the contract does not allow and on an event ID listed twice.
+		exportTokenEvents := func(actorType string) (mine, all map[uuid.UUID]bool) {
 			resp := doReq(t, asRole(t, "GET", url+"/api/v1/audit/events/export?format=json&actor_type="+actorType, auth.RoleAdmin, nil))
 			defer resp.Body.Close()
-			b, _ := io.ReadAll(resp.Body)
+			b, err := io.ReadAll(resp.Body)
+			if err != nil {
+				t.Fatalf("export actor_type=%s body could not be read in full", actorType)
+			}
+			if resp.StatusCode != http.StatusOK {
+				t.Fatalf("export actor_type=%s = %d, want 200", actorType, resp.StatusCode)
+			}
+			// The contract declares a JSON array of AuditEvent. An object,
+			// null or an error body must fail, not count as zero rows.
+			if trimmed := strings.TrimSpace(string(b)); !strings.HasPrefix(trimmed, "[") {
+				t.Fatalf("export actor_type=%s body is not a JSON array", actorType)
+			}
 			var rows []map[string]any
 			if err := json.Unmarshal(b, &rows); err != nil {
-				var wrapped struct {
-					Items []map[string]any `json:"items"`
-				}
-				if err2 := json.Unmarshal(b, &wrapped); err2 != nil {
-					t.Fatalf("export body is neither a list nor {items}: %v / %v", err, err2)
-				}
-				rows = wrapped.Items
+				t.Fatalf("export actor_type=%s body is not an array of objects", actorType)
 			}
-			n := 0
+			seen := map[uuid.UUID]bool{}
+			mine = map[uuid.UUID]bool{}
 			for _, r := range rows {
-				if id, _ := r["actor_id"].(string); id == tokenID.String() {
-					n++
+				if r == nil {
+					t.Fatalf("export actor_type=%s array holds a null element, not an AuditEvent", actorType)
+				}
+				// id is a required UUID; checked on the string as sent.
+				rawID, ok := r["id"].(string)
+				if !ok || !hyphenatedUUID.MatchString(rawID) {
+					t.Fatalf("export actor_type=%s holds a row whose id is not a UUID", actorType)
+				}
+				eventID := uuid.MustParse(rawID)
+				if seen[eventID] {
+					t.Fatalf("export actor_type=%s lists an event ID more than once", actorType)
+				}
+				seen[eventID] = true
+				// actor_type is required on an AuditEvent, and a filtered
+				// export holds only rows of the type it was asked for.
+				if at, ok := r["actor_type"].(string); !ok || at != actorType {
+					t.Fatalf("export actor_type=%s holds a row without that actor_type", actorType)
+				}
+				// actor_id may be missing, null or a string. Any other type
+				// fails here rather than counting as another actor.
+				v, present := r["actor_id"]
+				if !present || v == nil {
+					continue
+				}
+				id, ok := v.(string)
+				if !ok {
+					t.Fatalf("export actor_type=%s holds a row whose actor_id is %s, not a string or null", actorType, jsonKind(v))
+				}
+				// Compared as a UUID: the token's ID in another letter case
+				// is still the token's row.
+				if hyphenatedUUID.MatchString(id) && uuid.MustParse(id) == tokenID {
+					mine[eventID] = true
 				}
 			}
-			return n
+			return mine, seen
 		}
-		if got := exportCount("api_key"); got != truth {
-			t.Errorf("export actor_type=api_key has %d of the token's %d rows", got, truth)
+		got, _ := exportTokenEvents("api_key")
+		missing, extra := 0, 0
+		for id := range stored {
+			if !got[id] {
+				missing++
+			}
 		}
-		if got := exportCount("user"); got != 0 {
-			t.Errorf("export actor_type=user has %d of the token's rows", got)
+		for id := range got {
+			if !stored[id] {
+				extra++
+			}
+		}
+		if missing != 0 || extra != 0 {
+			t.Errorf("export actor_type=api_key lacks %d of the token's %d stored events and holds %d the database does not attribute to it", missing, truth, extra)
+		}
+		// The user export must hold none of the token's stored events, by
+		// event ID, whatever actor fields a row carries: a token event
+		// relabeled as a user's would otherwise pass the actor check.
+		userMine, userAll := exportTokenEvents("user")
+		if n := len(userMine); n != 0 {
+			t.Errorf("export actor_type=user has %d of the token's rows", n)
+		}
+		leaked := 0
+		for id := range userAll {
+			if stored[id] {
+				leaked++
+			}
+		}
+		if leaked != 0 {
+			t.Errorf("export actor_type=user holds %d of the token's %d stored events", leaked, truth)
 		}
 	})
 }

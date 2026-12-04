@@ -77,7 +77,7 @@ func TestCredentials_Create_Success(t *testing.T) {
 		defer resp.Body.Close()
 		if resp.StatusCode != http.StatusCreated {
 			b, _ := io.ReadAll(resp.Body)
-			t.Fatalf("status = %d body=%s", resp.StatusCode, b)
+			t.Fatalf("status = %d; got %s", resp.StatusCode, bodySummary(b))
 		}
 		raw, _ := io.ReadAll(resp.Body)
 		// Body must NEVER carry a secret-bearing key. Match the JSON
@@ -88,17 +88,18 @@ func TestCredentials_Create_Success(t *testing.T) {
 			`"encrypted_password":`, `"encrypted_private_key":`,
 		} {
 			if strings.Contains(string(raw), leaky) {
-				t.Errorf("response leaks %s: %s", leaky, raw)
+				t.Errorf("response leaks %s", leaky)
 			}
 		}
 		var got map[string]any
 		_ = json.Unmarshal(raw, &got)
 		if got["name"] != "ac01-cred" || got["username"] != "admin" {
-			t.Errorf("unexpected body: %s", raw)
+			t.Errorf("name or username is not the value sent")
 		}
 		if got["auth_method"] != "password" || got["scope"] != "system" {
-			t.Errorf("metadata mismatch: %s", raw)
+			t.Errorf("auth_method is not password or scope is not system")
 		}
+		responseID(t, "created credential", got, "id")
 	})
 }
 
@@ -140,11 +141,11 @@ func TestCredentials_Create_HostScopeMissingScopeID(t *testing.T) {
 		defer resp.Body.Close()
 		if resp.StatusCode != http.StatusBadRequest {
 			b, _ := io.ReadAll(resp.Body)
-			t.Fatalf("status = %d body=%s", resp.StatusCode, b)
+			t.Fatalf("status = %d; got %s", resp.StatusCode, bodySummary(b))
 		}
 		b, _ := io.ReadAll(resp.Body)
 		if !strings.Contains(string(b), "credentials.invalid_scope") {
-			t.Errorf("body lacks credentials.invalid_scope: %s", b)
+			t.Errorf("body lacks credentials.invalid_scope; got %s", bodySummary(b))
 		}
 	})
 }
@@ -164,11 +165,11 @@ func TestCredentials_Create_HostNotFound(t *testing.T) {
 		defer resp.Body.Close()
 		if resp.StatusCode != http.StatusBadRequest {
 			b, _ := io.ReadAll(resp.Body)
-			t.Fatalf("status = %d body=%s", resp.StatusCode, b)
+			t.Fatalf("status = %d; got %s", resp.StatusCode, bodySummary(b))
 		}
 		b, _ := io.ReadAll(resp.Body)
 		if !strings.Contains(string(b), "credentials.host_not_found") {
-			t.Errorf("body lacks credentials.host_not_found: %s", b)
+			t.Errorf("body lacks credentials.host_not_found; got %s", bodySummary(b))
 		}
 	})
 }
@@ -190,10 +191,10 @@ func TestCredentials_Create_InvalidKeyRejected(t *testing.T) {
 		b, _ := io.ReadAll(resp.Body)
 		resp.Body.Close()
 		if resp.StatusCode != http.StatusBadRequest {
-			t.Fatalf("unparseable status = %d body=%s", resp.StatusCode, b)
+			t.Fatalf("unparseable status = %d; got %s", resp.StatusCode, bodySummary(b))
 		}
 		if !strings.Contains(string(b), "credentials.invalid_key") {
-			t.Errorf("unparseable body lacks credentials.invalid_key: %s", b)
+			t.Errorf("unparseable body lacks credentials.invalid_key; got %s", bodySummary(b))
 		}
 
 		// Below-minimum RSA (1024 bits — below NIST 2048 floor).
@@ -204,7 +205,7 @@ func TestCredentials_Create_InvalidKeyRejected(t *testing.T) {
 		b, _ = io.ReadAll(resp.Body)
 		resp.Body.Close()
 		if resp.StatusCode != http.StatusBadRequest {
-			t.Fatalf("weak-rsa status = %d body=%s", resp.StatusCode, b)
+			t.Fatalf("weak-rsa status = %d; got %s", resp.StatusCode, bodySummary(b))
 		}
 	})
 }
@@ -231,11 +232,11 @@ func TestCredentials_Create_MultipleSystemDefaults(t *testing.T) {
 		defer resp.Body.Close()
 		if resp.StatusCode != http.StatusConflict {
 			b, _ := io.ReadAll(resp.Body)
-			t.Fatalf("second default status = %d body=%s", resp.StatusCode, b)
+			t.Fatalf("second default status = %d; got %s", resp.StatusCode, bodySummary(b))
 		}
 		b, _ := io.ReadAll(resp.Body)
 		if !strings.Contains(string(b), "credentials.multiple_system_defaults") {
-			t.Errorf("body lacks credentials.multiple_system_defaults: %s", b)
+			t.Errorf("body lacks credentials.multiple_system_defaults; got %s", bodySummary(b))
 		}
 	})
 }
@@ -246,6 +247,7 @@ func TestCredentials_List_NoSecrets(t *testing.T) {
 	t.Run("api-credentials/AC-07", func(t *testing.T) {
 		url, _ := freshAPIServer(t)
 		// Seed one of each.
+		var seeded []uuid.UUID
 		for _, name := range []string{"a", "b"} {
 			body := map[string]any{
 				"scope": "system", "name": "list-" + name, "username": "u",
@@ -253,10 +255,17 @@ func TestCredentials_List_NoSecrets(t *testing.T) {
 			}
 			req := asRole(t, "POST", url+"/api/v1/credentials", auth.RoleAdmin, body)
 			resp := doReq(t, req)
-			resp.Body.Close()
 			if resp.StatusCode != http.StatusCreated {
+				resp.Body.Close()
 				t.Fatalf("seed %s status = %d", name, resp.StatusCode)
 			}
+			var created map[string]any
+			err := json.NewDecoder(resp.Body).Decode(&created)
+			resp.Body.Close()
+			if err != nil {
+				t.Fatalf("seed %s body is not a JSON object", name)
+			}
+			seeded = append(seeded, uuid.MustParse(responseID(t, "seeded credential", created, "id")))
 		}
 
 		req := asRole(t, "GET", url+"/api/v1/credentials", auth.RoleAdmin, nil)
@@ -264,26 +273,31 @@ func TestCredentials_List_NoSecrets(t *testing.T) {
 		defer resp.Body.Close()
 		raw, _ := io.ReadAll(resp.Body)
 		if resp.StatusCode != http.StatusOK {
-			t.Fatalf("status = %d body=%s", resp.StatusCode, raw)
+			t.Fatalf("status = %d; got %s", resp.StatusCode, bodySummary(raw))
 		}
 		// No secret-bearing key may appear anywhere in the body.
 		// Substrings: plaintext we passed in, plus the JSON-key form
 		// `"X":` for the secret fields (".X":).
+		// A plaintext match is reported without naming which fixture
+		// password was found: the message would otherwise print it.
+		for _, plaintext := range []string{"topsecret-a", "topsecret-b"} {
+			if strings.Contains(string(raw), plaintext) {
+				t.Error("credential list contains a fixture password")
+			}
+		}
 		for _, leaky := range []string{
-			"topsecret-a", "topsecret-b",
 			`"password":`, `"private_key":`, `"encrypted_password":`,
 		} {
 			if strings.Contains(string(raw), leaky) {
-				t.Errorf("list leaks %s: %s", leaky, raw)
+				t.Errorf("list leaks the %s key", leaky)
 			}
 		}
 		var body struct {
 			Credentials []map[string]any `json:"credentials"`
 		}
 		_ = json.Unmarshal(raw, &body)
-		if len(body.Credentials) != 2 {
-			t.Errorf("credentials len = %d, want 2", len(body.Credentials))
-		}
+		// Matched by ID, so a duplicate cannot stand in for a missing one.
+		wantListedIDs(t, "credential list", body.Credentials, seeded...)
 
 		// Caller without credential:read → 403.
 		req = asRole(t, "GET", url+"/api/v1/credentials", auth.RoleViewer, nil)
@@ -309,19 +323,22 @@ func TestCredentials_GetByID(t *testing.T) {
 		var created map[string]any
 		_ = json.NewDecoder(resp.Body).Decode(&created)
 		resp.Body.Close()
-		id := created["id"].(string)
+		id := responseID(t, "created credential", created, "id")
 
 		req = asRole(t, "GET", url+"/api/v1/credentials/"+id, auth.RoleAdmin, nil)
 		resp = doReq(t, req)
 		raw, _ := io.ReadAll(resp.Body)
 		resp.Body.Close()
 		if resp.StatusCode != http.StatusOK {
-			t.Fatalf("get status = %d body=%s", resp.StatusCode, raw)
+			t.Fatalf("get status = %d; got %s", resp.StatusCode, bodySummary(raw))
 		}
 		if strings.Contains(string(raw), `"password":`) ||
 			strings.Contains(string(raw), `"private_key":`) {
-			t.Errorf("get leaks secret keys: %s", raw)
+			t.Errorf("get leaks secret keys")
 		}
+		var fetched map[string]any
+		_ = json.Unmarshal(raw, &fetched)
+		wantSameID(t, "fetched credential", fetched, "id", id)
 
 		// Unknown id → 404.
 		req = asRole(t, "GET", url+"/api/v1/credentials/"+uuid.New().String(), auth.RoleAdmin, nil)
@@ -347,7 +364,7 @@ func TestCredentials_Delete_SoftDelete(t *testing.T) {
 		var created map[string]any
 		_ = json.NewDecoder(resp.Body).Decode(&created)
 		resp.Body.Close()
-		id := created["id"].(string)
+		id := responseID(t, "created credential", created, "id")
 
 		req = asRole(t, "DELETE", url+"/api/v1/credentials/"+id, auth.RoleAdmin, nil)
 		resp = doReq(t, req)
@@ -419,12 +436,12 @@ func TestCredentials_Resolve_HostScopeWins(t *testing.T) {
 		raw, _ := io.ReadAll(resp.Body)
 		resp.Body.Close()
 		if resp.StatusCode != http.StatusOK {
-			t.Fatalf("resolve status = %d body=%s", resp.StatusCode, raw)
+			t.Fatalf("resolve status = %d; got %s", resp.StatusCode, bodySummary(raw))
 		}
 		var got map[string]any
 		_ = json.Unmarshal(raw, &got)
 		if got["username"] != "hostuser" || got["scope"] != "host" {
-			t.Errorf("resolve picked %v, want host/hostuser", got)
+			t.Errorf("resolve did not pick scope host and username hostuser")
 		}
 	})
 }
@@ -454,12 +471,12 @@ func TestCredentials_Resolve_FallsBackToSystem(t *testing.T) {
 		raw, _ := io.ReadAll(resp.Body)
 		resp.Body.Close()
 		if resp.StatusCode != http.StatusOK {
-			t.Fatalf("resolve status = %d body=%s", resp.StatusCode, raw)
+			t.Fatalf("resolve status = %d; got %s", resp.StatusCode, bodySummary(raw))
 		}
 		var got map[string]any
 		_ = json.Unmarshal(raw, &got)
 		if got["scope"] != "system" || got["username"] != "sysuser" {
-			t.Errorf("resolve picked %v, want system/sysuser", got)
+			t.Errorf("resolve did not pick scope system and username sysuser")
 		}
 	})
 }
@@ -484,12 +501,12 @@ func TestCredentials_Clone_SystemToHost(t *testing.T) {
 		if srcResp.StatusCode != http.StatusCreated {
 			b, _ := io.ReadAll(srcResp.Body)
 			srcResp.Body.Close()
-			t.Fatalf("seed source: status=%d body=%s", srcResp.StatusCode, b)
+			t.Fatalf("seed source: status=%d; got %s", srcResp.StatusCode, bodySummary(b))
 		}
 		var src map[string]any
 		_ = json.NewDecoder(srcResp.Body).Decode(&src)
 		srcResp.Body.Close()
-		srcID, _ := src["id"].(string)
+		srcID := responseID(t, "source credential", src, "id")
 
 		// Target host for the clone.
 		hostID := seedAPIHost(t, pool)
@@ -504,7 +521,7 @@ func TestCredentials_Clone_SystemToHost(t *testing.T) {
 		defer cloneResp.Body.Close()
 		if cloneResp.StatusCode != http.StatusCreated {
 			b, _ := io.ReadAll(cloneResp.Body)
-			t.Fatalf("clone status=%d body=%s", cloneResp.StatusCode, b)
+			t.Fatalf("clone status=%d; got %s", cloneResp.StatusCode, bodySummary(b))
 		}
 		raw, _ := io.ReadAll(cloneResp.Body)
 		// Response must NEVER leak secret material.
@@ -513,29 +530,29 @@ func TestCredentials_Clone_SystemToHost(t *testing.T) {
 			`"encrypted_password":`, `"encrypted_private_key":`,
 		} {
 			if strings.Contains(string(raw), leaky) {
-				t.Errorf("clone response leaks %s: %s", leaky, raw)
+				t.Errorf("clone response leaks %s", leaky)
 			}
 		}
 		var got map[string]any
 		_ = json.Unmarshal(raw, &got)
 		if got["scope"] != "host" {
-			t.Errorf("scope = %v, want host", got["scope"])
+			t.Errorf("scope is not host")
 		}
-		if got["scope_id"] != hostID.String() {
-			t.Errorf("scope_id = %v, want %s", got["scope_id"], hostID.String())
-		}
+		wantSameID(t, "clone", got, "scope_id", hostID.String())
 		// Source identity inherited: username + auth_method match.
 		if got["username"] != "operator" {
-			t.Errorf("username = %v, want operator (inherited from source)", got["username"])
+			t.Errorf("username is not operator (inherited from source)")
 		}
 		if got["auth_method"] != "password" {
-			t.Errorf("auth_method = %v, want password", got["auth_method"])
+			t.Errorf("auth_method is not password")
 		}
-		if got["id"] == srcID {
-			t.Errorf("clone reused source id %s; expected fresh id", srcID)
+		// Compared as UUIDs, not strings: the source ID in another letter
+		// case is still the source.
+		if cloneID := responseID(t, "clone", got, "id"); uuid.MustParse(cloneID) == uuid.MustParse(srcID) {
+			t.Errorf("clone reused the source id; expected a fresh id")
 		}
 		if got["name"] != "ac13-clone" {
-			t.Errorf("name = %v, want ac13-clone", got["name"])
+			t.Errorf("name is not ac13-clone")
 		}
 	})
 }
@@ -557,11 +574,11 @@ func TestCredentials_Clone_UnknownSource(t *testing.T) {
 		defer resp.Body.Close()
 		if resp.StatusCode != http.StatusNotFound {
 			b, _ := io.ReadAll(resp.Body)
-			t.Fatalf("status=%d body=%s", resp.StatusCode, b)
+			t.Fatalf("status=%d; got %s", resp.StatusCode, bodySummary(b))
 		}
 		b, _ := io.ReadAll(resp.Body)
 		if !strings.Contains(string(b), "credentials.not_found") {
-			t.Errorf("body lacks credentials.not_found: %s", b)
+			t.Errorf("body lacks credentials.not_found; got %s", bodySummary(b))
 		}
 	})
 }
@@ -585,12 +602,12 @@ func TestCredentials_Clone_HostNotFound(t *testing.T) {
 		if srcResp.StatusCode != http.StatusCreated {
 			b, _ := io.ReadAll(srcResp.Body)
 			srcResp.Body.Close()
-			t.Fatalf("seed source: status=%d body=%s", srcResp.StatusCode, b)
+			t.Fatalf("seed source: status=%d; got %s", srcResp.StatusCode, bodySummary(b))
 		}
 		var src map[string]any
 		_ = json.NewDecoder(srcResp.Body).Decode(&src)
 		srcResp.Body.Close()
-		srcID, _ := src["id"].(string)
+		srcID := responseID(t, "source credential", src, "id")
 
 		ghost, _ := uuid.NewV7()
 		req := asRole(t, "POST",
@@ -602,11 +619,11 @@ func TestCredentials_Clone_HostNotFound(t *testing.T) {
 		defer resp.Body.Close()
 		if resp.StatusCode != http.StatusBadRequest {
 			b, _ := io.ReadAll(resp.Body)
-			t.Fatalf("status=%d body=%s", resp.StatusCode, b)
+			t.Fatalf("status=%d; got %s", resp.StatusCode, bodySummary(b))
 		}
 		b, _ := io.ReadAll(resp.Body)
 		if !strings.Contains(string(b), "credentials.host_not_found") {
-			t.Errorf("body lacks credentials.host_not_found: %s", b)
+			t.Errorf("body lacks credentials.host_not_found; got %s", bodySummary(b))
 		}
 	})
 }
@@ -626,11 +643,11 @@ func TestCredentials_Resolve_NoneAvailable(t *testing.T) {
 		defer resp.Body.Close()
 		if resp.StatusCode != http.StatusNotFound {
 			b, _ := io.ReadAll(resp.Body)
-			t.Fatalf("status = %d body=%s", resp.StatusCode, b)
+			t.Fatalf("status = %d; got %s", resp.StatusCode, bodySummary(b))
 		}
 		b, _ := io.ReadAll(resp.Body)
 		if !strings.Contains(string(b), "credentials.none_available") {
-			t.Errorf("body lacks credentials.none_available: %s", b)
+			t.Errorf("body lacks credentials.none_available; got %s", bodySummary(b))
 		}
 	})
 }
@@ -645,11 +662,11 @@ func seedAPICredential(t *testing.T, url string, body map[string]any) string {
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusCreated {
 		b, _ := io.ReadAll(resp.Body)
-		t.Fatalf("seed credential: status=%d body=%s", resp.StatusCode, b)
+		t.Fatalf("seed credential: status=%d; got %s", resp.StatusCode, bodySummary(b))
 	}
 	var created map[string]any
 	_ = json.NewDecoder(resp.Body).Decode(&created)
-	return created["id"].(string)
+	return responseID(t, "seeded credential", created, "id")
 }
 
 // encPassword reads the raw encrypted_password ciphertext for a
@@ -683,20 +700,20 @@ func TestCredentials_Patch_MetadataOnly(t *testing.T) {
 		raw, _ := io.ReadAll(resp.Body)
 		resp.Body.Close()
 		if resp.StatusCode != http.StatusOK {
-			t.Fatalf("status = %d body=%s", resp.StatusCode, raw)
+			t.Fatalf("status = %d; got %s", resp.StatusCode, bodySummary(raw))
 		}
 		for _, leaky := range []string{
 			`"password":`, `"private_key":`, `"private_key_passphrase":`,
 			`"encrypted_password":`, `"encrypted_private_key":`,
 		} {
 			if strings.Contains(string(raw), leaky) {
-				t.Errorf("response leaks %s: %s", leaky, raw)
+				t.Errorf("response leaks %s", leaky)
 			}
 		}
 		var got map[string]any
 		_ = json.Unmarshal(raw, &got)
 		if got["name"] != "ac16-after" || got["username"] != "u-after" {
-			t.Errorf("metadata not updated: %s", raw)
+			t.Errorf("metadata not updated: name or username is not the value sent")
 		}
 		// Ciphertext must be byte-identical: no re-entry, no re-encrypt.
 		encAfter := encPassword(t, pool, id)
@@ -731,7 +748,7 @@ func TestCredentials_Patch_DeniedWithoutPermission(t *testing.T) {
 		var got map[string]any
 		_ = json.Unmarshal(raw, &got)
 		if got["name"] != "ac17-keep" {
-			t.Errorf("name = %v after denied PATCH, want unchanged", got["name"])
+			t.Errorf("name changed after a denied PATCH, want unchanged")
 		}
 	})
 }
@@ -750,10 +767,10 @@ func TestCredentials_Patch_NotFound(t *testing.T) {
 		raw, _ := io.ReadAll(resp.Body)
 		resp.Body.Close()
 		if resp.StatusCode != http.StatusNotFound {
-			t.Fatalf("unknown id status = %d body=%s, want 404", resp.StatusCode, raw)
+			t.Fatalf("unknown id status = %d, want 404; got %s", resp.StatusCode, bodySummary(raw))
 		}
 		if !strings.Contains(string(raw), "credentials.not_found") {
-			t.Errorf("body lacks credentials.not_found: %s", raw)
+			t.Errorf("body lacks credentials.not_found; got %s", bodySummary(raw))
 		}
 
 		// Soft-deleted credential cannot be revived through PATCH.
@@ -793,10 +810,10 @@ func TestCredentials_Patch_MissingSecret(t *testing.T) {
 		raw, _ := io.ReadAll(resp.Body)
 		resp.Body.Close()
 		if resp.StatusCode != http.StatusBadRequest {
-			t.Fatalf("status = %d body=%s, want 400", resp.StatusCode, raw)
+			t.Fatalf("status = %d, want 400; got %s", resp.StatusCode, bodySummary(raw))
 		}
 		if !strings.Contains(string(raw), "credentials.missing_secret") {
-			t.Errorf("body lacks credentials.missing_secret: %s", raw)
+			t.Errorf("body lacks credentials.missing_secret; got %s", bodySummary(raw))
 		}
 
 		// auth_method unchanged.
@@ -807,7 +824,7 @@ func TestCredentials_Patch_MissingSecret(t *testing.T) {
 		var got map[string]any
 		_ = json.Unmarshal(raw, &got)
 		if got["auth_method"] != "password" {
-			t.Errorf("auth_method = %v after rejected PATCH, want password", got["auth_method"])
+			t.Errorf("auth_method is not password after a rejected PATCH")
 		}
 	})
 }
@@ -835,12 +852,12 @@ func TestCredentials_Patch_DefaultAutoDemote(t *testing.T) {
 		raw, _ := io.ReadAll(resp.Body)
 		resp.Body.Close()
 		if resp.StatusCode != http.StatusOK {
-			t.Fatalf("status = %d body=%s, want 200", resp.StatusCode, raw)
+			t.Fatalf("status = %d, want 200; got %s", resp.StatusCode, bodySummary(raw))
 		}
 		var got map[string]any
 		_ = json.Unmarshal(raw, &got)
 		if got["is_default"] != true {
-			t.Errorf("patched credential is_default = %v, want true", got["is_default"])
+			t.Errorf("patched credential is_default is not true")
 		}
 
 		// The prior default was demoted.
@@ -851,7 +868,7 @@ func TestCredentials_Patch_DefaultAutoDemote(t *testing.T) {
 		var old map[string]any
 		_ = json.Unmarshal(raw, &old)
 		if old["is_default"] != false {
-			t.Errorf("prior default is_default = %v, want false (auto-demoted)", old["is_default"])
+			t.Errorf("prior default is_default is not false (want auto-demoted)")
 		}
 	})
 }
@@ -874,10 +891,10 @@ func TestCredentials_Patch_InvalidKeyRejected(t *testing.T) {
 		raw, _ := io.ReadAll(resp.Body)
 		resp.Body.Close()
 		if resp.StatusCode != http.StatusBadRequest {
-			t.Fatalf("status = %d body=%s, want 400", resp.StatusCode, raw)
+			t.Fatalf("status = %d, want 400; got %s", resp.StatusCode, bodySummary(raw))
 		}
 		if !strings.Contains(string(raw), "credentials.invalid_key") {
-			t.Errorf("body lacks credentials.invalid_key: %s", raw)
+			t.Errorf("body lacks credentials.invalid_key; got %s", bodySummary(raw))
 		}
 		encAfter := encPassword(t, pool, id)
 		if !bytes.Equal(encBefore, encAfter) {

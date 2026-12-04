@@ -92,7 +92,7 @@ func getFailedRules(t *testing.T, url string, role auth.RoleID, hostID, query st
 	var body failedRulesResp
 	if resp.StatusCode == http.StatusOK {
 		if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
-			t.Fatalf("decode failed-rules: %v", err)
+			t.Fatalf("failed-rules body did not decode")
 		}
 	}
 	return resp.StatusCode, body

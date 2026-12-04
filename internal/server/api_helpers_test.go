@@ -159,6 +159,79 @@ func responseID(t *testing.T, what string, m map[string]any, key string) string 
 
 var hyphenatedUUID = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
 
+// wantSameID checks that m[key] is a UUID naming the object the test
+// asked for. The IDs are compared as UUID values, so a change of letter
+// case is not a different object and a different UUID is. want must
+// already be a checked UUID.
+func wantSameID(t *testing.T, what string, m map[string]any, key, want string) {
+	t.Helper()
+	if uuid.MustParse(responseID(t, what, m, key)) != uuid.MustParse(want) {
+		t.Errorf("%s.%s is not the requested object", what, key)
+	}
+}
+
+// listedID checks one list item's ID and returns it parsed, so a test
+// matches list items to its fixtures as UUID values, not strings.
+func listedID(t *testing.T, what, id string) uuid.UUID {
+	t.Helper()
+	if !hyphenatedUUID.MatchString(id) {
+		t.Fatalf("%s id is not a UUID", what)
+	}
+	return uuid.MustParse(id)
+}
+
+// wantListedIDs checks that a list holds exactly the objects in want, each
+// once, matched by UUID. A length check alone lets a duplicate stand in for
+// a missing object. The expected IDs must be distinct too: two creates that
+// returned the same ID would otherwise let a one-object list pass for two.
+// A failure reports counts, never an ID.
+func wantListedIDs(t *testing.T, what string, items []map[string]any, want ...uuid.UUID) {
+	t.Helper()
+	wantDistinctIDs(t, what, want...)
+	wantSet := map[uuid.UUID]bool{}
+	for _, id := range want {
+		wantSet[id] = true
+	}
+	seen := map[uuid.UUID]bool{}
+	extra := 0
+	for _, it := range items {
+		if it == nil {
+			t.Fatalf("%s holds a null element", what)
+		}
+		id := uuid.MustParse(responseID(t, what, it, "id"))
+		if seen[id] {
+			t.Fatalf("%s lists an ID more than once", what)
+		}
+		seen[id] = true
+		if !wantSet[id] {
+			extra++
+		}
+	}
+	missing := 0
+	for id := range wantSet {
+		if !seen[id] {
+			missing++
+		}
+	}
+	if missing != 0 || extra != 0 {
+		t.Errorf("%s lacks %d of the %d expected objects and holds %d others", what, missing, len(wantSet), extra)
+	}
+}
+
+// wantDistinctIDs fails when two seeded objects came back with the same ID.
+// A test that matches a response to its fixtures by ID cannot tell them
+// apart otherwise.
+func wantDistinctIDs(t *testing.T, what string, ids ...uuid.UUID) {
+	t.Helper()
+	seen := map[uuid.UUID]bool{}
+	for _, id := range ids {
+		if seen[id] {
+			t.Fatalf("%s: the seeded objects do not have distinct IDs", what)
+		}
+		seen[id] = true
+	}
+}
+
 // responseIDIfPresent is responseID for a response that may carry no ID,
 // such as a refused request: it returns "" when the key is absent.
 func responseIDIfPresent(t *testing.T, what string, m map[string]any, key string) string {
@@ -175,13 +248,13 @@ func responseIDIfPresent(t *testing.T, what string, m map[string]any, key string
 // response supplied. When no route matches, it gives the method alone.
 func requestRoute(method, rawURL string) string {
 	path := rawURL
+	if i := strings.IndexAny(path, "?#"); i >= 0 {
+		path = path[:i] // a query can hold a path of its own, such as ?next=/api/...
+	}
 	if i := strings.Index(path, "/api/"); i >= 0 {
 		path = path[i:]
 	} else {
 		return method + " (route not recognized)"
-	}
-	if i := strings.IndexAny(path, "?#"); i >= 0 {
-		path = path[:i]
 	}
 	best, bestLiteral := "", -1
 	for _, r := range contractRoutes() {

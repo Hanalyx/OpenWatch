@@ -108,8 +108,9 @@ func getHostDetail(t *testing.T, url, hostID string) hostDetailResponse {
 	}
 	var got hostDetailResponse
 	if err := json.NewDecoder(resp.Body).Decode(&got); err != nil {
-		t.Fatalf("decode: %v", err)
+		t.Fatalf("response body did not decode")
 	}
+	wantSameID(t, "host detail", got.Host, "id", hostID)
 	return got
 }
 
@@ -119,7 +120,7 @@ func TestHosts_GetByID_Enrichment_LivenessPresent(t *testing.T) {
 	t.Run("api-hosts/AC-13", func(t *testing.T) {
 		url, pool := freshAPIServer(t)
 		created := createHostAPI(t, url, "live-host", "production")
-		idStr := created["id"].(string)
+		idStr := responseID(t, "created", created, "id")
 		hostID, _ := uuid.Parse(idStr)
 		probedAt := time.Now().UTC().Truncate(time.Second)
 		seedLivenessForHost(t, pool, hostID, "reachable", probedAt, 0)
@@ -129,7 +130,7 @@ func TestHosts_GetByID_Enrichment_LivenessPresent(t *testing.T) {
 			t.Fatal("liveness is null; want populated")
 		}
 		if got.Liveness.ReachabilityStatus != "reachable" {
-			t.Errorf("reachability_status = %q, want reachable", got.Liveness.ReachabilityStatus)
+			t.Errorf("reachability_status is not reachable")
 		}
 		if got.Liveness.LastProbeAt == nil {
 			t.Error("last_probe_at is nil; want populated")
@@ -143,11 +144,11 @@ func TestHosts_GetByID_Enrichment_LivenessNullWhenUnprobed(t *testing.T) {
 	t.Run("api-hosts/AC-14", func(t *testing.T) {
 		url, _ := freshAPIServer(t)
 		created := createHostAPI(t, url, "unprobed-host", "production")
-		idStr := created["id"].(string)
+		idStr := responseID(t, "created", created, "id")
 
 		got := getHostDetail(t, url, idStr)
 		if got.Liveness != nil {
-			t.Errorf("liveness = %+v, want nil for unprobed host", got.Liveness)
+			t.Errorf("liveness is set for an unprobed host, want nil")
 		}
 		// compliance_summary still present (default zeros), not null.
 		if got.ComplianceSummary.Total != 0 {
@@ -163,7 +164,7 @@ func TestHosts_GetByID_Enrichment_ComplianceSummaryCounts(t *testing.T) {
 	t.Run("api-hosts/AC-15", func(t *testing.T) {
 		url, pool := freshAPIServer(t)
 		created := createHostAPI(t, url, "mixed-host", "production")
-		idStr := created["id"].(string)
+		idStr := responseID(t, "created", created, "id")
 		hostID, _ := uuid.Parse(idStr)
 		seedRuleStateForHost(t, pool, hostID, "rule.p1", "pass")
 		seedRuleStateForHost(t, pool, hostID, "rule.p2", "pass")
@@ -199,7 +200,7 @@ func TestHosts_GetByID_Enrichment_ComplianceSummaryZerosOnEmpty(t *testing.T) {
 	t.Run("api-hosts/AC-16", func(t *testing.T) {
 		url, _ := freshAPIServer(t)
 		created := createHostAPI(t, url, "no-rules-host", "production")
-		idStr := created["id"].(string)
+		idStr := responseID(t, "created", created, "id")
 
 		got := getHostDetail(t, url, idStr)
 		s := got.ComplianceSummary
@@ -218,7 +219,7 @@ func TestHosts_GetByID_Enrichment_FrameworkFilterCounts(t *testing.T) {
 	t.Run("api-hosts/AC-17", func(t *testing.T) {
 		url, pool := freshAPIServer(t)
 		created := createHostAPI(t, url, "fw-host", "production")
-		idStr := created["id"].(string)
+		idStr := responseID(t, "created", created, "id")
 		hostID, _ := uuid.Parse(idStr)
 		// 2 CIS passing + 1 CIS failing, plus 1 STIG-only failing + 1 no-framework rule.
 		seedRuleStateForHostWithFrameworks(t, pool, hostID, "rule.cis.p1", "pass",
@@ -255,9 +256,9 @@ func TestHosts_GetHosts_ListLivenessJoined(t *testing.T) {
 	t.Run("api-hosts/AC-19", func(t *testing.T) {
 		url, pool := freshAPIServer(t)
 		probed := createHostAPI(t, url, "probed-host", "production")
-		probedID, _ := uuid.Parse(probed["id"].(string))
+		probedID, _ := uuid.Parse(responseID(t, "probed", probed, "id"))
 		unprobed := createHostAPI(t, url, "unprobed-host", "production")
-		unprobedID := unprobed["id"].(string)
+		unprobedID := responseID(t, "unprobed", unprobed, "id")
 
 		probedAt := time.Now().UTC().Truncate(time.Second)
 		seedLivenessForHost(t, pool, probedID, "unreachable", probedAt, 2)
@@ -279,19 +280,19 @@ func TestHosts_GetHosts_ListLivenessJoined(t *testing.T) {
 			} `json:"hosts"`
 		}
 		if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
-			t.Fatalf("decode: %v", err)
+			t.Fatalf("response body did not decode")
 		}
 
 		var sawProbed, sawUnprobed bool
 		for _, h := range body.Hosts {
-			switch h.ID {
-			case probedID.String():
+			switch listedID(t, "listed host", h.ID) {
+			case probedID:
 				sawProbed = true
 				if h.Liveness == nil {
 					t.Fatal("probed host liveness is nil; want populated")
 				}
 				if h.Liveness.ReachabilityStatus != "unreachable" {
-					t.Errorf("reachability_status = %q, want unreachable", h.Liveness.ReachabilityStatus)
+					t.Errorf("reachability_status is not unreachable")
 				}
 				if h.Liveness.LastProbeAt == nil {
 					t.Error("last_probe_at is nil; want populated")
@@ -299,10 +300,10 @@ func TestHosts_GetHosts_ListLivenessJoined(t *testing.T) {
 				if h.Liveness.ConsecutiveFailures == nil || *h.Liveness.ConsecutiveFailures != 2 {
 					t.Errorf("consecutive_failures = %v, want 2", h.Liveness.ConsecutiveFailures)
 				}
-			case unprobedID:
+			case uuid.MustParse(unprobedID):
 				sawUnprobed = true
 				if h.Liveness != nil {
-					t.Errorf("unprobed host liveness = %+v, want nil", h.Liveness)
+					t.Errorf("unprobed host liveness is set, want nil")
 				}
 			}
 		}
@@ -323,7 +324,7 @@ func TestHosts_GetByID_Enrichment_FrameworkFilterEmpty(t *testing.T) {
 	t.Run("api-hosts/AC-18", func(t *testing.T) {
 		url, pool := freshAPIServer(t)
 		created := createHostAPI(t, url, "no-stig-host", "production")
-		idStr := created["id"].(string)
+		idStr := responseID(t, "created", created, "id")
 		hostID, _ := uuid.Parse(idStr)
 		// Host has CIS rules but NO STIG rules.
 		seedRuleStateForHostWithFrameworks(t, pool, hostID, "rule.cis.p1", "pass",
@@ -353,9 +354,9 @@ func TestHosts_GetHosts_ListComplianceSummaryJoined(t *testing.T) {
 	t.Run("api-hosts/AC-23", func(t *testing.T) {
 		url, pool := freshAPIServer(t)
 		scanned := createHostAPI(t, url, "compliance-host", "production")
-		scannedID, _ := uuid.Parse(scanned["id"].(string))
+		scannedID, _ := uuid.Parse(responseID(t, "scanned", scanned, "id"))
 		unscanned := createHostAPI(t, url, "unscanned-host", "production")
-		unscannedID := unscanned["id"].(string)
+		unscannedID := responseID(t, "unscanned", unscanned, "id")
 
 		base := time.Now().UTC().Truncate(time.Second)
 		// Mixed statuses; one critical failure, one critical pass (must
@@ -387,13 +388,13 @@ func TestHosts_GetHosts_ListComplianceSummaryJoined(t *testing.T) {
 			} `json:"hosts"`
 		}
 		if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
-			t.Fatalf("decode: %v", err)
+			t.Fatalf("response body did not decode")
 		}
 
 		var sawScanned, sawUnscanned bool
 		for _, h := range body.Hosts {
-			switch h.ID {
-			case scannedID.String():
+			switch listedID(t, "listed host", h.ID) {
+			case scannedID:
 				sawScanned = true
 				cs := h.ComplianceSummary
 				if cs == nil {
@@ -407,7 +408,7 @@ func TestHosts_GetHosts_ListComplianceSummaryJoined(t *testing.T) {
 					t.Errorf("critical_failing = %d, want 1 (fail AND critical only)",
 						cs.CriticalFailing)
 				}
-			case unscannedID:
+			case uuid.MustParse(unscannedID):
 				sawUnscanned = true
 				if h.ComplianceSummary != nil {
 					t.Errorf("unscanned host compliance_summary = %+v, want null",
@@ -449,12 +450,12 @@ func TestHosts_GetHosts_ListLatestScanIDJoined(t *testing.T) {
 	t.Run("api-hosts/AC-24", func(t *testing.T) {
 		url, pool := freshAPIServer(t)
 		withCompleted := createHostAPI(t, url, "scanned-host", "production")
-		withCompletedID, _ := uuid.Parse(withCompleted["id"].(string))
+		withCompletedID, _ := uuid.Parse(responseID(t, "withCompleted", withCompleted, "id"))
 		queuedOnly := createHostAPI(t, url, "queued-host", "production")
-		queuedOnlyID := queuedOnly["id"].(string)
+		queuedOnlyID := responseID(t, "queuedOnly", queuedOnly, "id")
 		queuedOnlyUUID, _ := uuid.Parse(queuedOnlyID)
 		noScans := createHostAPI(t, url, "noscan-host", "production")
-		noScansID := noScans["id"].(string)
+		noScansID := responseID(t, "noScans", noScans, "id")
 
 		base := time.Now().UTC().Truncate(time.Second)
 		// host A: older completed, newer completed (the answer), even-newer queued.
@@ -477,27 +478,34 @@ func TestHosts_GetHosts_ListLatestScanIDJoined(t *testing.T) {
 			} `json:"hosts"`
 		}
 		if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
-			t.Fatalf("decode: %v", err)
+			t.Fatalf("response body did not decode")
 		}
-		seen := map[string]*string{}
+		wantDistinctIDs(t, "seeded hosts", withCompletedID, queuedOnlyUUID, uuid.MustParse(noScansID))
+		// Keyed by ID, so a repeated row would overwrite the first; fail on
+		// one instead.
+		seen := map[uuid.UUID]*string{}
 		for _, h := range body.Hosts {
-			seen[h.ID] = h.LatestScanID
+			id := listedID(t, "listed host", h.ID)
+			if _, dup := seen[id]; dup {
+				t.Fatalf("a host appears more than once in /hosts")
+			}
+			seen[id] = h.LatestScanID
 		}
 
-		if got, ok := seen[withCompletedID.String()]; !ok || got == nil {
-			t.Fatalf("scanned host latest_scan_id missing/null; want %s", wantID)
-		} else if *got != wantID.String() {
-			t.Errorf("latest_scan_id = %s, want %s (newest COMPLETED, not the queued run)", *got, wantID)
+		if got, ok := seen[withCompletedID]; !ok || got == nil {
+			t.Fatalf("scanned host latest_scan_id missing or null; want the seeded run %s", wantID)
+		} else if listedID(t, "scanned host latest_scan_id", *got) != wantID {
+			t.Errorf("latest_scan_id is not the seeded run %s (want the newest COMPLETED, not the queued run)", wantID)
 		}
-		if got, ok := seen[queuedOnlyID]; !ok {
+		if got, ok := seen[queuedOnlyUUID]; !ok {
 			t.Error("queued-only host absent from /hosts response")
 		} else if got != nil {
-			t.Errorf("queued-only host latest_scan_id = %v, want null", *got)
+			t.Errorf("queued-only host latest_scan_id is set, want null")
 		}
-		if got, ok := seen[noScansID]; !ok {
+		if got, ok := seen[uuid.MustParse(noScansID)]; !ok {
 			t.Error("no-scan host absent from /hosts response")
 		} else if got != nil {
-			t.Errorf("no-scan host latest_scan_id = %v, want null", *got)
+			t.Errorf("no-scan host latest_scan_id is set, want null")
 		}
 	})
 }
@@ -512,13 +520,13 @@ func TestHosts_GetHosts_ListScanStateJoined(t *testing.T) {
 	t.Run("api-hosts/AC-25", func(t *testing.T) {
 		url, pool := freshAPIServer(t)
 		queuedHost := createHostAPI(t, url, "queued-host", "production")
-		queuedID := queuedHost["id"].(string)
+		queuedID := responseID(t, "queuedHost", queuedHost, "id")
 		queuedUUID, _ := uuid.Parse(queuedID)
 		runningHost := createHostAPI(t, url, "running-host", "production")
-		runningID := runningHost["id"].(string)
+		runningID := responseID(t, "runningHost", runningHost, "id")
 		runningUUID, _ := uuid.Parse(runningID)
 		completedHost := createHostAPI(t, url, "completed-host", "production")
-		completedID := completedHost["id"].(string)
+		completedID := responseID(t, "completedHost", completedHost, "id")
 		completedUUID, _ := uuid.Parse(completedID)
 
 		base := time.Now().UTC().Truncate(time.Second)
@@ -540,31 +548,44 @@ func TestHosts_GetHosts_ListScanStateJoined(t *testing.T) {
 			} `json:"hosts"`
 		}
 		if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
-			t.Fatalf("decode: %v", err)
+			t.Fatalf("response body did not decode")
 		}
-		seen := map[string]struct {
+		wantDistinctIDs(t, "seeded hosts", queuedUUID, runningUUID, completedUUID)
+		// Keyed by ID, so a repeated row would overwrite the first; fail on
+		// one instead. Each seeded host must be present: a missing host's
+		// zero value would read as a null scan_state.
+		seen := map[uuid.UUID]struct {
 			state  *string
 			latest *string
 		}{}
 		for _, h := range body.Hosts {
-			seen[h.ID] = struct {
+			id := listedID(t, "listed host", h.ID)
+			if _, dup := seen[id]; dup {
+				t.Fatalf("a host appears more than once in /hosts")
+			}
+			seen[id] = struct {
 				state  *string
 				latest *string
 			}{h.ScanState, h.LatestScanID}
 		}
+		for _, id := range []uuid.UUID{queuedUUID, runningUUID, completedUUID} {
+			if _, ok := seen[id]; !ok {
+				t.Fatalf("a seeded host is absent from /hosts")
+			}
+		}
 
-		if got := seen[queuedID].state; got == nil || *got != "queued" {
-			t.Errorf("queued host scan_state = %v, want queued", got)
+		if got := seen[queuedUUID].state; got == nil || *got != "queued" {
+			t.Errorf("queued host scan_state is not queued")
 		}
-		if got := seen[runningID].state; got == nil || *got != "running" {
-			t.Errorf("running host scan_state = %v, want running", got)
+		if got := seen[runningUUID].state; got == nil || *got != "running" {
+			t.Errorf("running host scan_state is not running")
 		}
-		if got := seen[completedID].state; got != nil {
-			t.Errorf("completed-only host scan_state = %v, want null", *got)
+		if got := seen[completedUUID].state; got != nil {
+			t.Errorf("completed-only host scan_state is set, want null")
 		}
 		// The completed run's latest_scan_id is undisturbed by scan_state.
-		if got := seen[completedID].latest; got == nil || *got != completedRunID.String() {
-			t.Errorf("completed host latest_scan_id = %v, want %s", got, completedRunID)
+		if got := seen[completedUUID].latest; got == nil || listedID(t, "completed host latest_scan_id", *got) != completedRunID {
+			t.Errorf("completed host latest_scan_id is not the seeded run %s", completedRunID)
 		}
 
 		// GET /hosts/{id} (detail) carries scan_state + last_scan_at too.
@@ -573,22 +594,24 @@ func TestHosts_GetHosts_ListScanStateJoined(t *testing.T) {
 			dresp := doReq(t, dreq)
 			defer dresp.Body.Close()
 			if dresp.StatusCode != http.StatusOK {
-				t.Fatalf("GET /hosts/%s = %d, want 200", id, dresp.StatusCode)
+				t.Fatalf("GET /api/v1/hosts/{id} = %d, want 200", dresp.StatusCode)
 			}
 			var db struct {
-				ScanState  *string `json:"scan_state"`
-				LastScanAt *string `json:"last_scan_at"`
+				Host       map[string]any `json:"host"`
+				ScanState  *string        `json:"scan_state"`
+				LastScanAt *string        `json:"last_scan_at"`
 			}
 			if err := json.NewDecoder(dresp.Body).Decode(&db); err != nil {
-				t.Fatalf("decode detail: %v", err)
+				t.Fatalf("host detail body did not decode")
 			}
+			wantSameID(t, "host detail", db.Host, "id", id)
 			return db.ScanState, db.LastScanAt
 		}
 		if st, _ := detail(queuedID); st == nil || *st != "queued" {
-			t.Errorf("detail queued host scan_state = %v, want queued", st)
+			t.Errorf("detail queued host scan_state is not queued")
 		}
 		if st, _ := detail(completedID); st != nil {
-			t.Errorf("detail completed-only host scan_state = %v, want null", *st)
+			t.Errorf("detail completed-only host scan_state is set, want null")
 		}
 	})
 }
