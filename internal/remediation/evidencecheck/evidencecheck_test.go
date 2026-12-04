@@ -8,6 +8,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -174,5 +175,22 @@ func TestDistinctTransactionVectors(t *testing.T) {
 		if err != nil || got != id {
 			t.Errorf("%s: signed transaction id %q (%v), want %q", name, got, err, id)
 		}
+	}
+}
+
+func TestNegativeZeroV1Vector(t *testing.T) {
+	v, err := NegativeZeroV1Vector()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !regexp.MustCompile(`"number":\s*-0[\s,}]`).Match(v.Envelope) {
+		t.Fatal("fixture does not spell -0")
+	}
+	res, err := Verify(v.Envelope, v.PublicKey)
+	if err != nil {
+		t.Fatalf("verify: %v", err)
+	}
+	if res.SchemaVersion != "v1" || hex.EncodeToString(res.Hash[:]) != v.Hash {
+		t.Errorf("schema %q or canonical hash differs from Kensa's", res.SchemaVersion)
 	}
 }

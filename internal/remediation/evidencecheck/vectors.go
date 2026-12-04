@@ -76,6 +76,36 @@ func DistinctTransactionVectors() (map[string]Vector, error) {
 	return out, nil
 }
 
+//go:embed testdata/v1-negative-zero-vector.json
+var negativeZeroFS embed.FS
+
+// NegativeZeroV1Vector returns a signed v1 envelope whose pre-state number is
+// negative zero, produced by Kensa v0.12.0's own signer (testdata/README.md).
+// PostgreSQL JSONB stores -0 as 0, so its projection carries a different value
+// than the one Kensa signed.
+func NegativeZeroV1Vector() (Vector, error) {
+	raw, err := negativeZeroFS.ReadFile("testdata/v1-negative-zero-vector.json")
+	if err != nil {
+		return Vector{}, err
+	}
+	var f struct {
+		Vectors []struct {
+			Name      string          `json:"name"`
+			Envelope  json.RawMessage `json:"envelope"`
+			PublicKey []byte          `json:"public_key"`
+			Hash      string          `json:"hash"`
+		} `json:"vectors"`
+	}
+	if err := json.Unmarshal(raw, &f); err != nil {
+		return Vector{}, fmt.Errorf("evidencecheck: negative zero vector: %w", err)
+	}
+	if len(f.Vectors) != 1 {
+		return Vector{}, fmt.Errorf("evidencecheck: negative zero vector: %d vectors, want 1", len(f.Vectors))
+	}
+	v := f.Vectors[0]
+	return Vector{Name: v.Name, Envelope: []byte(v.Envelope), PublicKey: ed25519.PublicKey(v.PublicKey), Hash: v.Hash}, nil
+}
+
 // SignedTransactionID returns the transaction id an envelope's bytes carry.
 func SignedTransactionID(raw []byte) (string, error) {
 	env, err := Decode(raw)

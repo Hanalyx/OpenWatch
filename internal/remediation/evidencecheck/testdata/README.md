@@ -38,3 +38,20 @@ transaction id, signed it with Kensa's own `evidence.New` signer and the public
 test seed, and verified it with Kensa before and after serialization. The
 v0.13.0 `kensa verify` command also reports both valid. The generator is kept
 in OpenWatch's `.workflow/scratch/ow-97-2026-12-04/criteria-r2/`.
+
+## v1-negative-zero-vector.json
+
+One v1 envelope, `v1/negative-zero`, whose pre-state number is negative zero
+(`-0`). PostgreSQL JSONB stores `-0` as `0`, so a row holding only its JSONB
+projection carries a different value than Kensa signed. That is the
+historical v1 case where the legacy projection does not verify.
+
+SHA-256 `d8ffb4fb70ffa1dcad4e2ba95726fa25dd2f8bea23b5726656f3ca413e2e4638`.
+Generated 2026-12-04 in a scratch copy of Kensa v0.12.0, the released v1
+signer, by a test in `internal/evidence`. It decoded `v1/integer` from
+`numeric-vectors.json` with `UseNumber`, set the number to float64 negative
+zero, signed it with Kensa's own `evidence.New` signer and the public test
+seed, and verified it with Kensa before and after serialization. The v0.12.0
+`kensa verify` and the v0.13.0 `kensa verify --accept-legacy-v1` both report
+the envelope VALID and its JSONB projection INVALID. The generator is kept in
+OpenWatch's `.workflow/scratch/ow-97-2026-12-04/criteria-r4/`.

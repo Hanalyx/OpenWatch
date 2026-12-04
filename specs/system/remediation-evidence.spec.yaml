@@ -12,7 +12,13 @@ spec:
   # are checked (C-02, AC-06, AC-14); one transaction_id check at both
   # boundaries (C-06, AC-15); AC-12 uses distinct journal ids; serialization is
   # counted inside the fixture (C-04, AC-08); AC-11 no longer claims a count.
-  version: "1.2.0"
+  # 1.3.0, after review of 080bfb3f: legacy_v1_projection is bytes an auditor
+  # submits to Kensa, not a promise that they verify, and a v1 envelope signed
+  # over negative zero fails after JSONB (C-02, AC-19); the writer refuses an
+  # explicitly empty original (C-06, AC-18); the transaction_id value must be a
+  # canonical hyphenated UUID (C-06, AC-17); AC-15 and AC-16 each keep one
+  # outcome, with refusals in AC-17 and AC-18.
+  version: "1.3.0"
   status: draft
   tier: 1
 
@@ -22,7 +28,10 @@ spec:
     description: >
       Kensa signs each remediation transaction's evidence envelope. Schema v1
       (Kensa up to v0.12.0) decodes numbers as float64 when it verifies, so
-      storage that rewrites a number's spelling does not change a v1 result.
+      storage that only respells a number does not change a v1 result.
+      Storage that changes a number's value does: JSONB stores negative zero
+      as 0, and a v1 envelope signed over -0 fails verification afterward
+      (measured 2026-12-04 with Kensa v0.12.0 and v0.13.0).
       Schema v2 (Kensa v0.13.0 and later) signs each number's exact token, so
       1e20 and 100000000000000000000 are different signed content. OpenWatch
       stored evidence only in remediation_transactions.evidence (JSONB), and
@@ -80,9 +89,12 @@ spec:
         it holds a well-formed signed envelope for its row. Only SQL NULL
         means the original is absent: a stored original of zero bytes is
         invalid. When it is NULL, the reader returns the JSONB projection as
-        verification bytes only for a signed v1 envelope, and reports any
-        other signed envelope as original_unavailable with no verification
-        bytes. Evidence is unsigned only when it is the adapter's summary
+        legacy_v1_projection only for a signed v1 envelope: bytes an auditor
+        can submit to Kensa's v1 verifier, carrying the original signature
+        unchanged. That form does not promise the bytes verify; Kensa's
+        verifier decides, and a value JSONB changed, such as negative zero,
+        fails. Any other signed envelope without an original is
+        original_unavailable with no verification bytes. Evidence is unsigned only when it is the adapter's summary
         (exactly transaction_id, a non-empty status string and a non-negative
         integer steps, stored as a projection), an envelope Kensa leaves
         unsigned by design (decision errored or recovered, no signature), or
@@ -131,8 +143,12 @@ spec:
         Envelope bytes belong to the transaction they sign. The writer and
         the reader apply the same check: the bytes are one JSON object with
         no two top-level keys equal under case folding, its transaction_id
-        key is spelled exactly so and holds a UUID string, and that UUID is
-        the transaction's Kensa transaction id. RecordExecution refuses the
+        key is spelled exactly so and holds a canonical hyphenated UUID
+        string (8-4-4-4-12 hex digits, either case), and that UUID is the
+        transaction's Kensa transaction id. The case rule applies to the key;
+        hex digits may be uppercase. An explicitly empty original (a
+        zero-length, non-nil EnvelopeRaw) fails the same way the reader's
+        zero-byte check does; nil means the writer supplied no original. RecordExecution refuses the
         whole write, storing nothing, when any transaction's envelope bytes
         fail it, and names the same problem the reader reports for those
         bytes. The writer checks only this; other damage is stored and the
@@ -190,8 +206,8 @@ spec:
       description: >
         A signed v1 journal row written before migration 0069 keeps
         evidence_envelope_raw NULL after the migration, and the reader returns
-        its JSONB projection as legacy v1 bytes that still verify under v1
-        rules.
+        its JSONB projection as legacy_v1_projection. For this vector, whose
+        number JSONB keeps, those bytes verify under v1 rules.
       priority: critical
       references_constraints: [C-02, C-03, C-05]
       inputs:
@@ -441,39 +457,111 @@ spec:
         problem: $want_problem
     - id: AC-15
       description: >
-        The writer and the reader apply one transaction_id check. Bytes the
-        writer refuses read back as invalid with the same problem when stored
-        directly; bytes it accepts read back as signed_original.
+        Envelope bytes that spell transaction_id as the contract does, as a
+        canonical UUID in lowercase or uppercase hex digits, are written and
+        read back as signed_original, and their signature verifies.
+      priority: critical
+      references_constraints: [C-02, C-06]
+      inputs:
+        writer: remediation.Service.RecordExecution, one transaction journaled under "0b7e2f10-5c4d-4e3a-8f21-6d9c0a1b2c3d"
+        base: {generated: "v2/distinct-a-number-exponent envelope, exact bytes"}
+        cases:
+          exact_spelling: {from: $base, edit: none}
+          uppercase_hex_digits: {from: $base, edit: "transaction_id value spelled 0B7E2F10-5C4D-4E3A-8F21-6D9C0A1B2C3D"}
+      expected_output:
+        write: success
+        form: signed_original
+        bytes_equal_input: true
+        verification: {schema_version: v2, valid: true}
+    - id: AC-16
+      description: >
+        A NULL evidence_envelope_raw falls back to the signed v1 projection,
+        whether the row was inserted with NULL or written by a writer that
+        supplied no original.
+      priority: critical
+      references_constraints: [C-02, C-03]
+      inputs:
+        reader: remediation.Service.TransactionEvidence
+        projection: v1/integer envelope
+        kensa_txn_id: "11111111-2222-3333-4444-555555555555"
+        cases:
+          inserted_null: {row: inserted directly, evidence_envelope_raw: null}
+          writer_nil_original: {row: written by RecordExecution, exec_txn: {txn_id: $kensa_txn_id, evidence: $projection, envelope_raw: null, status: committed}}
+        control: the same projection with a zero-byte original does not fall back (its outcome is AC-18)
+      expected_output:
+        evidence_envelope_raw: null
+        form: legacy_v1_projection
+        bytes: the projection
+        verification: {schema_version: v1, valid: true}
+    - id: AC-17
+      description: >
+        Envelope bytes whose transaction_id fails the shared check are refused
+        by the writer, storing nothing, and read back as invalid with the same
+        problem when stored directly.
       priority: critical
       references_constraints: [C-02, C-06]
       inputs:
         writer: remediation.Service.RecordExecution, one transaction journaled under "0b7e2f10-5c4d-4e3a-8f21-6d9c0a1b2c3d"
         reader: remediation.Service.TransactionEvidence on the same bytes inserted directly under that id
         base: {generated: "v2/distinct-a-number-exponent envelope, exact bytes"}
+        other_id: "5d1c9e8a-2b3f-4a6d-9c7e-1f0a2b3c4d5e"
         cases:
-          exact_spelling: {envelope_raw: $base, want_problem: null}
-          uppercase_key_only: {envelope_raw: {generated: "$base with its transaction_id key spelled TRANSACTION_ID"}, want_problem: transaction_id missing or not a UUID string}
-          both_spellings: {envelope_raw: {generated: "$base with a last field TRANSACTION_ID naming 5d1c9e8a-2b3f-4a6d-9c7e-1f0a2b3c4d5e"}, want_problem: duplicate or case-variant key}
-          repeated_key: {envelope_raw: {generated: "$base with a last field transaction_id naming 5d1c9e8a-2b3f-4a6d-9c7e-1f0a2b3c4d5e"}, want_problem: duplicate or case-variant key}
-          not_a_string: {envelope_raw: {generated: "$base with transaction_id set to the number 12345"}, want_problem: transaction_id missing or not a UUID string}
+          uppercase_key_only: {from: $base, edit: "transaction_id key spelled TRANSACTION_ID", want_problem: transaction_id missing or not a UUID string}
+          both_spellings: {from: $base, edit: append a last field TRANSACTION_ID, value: $other_id, want_problem: duplicate or case-variant key}
+          repeated_key: {from: $base, edit: append a last field transaction_id, value: $other_id, want_problem: duplicate or case-variant key}
+          not_a_string: {from: $base, edit: "transaction_id set to the number 12345", want_problem: transaction_id missing or not a UUID string}
+          parenthesized_uuid: {from: $base, edit: "transaction_id value wrapped in parentheses", want_problem: transaction_id missing or not a UUID string}
+          braced_uuid: {from: $base, edit: "transaction_id value wrapped in braces", want_problem: transaction_id missing or not a UUID string}
+          urn_uuid: {from: $base, edit: "transaction_id value prefixed with urn:uuid:", want_problem: transaction_id missing or not a UUID string}
+          unhyphenated_uuid: {from: $base, edit: "transaction_id value without hyphens", want_problem: transaction_id missing or not a UUID string}
+        control: {from: $base, edit: none, outcome: "written successfully; that outcome is AC-15"}
       expected_output:
-        accepted_case: {write: success, form: signed_original}
-        refused_cases: {write_error: remediation.ErrEvidenceMismatch naming $want_problem, journal_rows: 0, request_status: executing, stored_form: invalid, stored_problem: $want_problem, bytes: null}
-    - id: AC-16
+        write_error: remediation.ErrEvidenceMismatch naming $want_problem
+        journal_rows: 0
+        request_status: executing
+        stored_form: invalid
+        stored_problem: $want_problem
+        bytes: null
+    - id: AC-18
       description: >
-        Only a NULL evidence_envelope_raw falls back to the projection. A
-        stored original of zero bytes is invalid, against the same signed v1
-        projection.
+        An original of zero bytes is invalid. Stored directly, the reader
+        reports it with no verification bytes; supplied to the writer as an
+        empty, non-nil EnvelopeRaw, the whole write is refused with the same
+        problem.
       priority: critical
+      references_constraints: [C-02, C-06]
+      inputs:
+        projection: v1/integer envelope
+        kensa_txn_id: "11111111-2222-3333-4444-555555555555"
+        cases:
+          inserted_zero_bytes: {row: inserted directly, evidence_envelope_raw: "zero-byte bytea"}
+          writer_empty_original: {row: written by RecordExecution, exec_txn: {txn_id: $kensa_txn_id, evidence: $projection, envelope_raw: "empty non-nil byte slice", status: committed}}
+        control: the writer with envelope_raw nil succeeds (its outcome is AC-16)
+      expected_output:
+        problem: stored original is empty
+        cases:
+          inserted_zero_bytes: {form: invalid, problem: stored original is empty, bytes: null}
+          writer_empty_original: {write_error: remediation.ErrEvidenceMismatch naming the problem, journal_rows: 0, request_status: executing}
+    - id: AC-19
+      description: >
+        A historical v1 row signed over negative zero is returned as
+        legacy_v1_projection, with the original signature unchanged, and
+        Kensa's verifier rejects those bytes because JSONB stored -0 as 0.
+        The original envelope verifies.
+      priority: high
       references_constraints: [C-02, C-03]
       inputs:
-        reader: remediation.Service.TransactionEvidence
-        row: inserted directly with the v1/integer envelope as its projection and kensa_txn_id "11111111-2222-3333-4444-555555555555"
-        cases:
-          null_original: {evidence_envelope_raw: null, want_form: legacy_v1_projection, want_problem: null}
-          zero_byte_original: {evidence_envelope_raw: "a zero-byte bytea", want_form: invalid, want_problem: stored original is empty}
+        database: fresh database migrated to version 68
+        row_insert: the 0068-era journal INSERT, evidence only
+        fixture_file: internal/remediation/evidencecheck/testdata/v1-negative-zero-vector.json
+        vector: v1/negative-zero
+        number_token: "-0"
+        kensa_txn_id: "11111111-2222-3333-4444-555555555555"
+        then_migrate_to: 69
       expected_output:
-        form: $want_form
-        problem: $want_problem
-        null_original_bytes: the projection, verifying under v1
-        zero_byte_original_bytes: null
+        original_verification: {schema_version: v1, valid: true}
+        form: legacy_v1_projection
+        bytes: the row's evidence column as PostgreSQL returns it
+        projection_number_token: "0"
+        signature: equal to the original envelope's
+        verification: {valid: false, error: signature does not verify}
