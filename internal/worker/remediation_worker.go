@@ -218,6 +218,25 @@ func (w *RemediationWorker) processExecute(ctx context.Context, j *queue.Job, p 
 			w.requeueBusy(ctx, j, p)
 			return
 		}
+		// Remediation is not available on this process (for example its
+		// evidence signing key is unusable, OW-106). No host was contacted;
+		// fail the request with the stable reason so the operator sees it.
+		var unavailable *kensa.RemediationUnavailableError
+		if errors.As(remErr, &unavailable) {
+			message := unavailable.Message
+			if message == "" {
+				message = kensa.EngineUnavailableMessage
+			}
+			w.finishExecuteWith(ctx, j, rq, p, false, unavailable.Code, func() (remediation.Request, error) {
+				return w.svc.RecordUnavailable(ctx, p.RequestID, p.RuleID, message)
+			})
+			slog.ErrorContext(ctx, "remediation did not start: remediation is unavailable on this process",
+				slog.String("request_id", p.RequestID.String()),
+				slog.String("host_id", p.HostID.String()),
+				slog.String("code", unavailable.Code),
+				slog.String("error", remErr.Error()))
+			return
+		}
 		// Real host-side failure: record an empty journal + transition to failed.
 		w.finishExecute(ctx, j, rq, p, nil, false)
 		slog.WarnContext(ctx, "remediation execute failed on host",
@@ -253,8 +272,19 @@ func (w *RemediationWorker) requeueBusy(ctx context.Context, j *queue.Job, p Rem
 // rule to pass on a committed execute, publishes + audits, completes the job.
 func (w *RemediationWorker) finishExecute(ctx context.Context, j *queue.Job,
 	rq remediation.Request, p RemediationPayload, txns []remediation.ExecTxn, committed bool) {
+	w.finishExecuteWith(ctx, j, rq, p, committed, "", func() (remediation.Request, error) {
+		return w.svc.RecordExecution(ctx, p.RequestID, p.RuleID, txns)
+	})
+}
 
-	final, err := w.svc.RecordExecution(ctx, p.RequestID, p.RuleID, txns)
+// finishExecuteWith is finishExecute with the recording step supplied, so a
+// request failed because remediation is unavailable gets the same audit,
+// event, alert and job completion as any other failed execute.
+func (w *RemediationWorker) finishExecuteWith(ctx context.Context, j *queue.Job,
+	rq remediation.Request, p RemediationPayload, committed bool, refusedCode string,
+	record func() (remediation.Request, error)) {
+
+	final, err := record()
 	if err != nil {
 		slog.WarnContext(ctx, "remediation RecordExecution failed",
 			slog.String("request_id", p.RequestID.String()),
@@ -278,7 +308,11 @@ func (w *RemediationWorker) finishExecute(ctx context.Context, j *queue.Job,
 		}
 	}
 
-	w.svc.EmitExecuted(ctx, final, payloadActor(p))
+	if refusedCode != "" {
+		w.svc.EmitExecutedRefused(ctx, final, payloadActor(p), refusedCode)
+	} else {
+		w.svc.EmitExecuted(ctx, final, payloadActor(p))
+	}
 	w.publishCompleted(ctx, eventbus.RemediationCompleted{
 		RequestID:   final.ID,
 		HostID:      final.HostID,
@@ -350,6 +384,25 @@ func (w *RemediationWorker) processRollback(ctx context.Context, j *queue.Job, p
 	// than recording a failed rollback (the request stays 'executed').
 	if errors.Is(rbErr, kensa.ErrHostBusy) {
 		w.requeueBusy(ctx, j, p)
+		return
+	}
+	// Remediation is unavailable on this process: the rollback never reached
+	// the host. Leave the request, its journal and its recovery handle as they
+	// are so the operator can retry once the cause is fixed
+	// (system-kensa-evidence-key C-06).
+	var unavailable *kensa.RemediationUnavailableError
+	if errors.As(rbErr, &unavailable) {
+		message := unavailable.Message
+		if message == "" {
+			message = kensa.EngineUnavailableMessage
+		}
+		w.svc.EmitRollbackNotStarted(ctx, rq, payloadActor(p), unavailable.Code)
+		_ = queue.Fail(ctx, w.pool, j.ID, "rollback did not start: "+message)
+		w.notifyRemediationFailed(ctx, p.HostID, p.RuleID, RemediationActionRollback)
+		slog.ErrorContext(ctx, "rollback did not start: remediation is unavailable on this process",
+			slog.String("request_id", p.RequestID.String()),
+			slog.String("code", unavailable.Code),
+			slog.String("error", rbErr.Error()))
 		return
 	}
 	status := "failed"

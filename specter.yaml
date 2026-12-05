@@ -129,6 +129,7 @@ domains:
             - system-kensa-executor
             - system-transaction-log-writer
             - system-remediation-evidence
+            - system-kensa-evidence-key
             - system-supply-chain
             - services-connectivity-config
             - api-version

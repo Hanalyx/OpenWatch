@@ -363,9 +363,18 @@ jobs:
         # OPENWATCH_SSH_CONTAINER_TESTS=1 does the same for the OpenSSH and
         # pam_faillock container tests in internal/ssh, which need Docker
         # (system-ssh-connectivity AC-34).
+        # OPENWATCH_CONTAINER_TESTS=1 runs packaging/tests/evidencekey: the
+        # real serve and worker against the local SSH fixture, provisioning
+        # and rotation in containers, and RPM and DEB upgrades, including
+        # from the published v0.8.6 packages, which gh downloads with
+        # GH_TOKEN and the test checks against pinned hashes
+        # (system-kensa-evidence-key). Opted in, a missing docker or gh fails
+        # those tests instead of skipping them.
         env:
           OPENWATCH_PACKAGING_BUILD: "1"
           OPENWATCH_SSH_CONTAINER_TESTS: "1"
+          OPENWATCH_CONTAINER_TESTS: "1"
+          GH_TOKEN: ${{ github.token }}
         run: |
           set +e
           # Point the Kensa variable-catalog tests at the real rule corpus that

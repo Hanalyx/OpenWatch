@@ -1,7 +1,7 @@
 spec:
   id: release-ci-gates
   title: CI quality + security gates
-  version: "1.71.0"
+  version: "1.72.0"
   status: approved
   tier: 1
 
@@ -2874,8 +2874,13 @@ spec:
       description: >-
         v1.40.0. The strict runner's Go tests follow hosted CI's split, one
         part after the other: internal/server first and alone, then every
-        other package with -p 1. Both run with OPENWATCH_PACKAGING_BUILD=1
-        and OPENWATCH_SSH_CONTAINER_TESTS=1.
+        other package with -p 1. Both run with OPENWATCH_PACKAGING_BUILD=1,
+        OPENWATCH_SSH_CONTAINER_TESTS=1 and (v1.72.0, OW-106)
+        OPENWATCH_CONTAINER_TESTS=1. Hosted CI sets the three on the checks
+        job's step that tests every package but internal/server, the step that
+        runs packaging/tests/evidencekey. Its server-tests job sets none of
+        them, and no internal/server file reads them, so setting them for the
+        local internal/server part runs the same tests.
       priority: critical
       references_constraints: [C-20]
       inputs:
@@ -2889,6 +2894,11 @@ spec:
         environment:
           OPENWATCH_PACKAGING_BUILD: "1"
           OPENWATCH_SSH_CONTAINER_TESTS: "1"
+          OPENWATCH_CONTAINER_TESTS: "1"
+        hosted_go_ci:
+          checks_step_every_package_but_internal_server: {OPENWATCH_PACKAGING_BUILD: "1", OPENWATCH_SSH_CONTAINER_TESTS: "1", OPENWATCH_CONTAINER_TESTS: "1"}
+          server_tests_job_and_step: none of the three
+          internal_server_files_reading_them: 0
     - id: AC-71
       description: >-
         v1.40.0. The output of a complete scripts/ci-strict.py run does not

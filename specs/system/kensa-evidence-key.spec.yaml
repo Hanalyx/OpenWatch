@@ -1,0 +1,893 @@
+spec:
+  id: system-kensa-evidence-key
+  title: Remediation evidence is signed with a provisioned Kensa key whose public key is kept for auditors
+  # 1.0.0 (OW-106): new spec, draft for review. Decisions from the owner on
+  # 2026-12-04: apply and rollback require the active signer's matching kept
+  # public key; rotation validates both archive files before switching; a
+  # process that starts during rotation reports the key it signs with; scans
+  # and the read-only plan preview stay available when only the key fails;
+  # setup failures carry a stable reason; a refused rollback says it did not
+  # start and preserves the apply record; RPM and DEB upgrades keep the key.
+  # Amended before first commit after review of slice 2 (Codex, 2026-12-04):
+  # Kensa loads a private copy of the checked bytes (C-03, AC-05); preview is
+  # read-only and keeps the operator's setting (C-04); package scripts read
+  # secrets.env as data (C-07, AC-24); exact bytes and one PEM block (C-02,
+  # C-08, AC-03, AC-21); no private material in diagnostics (C-10, AC-20);
+  # one outcome per criterion (AC-08, AC-16 to AC-23); AC-14 observes SSH
+  # contact; AC-19 verifies with the installed archive.
+  # Amended before first commit after review of 7d95b126 (Codex,
+  # 2026-12-05): EvidenceKey carries no private bytes (C-10, AC-20); one open
+  # file checked and read, one PEM block with only whitespace around it
+  # (C-02, AC-03, AC-04, AC-23); AC-14 counts every connection at the target
+  # with background contact paused; paths with control characters refused
+  # everywhere before provisioning changes anything (C-07, AC-25, AC-26);
+  # the signing promise covers records Kensa signs.
+  # Amended in a follow-up to 46c5ca1e after its review (Codex, 2026-12-05),
+  # still before the spec reaches main: a BEGIN line must start a line, as
+  # Kensa's own readers require (C-02, AC-03, AC-04, AC-27); a relative key
+  # path or public key directory resolves in the service's working directory
+  # (C-01, C-07, AC-15, AC-19, AC-28); provisioning keeps an existing parent
+  # directory's owner and mode (C-07, AC-15); AC-14 fails when a log read
+  # fails and needs a positive increase from its usable-key control.
+  # Amended in a second follow-up after review of 3c96f67c (Codex,
+  # 2026-12-05): paths are made absolute without lexical cleaning, so a
+  # symlinked directory followed by ".." selects the key and kept public key
+  # the kernel opens (C-01, AC-15, AC-29); the control-character refusal
+  # applies to the effective path, working directory included (C-07, AC-03,
+  # AC-04, AC-25, AC-26, AC-28). AC-26 then compared /srv and the fixture's
+  # service directory before and after each refusal, with checks that an
+  # unexpected k.key, pub/ or mode change is reported (owner, 2026-12-05).
+  version: "1.0.0"
+  status: draft
+  tier: 1
+
+  context:
+    system: openwatch
+    feature: Kensa evidence signing key provisioning, selection and refusal
+    description: >
+      Kensa signs every remediation transaction's evidence envelope. Kensa
+      v0.12.0, the pinned engine, reads the signing key only from the
+      KENSA_SIGNING_KEY environment variable when pkg/kensa composes its
+      service, and when the variable is unset it generates a key pair in
+      memory that is discarded at exit. OpenWatch up to 65bc6a94 never set the
+      variable. Measured 2026-12-04 on 65bc6a94 with Kensa v0.12.0: two
+      producer processes signed with key IDs 435b7644...07a4 and
+      4539c315...159b, and kensa verify (v0.12.0 and v0.13.0) reported
+      "public key for signing_key_id=... not found in trust dir" for both. With
+      KENSA_SIGNING_KEY set to one key, five processes signed with it and
+      every record verified.
+
+      This spec makes OpenWatch provision one Ed25519 key per installation,
+      keep the public key of every key it signs with as <key id>.pub in a
+      directory an operator copies to an auditor's trust directory, refuse
+      apply and rollback before contacting a host when the key or its kept
+      public key cannot be used, and keep scans and the plan preview working
+      in that case. An openssl genpkey -algorithm ed25519 key at mode 0600 is
+      the format Kensa's LoadSigner accepts (measured 2026-12-04: one real
+      job signed with the key ID the shell computed, and both released
+      verifiers accepted it with only the openssl-derived public key).
+
+  objective:
+    summary: >
+      Every remediation evidence envelope Kensa signs for OpenWatch is signed
+      with a key whose public half is kept where an auditor can get it, so a
+      signed record written before a restart, a key rotation or a package
+      upgrade still verifies with the released kensa verify and nothing else.
+      The promise covers the records the OW-97 reader classifies as
+      signed_original or legacy_v1_projection. Evidence Kensa does not sign
+      (the reader's unsigned form, such as a transaction summary) stays
+      unsigned, and original_unavailable rows stay unverifiable, as
+      system-remediation-evidence defines them.
+    scope:
+      includes:
+        - "[kensa] evidence_signing_key_file and evidence_public_key_dir, their environment overrides, and KENSA_SIGNING_KEY precedence"
+        - Key and public key checks in serve and the standalone worker before Kensa apply and rollback are composed
+        - The refusal of apply and rollback, before host contact, with a stable reason
+        - Scans and the read-only plan preview while only the signing key fails
+        - The openwatch evidence-key command that reports the effective paths and the active key
+        - The openwatch --env-file flag package scripts use to read secrets.env as data
+        - Provisioning and rotation in packaging/common/provision-identity-keys.sh, RPM %post and DEB postinst
+        - RPM and DEB upgrades from a signing-key package and from v0.8.6
+      excludes:
+        - The report snapshot signing key (bugs/OW-OW-140)
+        - The signing key store in docs/engineering/signing_keys_adr.md
+        - Records signed before this change in the default configuration, whose public keys were never written
+        - Bumping the Kensa pin (OW-98)
+        - Shipping the OW-97 export and key inventory commands
+
+  constraints:
+    - id: C-01
+      description: >
+        The signing key path is KENSA_SIGNING_KEY when it is set and
+        non-empty, otherwise [kensa].evidence_signing_key_file
+        (OPENWATCH_KENSA_EVIDENCE_SIGNING_KEY_FILE, default
+        /etc/openwatch/keys/kensa-evidence.key). The public key directory is
+        [kensa].evidence_public_key_dir (OPENWATCH_KENSA_EVIDENCE_PUBLIC_KEY_DIR,
+        default /etc/openwatch/keys/kensa-evidence-public). With no path, no
+        key is configured. A relative path names a file in the process's
+        working directory, as Kensa itself would open it; for the packaged
+        service that is /var/lib/openwatch (WorkingDirectory= in
+        openwatch.service). OpenWatch makes the path absolute when it selects
+        the key, so every message, log line and evidence-key report names the
+        file that was opened: the working directory, a slash and the setting,
+        never cleaned. Lexical cleaning would drop "dir/.." before the kernel
+        follows dir, and when dir is a symlink to another directory that
+        names a different file, possibly another valid key. The kept public
+        key is <public key directory>/<key id>.pub, joined the same way.
+      type: technical
+      enforcement: error
+    - id: C-02
+      description: >
+        A key is usable only when its file is a regular file, not a symlink,
+        with no group or other permission bit, readable by the process, and
+        holding exactly one PEM block, a "PRIVATE KEY" with a PKCS#8 Ed25519
+        key and no PEM headers, with nothing but whitespace (space, tab, CR,
+        LF) before or after it; and when the public key directory holds <key
+        id>.pub, where key id is the lowercase hex SHA-256 of the raw public
+        key, as a regular file holding exactly one PEM "PUBLIC KEY" block for
+        that same key, with nothing but whitespace before or after it. In
+        both files the BEGIN line starts the file or follows a newline (LF):
+        Kensa v0.12.0's signer and the released kensa verify read each file
+        with pem.Decode on the raw bytes, which finds no block after a space,
+        tab or CR on the BEGIN line, so OpenWatch decodes the same raw bytes
+        and accepts a file only when those readers would. Each
+        file is opened once, without following a symlink and without blocking
+        on a FIFO, and its type and mode are checked on that open file, which
+        then supplies the bytes. Any other state is a refusal with one of the
+        stable codes evidence_key_not_configured, evidence_key_missing,
+        evidence_key_unreadable, evidence_key_insecure_mode,
+        evidence_key_invalid, evidence_public_key_missing,
+        evidence_public_key_invalid, evidence_key_unsupported_path (C-07).
+      type: security
+      enforcement: error
+    - id: C-03
+      description: >
+        serve and the standalone worker compose Kensa apply and rollback only
+        with a usable key. OpenWatch reads the key file once, checks those
+        bytes, and points KENSA_SIGNING_KEY at a private copy of exactly
+        those bytes (mode 0600 in a new 0700 directory) while Kensa composes
+        its service; the copy is removed as soon as composition returns and
+        KENSA_SIGNING_KEY is put back to its earlier value, or unset again.
+        The key ID OpenWatch logs is therefore the ID of the key the service
+        signs with, whatever happens to the configured file meanwhile. Apply
+        and rollback never sign with a generated key. This copy is the one
+        disk write internal/kensa makes; the system-kensa-executor AC-02
+        source guard allows exactly that line, because the bytes are an
+        operator-provisioned file already on disk, not an SSH credential
+        (owner decision, 2026-12-04).
+      type: security
+      enforcement: error
+    - id: C-04
+      description: >
+        Without a usable key, apply and rollback are refused before any
+        connection to the host is opened, the process logs one ERROR at startup with the code,
+        path and reason, and keeps running. Scans run as before. The plan
+        preview stays live through a read-only composition made with
+        KENSA_SIGNING_KEY empty; Kensa v0.12.0 still creates a signer inside
+        it, but OpenWatch keeps only the plan closure, and planning signs no
+        evidence. The operator's KENSA_SIGNING_KEY is restored after that
+        composition. Other setup failures map to the stable codes
+        rule_corpus_unavailable and engine_unavailable; raw dependency error
+        text appears only in logs.
+      type: technical
+      enforcement: error
+    - id: C-05
+      description: >
+        A refused apply moves the request from executing to failed with
+        review_note "Remediation did not start: <reason>. No host change was
+        made." where <reason> is the stable message for the code, writes no
+        journal row, emits one remediation.executed audit event with outcome
+        failed and the code in its detail, raises the usual failure alert, and
+        completes the job.
+      type: technical
+      enforcement: error
+    - id: C-06
+      description: >
+        A refused rollback leaves the request's status, review_note, journal
+        rows and recovery handle unchanged, emits one remediation.rolled_back
+        audit event with outcome not_started and the code, and fails the job
+        with "rollback did not start: <reason>". A later rollback, once the key
+        is usable, uses the same handle.
+      type: technical
+      enforcement: error
+    - id: C-07
+      description: >
+        Package scripts never source /etc/openwatch/secrets.env with a
+        shell. They pass it to the binary (openwatch --env-file), which reads
+        it as data with systemd's EnvironmentFile= rules, so a value with a
+        literal "$", a command substitution or a backquote resolves exactly
+        as the service sees it and nothing in the file runs. Provisioning
+        takes the effective paths from `openwatch --env-file <secrets.env>
+        evidence-key paths`, run in the service's working directory
+        (/var/lib/openwatch; OPENWATCH_SERVICE_DIR overrides it for tests),
+        which prints them absolute. It fails, changing nothing, if the binary
+        or that directory is missing, so a relative path resolves to the file
+        the service will use wherever the installer started. It creates a
+        key only when that path comes from the configuration and no file
+        exists there. A directory it creates for that key is 0750
+        root:openwatch; an existing parent directory keeps its owner and
+        mode, since it may be the service's own directory or one the
+        operator set up. It never overwrites or deletes a private key or a
+        public key file. It writes the active key's public key as the
+        canonical PEM that openssl pkey -pubout derives from the private key,
+        mode 0644, in the effective public key directory (mode 0750,
+        root:openwatch). A private key it creates is mode 0600,
+        openwatch:openwatch. A key named by KENSA_SIGNING_KEY is used, not
+        replaced, and only its public key is added. A key path or public key
+        directory holding a control character (a newline, for one, which a
+        quoted secrets.env value can carry) cannot pass through these line
+        based scripts and could forge a line wherever the path is printed, so
+        serve, the worker, evidence-key paths and evidence-key check all
+        refuse it with evidence_key_unsupported_path. The check applies to
+        the effective path, after the working directory is added, so a clean
+        relative setting in a working directory whose name holds a control
+        character is refused too. Provisioning resolves
+        the paths before it creates or changes anything, so that refusal
+        leaves the filesystem as it was.
+      type: security
+      enforcement: error
+    - id: C-08
+      description: >
+        Rotation (provision-identity-keys.sh --rotate-kensa-evidence-key)
+        replaces the active key K1 with a new key K2 only after both K1.pub
+        and K2.pub exist in the public key directory and each is byte-equal to
+        the canonical public PEM derived from its private key, compared by
+        digest so a trailing newline counts. If either check fails, K1 stays
+        the active key file unchanged, the command exits 1 and prints which
+        file failed. Rotation never runs when KENSA_SIGNING_KEY is set.
+      type: security
+      enforcement: error
+    - id: C-09
+      description: >
+        Verification of a record needs only the released kensa verify and a
+        trust directory copied from the kept public keys. Tests verify that
+        way, with cmd/kensa built from the pinned module (v0.12.0, which
+        verifies the v1 records this pin produces): the trust directory holds
+        only .pub files, and a test fails if it holds a private key.
+      type: security
+      enforcement: error
+    - id: C-10
+      description: >
+        A checked key (EvidenceKey) carries public metadata only: path,
+        source, key ID and kept public key file. The private key's bytes stay
+        inside signer setup (ComposeWithEvidenceKey), so no fmt verb applied
+        to an EvidenceKey can show them. Test diagnostics name status codes
+        and JSON types, never credentials, response bodies or other text the
+        server chose, an error code included.
+      type: security
+      enforcement: error
+
+  acceptance_criteria:
+    - id: AC-01
+      description: >
+        The configured key file is selected when KENSA_SIGNING_KEY is unset.
+      priority: critical
+      references_constraints: [C-01, C-02]
+      inputs:
+        function: kensa.ResolveEvidenceKey
+        environment: {KENSA_SIGNING_KEY: unset}
+        configured: "<tmp>/configured.key, an Ed25519 PKCS#8 PEM at mode 0600"
+        public_key_dir: "<tmp>/public holding <configured key id>.pub"
+      expected_output:
+        path: "<tmp>/configured.key"
+        source: config
+        key_id: "lowercase hex SHA-256 of the configured public key"
+        retained_public_key: "<tmp>/public/<configured key id>.pub"
+    - id: AC-02
+      description: >
+        KENSA_SIGNING_KEY takes precedence over the configured key file.
+      priority: critical
+      references_constraints: [C-01]
+      inputs:
+        function: kensa.ResolveEvidenceKey
+        environment: {KENSA_SIGNING_KEY: "<tmp>/operator.key"}
+        configured: "<tmp>/configured.key"
+        public_key_dir: "<tmp>/public holding both keys' .pub files"
+      expected_output:
+        path: "<tmp>/operator.key"
+        source: KENSA_SIGNING_KEY
+        key_id: "the operator key's ID"
+    - id: AC-03
+      description: >
+        Each unusable private key or missing configuration is refused with its
+        stable code and a message that names the path.
+      priority: critical
+      references_constraints: [C-01, C-02]
+      inputs:
+        function: kensa.ResolveEvidenceKey
+        public_key_dir: "<tmp>/public"
+        cases:
+          not_configured: {environment: unset, configured: ""}
+          missing: {configured: "<tmp>/absent.key"}
+          unreadable: {configured: "<tmp>/unreadable.key at mode 0000", run_as: non-root}
+          group_readable: {configured: "<tmp>/group.key at mode 0640"}
+          empty: {configured: "<tmp>/empty.key, zero bytes"}
+          public_key_in_private_file: {configured: "<tmp>/pub-as-priv.key holding a PEM PUBLIC KEY"}
+          rsa_key: {configured: "<tmp>/rsa.key holding a PKCS#8 RSA key"}
+          second_pem_block: {configured: "<tmp>/two-blocks.key: a usable Ed25519 PRIVATE KEY block followed by a PUBLIC KEY block"}
+          symlink: {configured: "<tmp>/link.key, a symlink to a usable key"}
+          note_before_block: {configured: "<tmp>/note-before.key: the line \"operator note: issued 2026-12-05\" then a usable key"}
+          note_after_block: {configured: "<tmp>/note-after.key: a usable key then the line \"operator note\""}
+          pem_headers: {configured: "<tmp>/headers.key: the key's block with a Comment header"}
+          malformed_block_first: {configured: "<tmp>/broken-first.key: a PRIVATE KEY BEGIN line with no valid body, then a usable key"}
+          fifo: {configured: "<tmp>/fifo.key, a FIFO at mode 0600"}
+          control_character_in_path: {configured: "<tmp>/key<LF>with-newline.key"}
+          space_before_begin: {configured: "<tmp>/space-before.key: one space, then a usable key"}
+          tab_before_begin: {configured: "<tmp>/tab-before.key: LF and a tab, then a usable key"}
+          cr_before_begin: {configured: "<tmp>/cr-before.key: one CR, then a usable key"}
+          control_character_from_working_directory: {working_directory: "<tmp>/svc<LF>dir holding a usable ev.key", configured: ev.key}
+        control: {configured: "<tmp>/spaced.key: a usable key with spaces, tabs, CRs and newlines before and after it", expected: usable}
+      expected_output:
+        not_configured: {code: evidence_key_not_configured, message: "no Kensa evidence signing key is configured"}
+        missing: {code: evidence_key_missing, message: "the Kensa evidence signing key <tmp>/absent.key does not exist"}
+        unreadable: {code: evidence_key_unreadable, message: "the Kensa evidence signing key <tmp>/unreadable.key cannot be read"}
+        group_readable: {code: evidence_key_insecure_mode, message: "the Kensa evidence signing key <tmp>/group.key is readable by group or others; it must be mode 0600"}
+        empty: {code: evidence_key_invalid, message: "the Kensa evidence signing key <tmp>/empty.key is not an Ed25519 private key"}
+        public_key_in_private_file: {code: evidence_key_invalid}
+        rsa_key: {code: evidence_key_invalid}
+        second_pem_block: {code: evidence_key_invalid, message: "the Kensa evidence signing key <tmp>/two-blocks.key is not an Ed25519 private key"}
+        symlink: {code: evidence_key_insecure_mode, message: "the Kensa evidence signing key <tmp>/link.key is a symlink; it must be the key file itself"}
+        note_before_block: {code: evidence_key_invalid, message: "the Kensa evidence signing key <tmp>/note-before.key is not an Ed25519 private key"}
+        note_after_block: {code: evidence_key_invalid, message: "the Kensa evidence signing key <tmp>/note-after.key is not an Ed25519 private key"}
+        pem_headers: {code: evidence_key_invalid}
+        malformed_block_first: {code: evidence_key_invalid}
+        fifo: {code: evidence_key_invalid, message: "the Kensa evidence signing key <tmp>/fifo.key is not an Ed25519 private key"}
+        control_character_in_path: {code: evidence_key_unsupported_path, message: "the Kensa evidence signing key path \"<tmp>/key\\nwith-newline.key\" contains a control character; use a path without one"}
+        space_before_begin: {code: evidence_key_invalid, message: "the Kensa evidence signing key <tmp>/space-before.key is not an Ed25519 private key"}
+        tab_before_begin: {code: evidence_key_invalid}
+        cr_before_begin: {code: evidence_key_invalid}
+        control_character_from_working_directory: {code: evidence_key_unsupported_path, message: "the Kensa evidence signing key path \"<tmp>/svc\\ndir/ev.key\" contains a control character; use a path without one"}
+    - id: AC-04
+      description: >
+        A key whose kept public key file is absent or not a usable,
+        public-only file for that key is refused with a public key code.
+      priority: critical
+      references_constraints: [C-02]
+      inputs:
+        function: kensa.ResolveEvidenceKey
+        configured: "<tmp>/good.key, usable, key id K"
+        cases:
+          absent: {public_key_dir: "<tmp>/public without K.pub"}
+          no_directory_configured: {public_key_dir: ""}
+          empty_file: {public_key_dir: "<tmp>/public with K.pub of zero bytes"}
+          other_key: {public_key_dir: "<tmp>/public with K.pub holding another key"}
+          private_block_appended: {public_key_dir: "<tmp>/public with K.pub holding K's PUBLIC KEY block then a PRIVATE KEY block"}
+          symlink: {public_key_dir: "<tmp>/public with K.pub a symlink to a correct file"}
+          note_before_block: {public_key_dir: "<tmp>/note with K.pub holding the line \"auditor copy\" then K's PUBLIC KEY block"}
+          note_after_block: {public_key_dir: "<tmp>/note_after with K.pub holding K's PUBLIC KEY block then the line \"auditor copy\""}
+          private_block_first: {public_key_dir: "<tmp>/private_first with K.pub holding K's PRIVATE KEY block then its PUBLIC KEY block"}
+          control_character_in_directory: {public_key_dir: "<tmp>/public<ESC>[2J"}
+          space_before_begin: {public_key_dir: "<tmp>/space_before with K.pub holding one space then K's PUBLIC KEY block"}
+          tab_before_begin: {public_key_dir: "<tmp>/tab_before with K.pub holding LF and a tab then K's PUBLIC KEY block"}
+          control_character_from_working_directory: {working_directory: "<tmp>/svc<TAB>dir holding public/K.pub", public_key_dir: public}
+        control: {public_key_dir: "<tmp>/blank_before with K.pub holding a blank line then K's PUBLIC KEY block", expected: usable}
+      expected_output:
+        absent: {code: evidence_public_key_missing, message: "the public key for the Kensa evidence signing key <tmp>/good.key (key ID K) is not in <tmp>/public"}
+        no_directory_configured: {code: evidence_public_key_missing}
+        empty_file: {code: evidence_public_key_invalid, message_names_key_id: true}
+        other_key: {code: evidence_public_key_invalid, message_names_key_id: true}
+        private_block_appended: {code: evidence_public_key_invalid, message_names_key_id: true}
+        symlink: {code: evidence_public_key_invalid, message_names_key_id: true}
+        note_before_block: {code: evidence_public_key_invalid, message_names_key_id: true}
+        note_after_block: {code: evidence_public_key_invalid, message_names_key_id: true}
+        private_block_first: {code: evidence_public_key_invalid, message_names_key_id: true}
+        control_character_in_directory: {code: evidence_key_unsupported_path, message: "the Kensa evidence public key directory \"<tmp>/public\\x1b[2J\" contains a control character; use a path without one"}
+        space_before_begin: {code: evidence_public_key_invalid, message_names_key_id: true}
+        tab_before_begin: {code: evidence_public_key_invalid, message_names_key_id: true}
+        control_character_from_working_directory: {code: evidence_key_unsupported_path, message: "the Kensa evidence public key directory \"<tmp>/svc\\tdir/public\" contains a control character; use a path without one"}
+    - id: AC-05
+      description: >
+        Whatever happens to the key file while Kensa loads its key, the key
+        ID OpenWatch reports is the one the composed service signs with, and
+        KENSA_SIGNING_KEY is as it was before composition.
+      priority: critical
+      references_constraints: [C-03]
+      inputs:
+        function: kensa.ComposeWithEvidenceKey with the real pkg/kensa.DefaultWithTransportFactory and a scripted transport
+        keys: "K1 at <tmp>/active.key; K2 with both public keys kept"
+        then: one remediation of rule etc-group-backup-permissions through the composed service
+        cases:
+          rotated_before_load: {during_composition: "K2 renamed over <tmp>/active.key before Kensa loads", KENSA_SIGNING_KEY_before: unset}
+          rotated_then_restored: {during_composition: "K2 renamed over <tmp>/active.key before Kensa loads, then K1 renamed back after", KENSA_SIGNING_KEY_before: unset}
+          operator_key_rotated_then_restored: {KENSA_SIGNING_KEY_before: "<tmp>/active.key", during_composition: "as rotated_then_restored"}
+          control_no_rotation: {during_composition: nothing, KENSA_SIGNING_KEY_before: unset}
+      expected_output:
+        reported_key_id: K1
+        envelope_signing_key_id: K1
+        KENSA_SIGNING_KEY_after: "its value before composition (unset, or <tmp>/active.key)"
+        copy_kensa_loaded_from: removed
+    - id: AC-06
+      description: >
+        A refused apply fails the request with the stable reason before any
+        host contact.
+      priority: critical
+      references_constraints: [C-04, C-05]
+      inputs:
+        path: worker.RemediationWorker.ProcessJob with the real remediation.Service and PostgreSQL
+        executor: "kensa.Executor with a counting RemediateFunc, then WithRemediationUnavailable(<code>, <message>)"
+        cases:
+          evidence_key_missing: {message: "the Kensa evidence signing key /etc/openwatch/keys/kensa-evidence.key does not exist"}
+          evidence_key_not_configured: {message: "no Kensa evidence signing key is configured"}
+          evidence_public_key_missing: {message: "the public key for the Kensa evidence signing key /etc/openwatch/keys/kensa-evidence.key (key ID ab12) is not in /etc/openwatch/keys/kensa-evidence-public"}
+          evidence_key_unreadable: {message: "the Kensa evidence signing key /etc/openwatch/keys/kensa-evidence.key cannot be read"}
+          rule_corpus_unavailable: {message: "the Kensa rule corpus is not loaded on this server"}
+      expected_output:
+        remediate_calls: 0
+        request_status: failed
+        review_note: "Remediation did not start: <message>. No host change was made."
+        review_note_excludes: ["permission denied", "lstat", "open ", "kensa:"]
+        journal_rows: 0
+        audit: {code: remediation.executed, count: 1, outcome: failed, reason_code: <case>}
+        job_status: completed
+    - id: AC-07
+      description: >
+        A refused rollback says it did not start and leaves the apply record
+        intact; once the key is usable the same handle rolls back.
+      priority: critical
+      references_constraints: [C-04, C-06]
+      inputs:
+        path: worker.RemediationWorker.ProcessJob with the real remediation.Service and PostgreSQL
+        seed: "a request executed through a committed transaction, journal row 1, recovery handle T"
+        first: "rollback job on an executor WithRemediationUnavailable(evidence_key_missing, <message>)"
+        then: "rollback job on an executor with a counting RollbackFunc"
+      expected_output:
+        first:
+          rollback_calls: 0
+          request_status: executed
+          review_note: unchanged
+          journal_rows: 1
+          first_reversible_txn: T
+          audit: {code: remediation.rolled_back, outcome: not_started, reason_code: evidence_key_missing}
+          job: {status: failed, last_error: "rollback did not start: <message>"}
+        then:
+          rollback_calls: 1
+          rollback_txn: T
+          request_status: rolled_back
+    - id: AC-08
+      description: >
+        With apply and rollback refused for an unusable signing key, the plan
+        preview stays wired and answers live.
+      priority: high
+      references_constraints: [C-04]
+      inputs:
+        cases:
+          composition: {function: kensa.NewProductionRemediation, key: "<tmp>/absent.key, or a usable key without its kept public key, or KENSA_SIGNING_KEY=<tmp>/operator-gone.key", rules: internal/kensa/testdata/evidencekey}
+          http: {operation: getRemediationPlan, request: "GET /api/v1/remediation/requests/{rid}/plan with a viewer session", plan_func: live, plan_unavailable_reason: ""}
+          process: {process: "dist/openwatch serve", key_file: "<tmp>/absent.key", host: local SSH fixture, request: "GET /api/v1/remediation/requests/{rid}/plan"}
+      expected_output:
+        composition: {remediate: nil, rollback: nil, plan: wired, unavailable_code: "<the key's code>", KENSA_SIGNING_KEY_after: "its value before"}
+        http: {status: 200, schema: RemediationPlan, body: {rule_id: etc-group-backup-permissions}}
+        process: {startup_log: {plan_preview: true}, status: 200, steps: "at least 1", host_file_mode: "0600"}
+    - id: AC-09
+      description: >
+        A scan of a real host completes while the signing key is unusable.
+      priority: critical
+      references_constraints: [C-04]
+      inputs:
+        process: dist/openwatch serve
+        key: "OPENWATCH_KENSA_EVIDENCE_SIGNING_KEY_FILE=<tmp>/absent.key"
+        host: local SSH fixture (internal/ssh/testdata/sshd-faillock), user ops with NOPASSWD sudo
+        action: "POST /api/v1/hosts/{id}/scans with the fixture rule etc-group-backup-permissions"
+      expected_output:
+        startup_log: {level: ERROR, code: evidence_key_missing}
+        scan_status: completed
+        rule_results: 1
+    - id: AC-10
+      description: >
+        serve signs evidence with the provisioned key, and an auditor verifies
+        it with only the kept public key.
+      priority: critical
+      references_constraints: [C-01, C-03, C-09]
+      inputs:
+        process: dist/openwatch serve with its in-process worker
+        key: "K1, JWT key and DEK provisioned by the real provision-identity-keys.sh, run as root in a rockylinux:9 container with the service user mapped to the test's uid and gid, into <tmp>/keys"
+        host: local SSH fixture, /etc/group- at mode 0600
+        action: one approved remediation of etc-group-backup-permissions
+      expected_output:
+        startup_log: {msg: kensa evidence signing key loaded, key_id: K1}
+        request_status: executed
+        ssh_commands_naming_etc_group_dash: "at least 1 (positive control for AC-14's contact check)"
+        host_file_mode: "0644"
+        reader_form: signed_original
+        envelope_signing_key_id: K1
+        kensa_verify: {build: "cmd/kensa from the pinned module github.com/Hanalyx/kensa v0.12.0", trust_dir: "copy of <tmp>/keys/kensa-evidence-public", exit: 0, valid: true}
+    - id: AC-11
+      description: >
+        The standalone worker signs with the same key while serve runs.
+      priority: critical
+      references_constraints: [C-01, C-03, C-09]
+      inputs:
+        processes: "dist/openwatch serve and dist/openwatch worker, same configuration, both running"
+        host: local SSH fixture
+        action: "two approved remediations; while one is processed the other process is paused (SIGSTOP) and resumed afterwards, so each process takes one"
+        taken_by_evidence: "the Kensa transaction id is in that process's own Kensa store file"
+      expected_output:
+        startup_key_ids: {serve: K1, worker: K1}
+        records: 2
+        taken_by: [serve, worker]
+        envelope_signing_key_ids: [K1, K1]
+        kensa_verify_each: {exit: 0, valid: true}
+    - id: AC-12
+      description: >
+        A record written before a restart verifies after it with the kept
+        public key, and the new process signs with the same key.
+      priority: critical
+      references_constraints: [C-03, C-09]
+      inputs:
+        steps:
+          - "serve writes record A, then stops (SIGTERM)"
+          - "a new serve process starts with the same configuration and writes record B"
+      expected_output:
+        new_process_startup_key_id: K1
+        record_a_after_restart: {reader_form: signed_original, kensa_verify_exit: 0}
+        record_b_signing_key_id: K1
+    - id: AC-13
+      description: >
+        A record written before a key rotation verifies after it, using only
+        the kept public keys, and depends on the old public key.
+      priority: critical
+      references_constraints: [C-08, C-09]
+      inputs:
+        steps:
+          - "serve writes record A with K1"
+          - "provision-identity-keys.sh --rotate-kensa-evidence-key, then serve restarted"
+          - "serve writes record C"
+        control: "trust directory without K1.pub"
+      expected_output:
+        startup_key_id_after_rotation: K2
+        record_c_signing_key_id: K2
+        public_key_files: [K1.pub, K2.pub]
+        record_a_verify: {exit: 0, valid: true}
+        record_c_verify: {exit: 0, valid: true}
+        control_record_a: {exit: 1, error_contains: "not found in trust dir"}
+    - id: AC-14
+      description: >
+        serve and the standalone worker refuse apply with an unusable key and
+        open no connection to the host while they run.
+      priority: critical
+      references_constraints: [C-02, C-04, C-05]
+      inputs:
+        host: local SSH fixture, /etc/group- at mode 0600
+        processes: "[serve, worker]; for worker, serve is stopped and the signed execute job is enqueued directly"
+        isolation: "maintenance_global set for liveness, discovery, intelligence and scans, discovery on first contact off, and the jobs lab setup left queued removed, before any process starts; remediation does not read maintenance"
+        contact_evidence: "count of sshd \"Connection from\" lines (LogLevel VERBOSE), one per accepted TCP connection, from before serve starts until both processes have stopped; each count comes from a docker logs read that succeeded, and a failed read fails the test without printing the log"
+        log_read_check: {harness: "countConnections with a docker on PATH that prints a Connection from line and exits 1, read twice; then one that prints two such lines and exits 0", expected: {failed_reads: "an error each time, no count, the log text absent from the error", control_count: 2}}
+        controls:
+          tcp_connect_and_close: {action: "open a TCP connection to the fixture and close it before the SSH handshake", expected_connections: 1}
+          ssh_session_without_command: {action: "log in over SSH and close without running anything", expected_connections: 1}
+          usable_key_control: {key_file: "the provisioned key", processes: "[serve, worker]", expected: {request_status: executed, connections: "a positive increase", host_file_mode: "0644"}}
+        cases:
+          missing: {key_file: "<tmp>/absent.key", reason: "the Kensa evidence signing key <tmp>/absent.key does not exist"}
+          unreadable: {key_file: "<tmp>/unreadable.key at mode 0000", run_as: non-root, reason: "the Kensa evidence signing key <tmp>/unreadable.key cannot be read"}
+          invalid: {key_file: "<tmp>/garbage.key, 64 random bytes at mode 0600", reason: "the Kensa evidence signing key <tmp>/garbage.key is not an Ed25519 private key"}
+          not_configured: {OPENWATCH_KENSA_EVIDENCE_SIGNING_KEY_FILE: "", KENSA_SIGNING_KEY: "", reason: "no Kensa evidence signing key is configured"}
+      expected_output:
+        startup_log: {level: ERROR, code: "<case code>", reason: "<case reason>"}
+        request_status: failed
+        review_note: "Remediation did not start: <case reason>. No host change was made."
+        journal_rows: 0
+        connections_while_processes_ran: 0
+        host_file_mode: "0600"
+    - id: AC-15
+      description: >
+        Provisioning creates the key and its public key at the effective
+        paths, keeps both on a rerun, uses an operator key instead of
+        creating one, leaves an existing parent directory's owner and mode
+        as they were, and resolves relative paths in /var/lib/openwatch
+        wherever it was started.
+      priority: critical
+      references_constraints: [C-07]
+      inputs:
+        script: packaging/common/provision-identity-keys.sh run as root in rockylinux:9 and ubuntu:24.04 containers with the built openwatch binary
+        cases:
+          fresh_default_paths: {secrets_env: none}
+          rerun: {after: fresh_default_paths}
+          effective_paths_from_config: {openwatch_toml: "[kensa] evidence_signing_key_file=/srv/ow/ev.key, evidence_public_key_dir=/srv/ow/pub"}
+          operator_key: {secrets_env: "KENSA_SIGNING_KEY=/srv/op/my.key, an existing usable key"}
+          operator_key_missing: {secrets_env: "KENSA_SIGNING_KEY=/srv/op/gone.key"}
+          existing_service_parent: {openwatch_toml: "evidence_signing_key_file=/srv/svc/ev.key (absent), evidence_public_key_dir=/srv/svc/pub", parent: "/srv/svc 0770 openwatch:openwatch"}
+          existing_operator_parent: {openwatch_toml: "evidence_signing_key_file=/srv/opdir/ev.key (absent)", parent: "/srv/opdir 2711 root:root"}
+          new_parent: {openwatch_toml: "evidence_signing_key_file=/srv/fresh/keys/ev.key", parent: absent}
+          relative_config_elsewhere: {openwatch_toml: "evidence_signing_key_file=kensa/ev.key, evidence_public_key_dir=kensa/pub", started_in: /tmp/elsewhere}
+          relative_operator_key_elsewhere: {secrets_env: "KENSA_SIGNING_KEY=op/rel.key", key: "/var/lib/openwatch/op/rel.key, usable", started_in: /tmp/elsewhere}
+          symlinked_dir_absolute: {layout: "/srv/a/link -> /srv/real/sub; usable keys /srv/real/k.key (configured) and /srv/a/k.key (other)", secrets_env: "KENSA_SIGNING_KEY=/srv/a/link/../k.key", started_in: /tmp/elsewhere}
+          symlinked_dir_relative: {layout: "/var/lib/openwatch/link -> /srv/real/sub; usable keys /srv/real/k.key (configured) and /var/lib/openwatch/k.key (other)", secrets_env: "KENSA_SIGNING_KEY=link/../k.key", started_in: /tmp/elsewhere}
+          symlinked_dir_generated: {layout: "/srv/a/link -> /srv/real/sub", openwatch_toml: "evidence_signing_key_file=/srv/a/link/../gen.key (absent), evidence_public_key_dir=/srv/a/link/../pub", started_in: /tmp/elsewhere}
+          relative_helper_settings: {started_in: /tmp/elsewhere, OPENWATCH_SECRETS_ENV: "s.env, holding KENSA_SIGNING_KEY=/srv/op/s.key", OPENWATCH_BIN: ../../usr/bin/openwatch}
+          service_dir_missing: {service_dir: "/var/lib/openwatch absent"}
+      expected_output:
+        fresh_default_paths: {exit: 0, key: "/etc/openwatch/keys/kensa-evidence.key 0600 openwatch:openwatch", public_dir: "/etc/openwatch/keys/kensa-evidence-public 0750 root:openwatch", public_file: "<key id>.pub 0644 root:openwatch, byte-equal to openssl pkey -pubout"}
+        rerun: {exit: 0, key_bytes: unchanged, public_files: unchanged}
+        effective_paths_from_config: {exit: 0, key: "/srv/ow/ev.key 0600 openwatch:openwatch", public_file: "/srv/ow/pub/<key id>.pub, byte-equal", default_key_created: false}
+        operator_key: {exit: 0, generated_key: none, operator_key_bytes: unchanged, public_file: "<operator key id>.pub, byte-equal"}
+        operator_key_missing: {exit: 0, generated_key: none, stderr_contains: "/srv/op/gone.key"}
+        existing_service_parent: {exit: 0, parent: "0770 openwatch:openwatch, unchanged", key: "0600 openwatch:openwatch", public_file: byte-equal}
+        existing_operator_parent: {exit: 0, parent: "2711 root:root, unchanged", key: "0600 openwatch:openwatch"}
+        new_parent: {exit: 0, parent: "0750 root:openwatch", key: "0600 openwatch:openwatch"}
+        relative_config_elsewhere: {exit: 0, key: "/var/lib/openwatch/kensa/ev.key 0600 openwatch:openwatch", public_file: "/var/lib/openwatch/kensa/pub/<key id>.pub, byte-equal", created_in_start_directory_or_root: none, evidence_key_check_in_service_dir_exit: 0}
+        relative_operator_key_elsewhere: {exit: 0, generated_key: none, public_file: "<operator key id>.pub in the default directory, byte-equal", evidence_key_check_in_service_dir_exit: 0}
+        symlinked_dir_absolute: {exit: 0, public_files: "only <configured key id>.pub", evidence_key_check_in_service_dir: {exit: 0, key_id: "<configured key id>"}}
+        symlinked_dir_relative: {exit: 0, public_files: "only <configured key id>.pub", evidence_key_check_in_service_dir: {exit: 0, key_id: "<configured key id>"}}
+        symlinked_dir_generated: {exit: 0, generated_at: /srv/real/gen.key, not_generated_at: /srv/a/gen.key, public_file: "/srv/real/pub/<key id>.pub, byte-equal", evidence_key_check_in_service_dir_exit: 0}
+        relative_helper_settings: {exit: 0, generated_key: none, public_file: "<s.key id>.pub in the default directory, byte-equal"}
+        service_dir_missing: {exit: 1, jwt_key_created: false, stderr_contains: "the service working directory /var/lib/openwatch does not exist"}
+    - id: AC-16
+      description: >
+        Rotation with both archive files correct replaces K1 with K2 and keeps
+        K1's public file.
+      priority: critical
+      references_constraints: [C-08]
+      inputs:
+        script: provision-identity-keys.sh --rotate-kensa-evidence-key as root in rockylinux:9 and ubuntu:24.04
+        start: "K1 provisioned, K1.pub canonical"
+      expected_output:
+        exit: 0
+        active_key: "K2, 0600 openwatch:openwatch"
+        public_files: [K1.pub, K2.pub]
+        K1.pub: unchanged
+        K2.pub: byte-equal to its key's canonical public PEM
+        new_key_file_left: false
+    - id: AC-17
+      description: >
+        openwatch evidence-key paths prints the effective key file, its source
+        and the public key directory.
+      priority: high
+      references_constraints: [C-01, C-07]
+      inputs:
+        command: "openwatch --config packaging/common/openwatch.toml [--env-file <file>] evidence-key paths"
+        cases:
+          defaults: {environment: none}
+          kensa_signing_key: {environment: "KENSA_SIGNING_KEY=<tmp>/op.key"}
+          env_file: {env_file: "<tmp>/secrets.env holding KENSA_SIGNING_KEY=/srv/op/k$$HOME.key"}
+      expected_output:
+        defaults: {exit: 0, stdout: "key_file=/etc/openwatch/keys/kensa-evidence.key\nkey_source=config\npublic_key_dir=/etc/openwatch/keys/kensa-evidence-public\n"}
+        kensa_signing_key: {exit: 0, stdout: "key_file=<tmp>/op.key\nkey_source=KENSA_SIGNING_KEY\npublic_key_dir=/etc/openwatch/keys/kensa-evidence-public\n"}
+        env_file: {exit: 0, stdout: "key_file=/srv/op/k$$HOME.key\nkey_source=KENSA_SIGNING_KEY\npublic_key_dir=/etc/openwatch/keys/kensa-evidence-public\n"}
+    - id: AC-18
+      description: >
+        An RPM and a DEB upgrade from a signing-key package keep the key, and
+        a record from before the upgrade verifies after it.
+      priority: critical
+      references_constraints: [C-07, C-09]
+      inputs:
+        harness: "packaging/tests/evidencekey: a rockylinux:9 or ubuntu:24.04 container with host networking, a container-local PostgreSQL, a systemctl shim, serve run as the openwatch user, and the local SSH fixture"
+        packages_built_from_this_tree: {rpm: "0.8.6-2 then 0.8.6-3", deb: "1:0.8.6+ow106.1 then 1:0.8.6+ow106.2"}
+        before: "K1 provisioned by the older package; record A written by it against the local SSH fixture"
+        action: "rpm -U / dpkg -i of the newer package"
+      expected_output:
+        key_file: {bytes: unchanged, mode: "0600", owner: "openwatch:openwatch"}
+        public_files: unchanged
+        record_b_signing_key_id: K1
+        record_a: {reader_form: signed_original, kensa_verify_exit: 0}
+        trust_dir: the installed public key archive
+    - id: AC-19
+      description: >
+        An RPM and a DEB upgrade from v0.8.6 with an operator key named by a
+        relative KENSA_SIGNING_KEY, started from another directory, keep that
+        key, and an auditor holding only the package's installed public key
+        archive verifies the historical v1 projection and the new signed
+        original; without the operator key's archive file, neither verifies.
+      priority: critical
+      references_constraints: [C-07, C-09]
+      inputs:
+        harness: "as AC-18, starting from the published v0.8.6 packages (gh release download, pinned SHA-256 and the release SHA256SUMS)"
+        ga_sha256: {rpm: "38e878a4c701ff75b1223b53ceb3a4502ecde5165118bcb4f7e6a80b70567388", deb: "7b351b1fb7b3c94a112a545551bbf358528952ec3378bba262899ce45dfa9c06"}
+        candidate_built_from_this_tree: {rpm: "0.8.6-2", deb: "1:0.8.6+ow106.1"}
+        v0_8_6: "Kensa v0.12.0 pin, schema at migration 0068, KENSA_SIGNING_KEY=op/my.key set in secrets.env, naming /var/lib/openwatch/op/my.key from serve's working directory"
+        before: "record A written by v0.8.6 (no evidence_envelope_raw column), signed with the operator key"
+        action: "upgrade to the candidate packages, rpm -U / dpkg -i started in /root/elsewhere"
+        trust_dir: "copy of the installed archive /etc/openwatch/keys/kensa-evidence-public"
+        control_trust_dir: "the same archive without the operator key's file; /var/lib/openwatch/op/my.pub still exists on the host"
+      expected_output:
+        migration_after: 69
+        generated_key: none
+        operator_key_bytes: unchanged
+        installed_archive: ["<operator key id>.pub"]
+        record_a: {reader_form: legacy_v1_projection, signing_key_id: "<operator key id>", kensa_verify: {exit: 0, valid: true}}
+        record_b: {reader_form: signed_original, signing_key_id: "<operator key id>", kensa_verify_exit: 0}
+        control: {record_a_exit: 1, record_b_exit: 1, error_contains: "not found in trust dir"}
+    - id: AC-20
+      description: >
+        Formatting a checked key shows its public metadata and none of its
+        private bytes.
+      priority: high
+      references_constraints: [C-10]
+      inputs:
+        value: "kensa.EvidenceKey from ResolveEvidenceKey and from ComposeWithEvidenceKey on a usable key"
+        verbs: ["%v", "%+v", "%#v", "%s", "%q", "%d", "%o", "%O", "%b", "%x", "%X", "%U", "%c"]
+      expected_output:
+        field_kinds: "string only"
+        contains: [path, key ID, kept public key file, source]
+        excludes: ["the private PEM bytes or their DER body, rendered under any listed verb", "PRIVATE KEY"]
+    - id: AC-21
+      description: >
+        Rotation refuses when either archive file is not exactly right, leaves
+        K1 active and names the file.
+      priority: critical
+      references_constraints: [C-08]
+      inputs:
+        script: provision-identity-keys.sh --rotate-kensa-evidence-key as root in rockylinux:9 and ubuntu:24.04
+        start: "K1 provisioned, K1.pub canonical"
+        cases:
+          k1_archive_damaged: {K1.pub: "truncated to zero bytes"}
+          k1_archive_other_key: {K1.pub: "another key's public PEM"}
+          k1_archive_private_appended: {K1.pub: "K1's public PEM followed by a PRIVATE KEY block"}
+          k1_archive_extra_newline: {K1.pub: "K1's canonical public PEM plus one newline"}
+          k2_archive_unwritable: {public_dir: "bind-mounted read-only, K1.pub already correct"}
+          operator_key_set: {secrets_env: "KENSA_SIGNING_KEY=<usable key>"}
+      expected_output:
+        exit: 1
+        active_key_bytes: K1 unchanged
+        new_key_file_left: false
+        k1_cases: {stderr_names: "K1.pub", reason: "the outgoing key's public file is missing or wrong", K1.pub: unchanged, public_file_count: 1}
+        k2_archive_unwritable: {reason: "the new key's public file could not be written and checked", public_files: unchanged}
+        operator_key_set: {operator_key_bytes: unchanged, generated_key: none}
+    - id: AC-22
+      description: >
+        openwatch evidence-key check reports a usable key's ID and paths.
+      priority: high
+      references_constraints: [C-02, C-07]
+      inputs:
+        command: "openwatch --config packaging/common/openwatch.toml evidence-key check"
+        key: "<tmp>/ev.key usable, <tmp>/public/<id>.pub kept, set by OPENWATCH_KENSA_EVIDENCE_SIGNING_KEY_FILE and OPENWATCH_KENSA_EVIDENCE_PUBLIC_KEY_DIR"
+      expected_output:
+        exit: 0
+        stdout: "key_id=<id>\nkey_file=<tmp>/ev.key\nkey_source=config\npublic_key=<tmp>/public/<id>.pub\n"
+    - id: AC-23
+      description: >
+        openwatch evidence-key check refuses an unusable key with its stable
+        code and reason.
+      priority: high
+      references_constraints: [C-02]
+      inputs:
+        command: "openwatch --config packaging/common/openwatch.toml evidence-key check"
+        cases:
+          missing: {key_file: "<tmp>/absent.key"}
+          note_before_private_block: {key_file: "<tmp>/noted.key: the line \"operator note: issued 2026-12-05\" then a usable key"}
+          note_before_public_block: {key_file: "<tmp2>/ev.key, usable", kept_public_key: "<tmp2>/public/<id>.pub: the line \"auditor copy\" then its PUBLIC KEY block"}
+      expected_output:
+        exit: 1
+        missing: {stdout: "code=evidence_key_missing\nreason=the Kensa evidence signing key <tmp>/absent.key does not exist\n"}
+        note_before_private_block: {stdout: "code=evidence_key_invalid\nreason=the Kensa evidence signing key <tmp>/noted.key is not an Ed25519 private key\n"}
+        note_before_public_block: {stdout: "code=evidence_public_key_invalid\nreason=the kept public key <tmp2>/public/<id>.pub is not the public key of the Kensa evidence signing key <tmp2>/ev.key (key ID <id>)\n"}
+    - id: AC-24
+      description: >
+        Package scripts read secrets.env as data with systemd's rules: the
+        parser and systemd agree on every line form, a key path with a
+        literal "$" resolves the same for the installer and the service, and
+        nothing in the file runs.
+      priority: critical
+      references_constraints: [C-07]
+      inputs:
+        harness: "rockylinux:9 container running systemd 252 as PID 1 (packaging/tests/boot-systemd.sh), the built openwatch binary"
+        cases:
+          parser_matches_systemd: {corpus: "T_* lines: plain, padded, $HOME, ${HOME}, $(touch ...), backquotes, single and double quotes with escapes, mixed quotes, backslash escapes and continuation, comments, empty, duplicate key, export prefix, invalid name, trailing text", systemd: "systemd-run --pipe -p EnvironmentFile=<corpus> /usr/bin/env -0"}
+          literal_dollar_path: {secrets_env: "KENSA_SIGNING_KEY=/srv/op/k$$HOME.key and OPENWATCH_KENSA_EVIDENCE_PUBLIC_KEY_DIR=\"/srv/p$$1 dir\"", installer: "openwatch --env-file <file> evidence-key paths", runtime: "systemd-run -p EnvironmentFile=<file> openwatch evidence-key paths"}
+          provisioning_does_not_evaluate: {secrets_env: "KENSA_SIGNING_KEY=/srv/op/k$$(touch /tmp/ow106-provision-pwned).key", script: provision-identity-keys.sh}
+      expected_output:
+        parser_matches_systemd: {every_T_variable: "same value and same presence in both", files_created_by_corpus: none}
+        literal_dollar_path: {installer_equals_runtime: true, stdout: "key_file=/srv/op/k$$HOME.key\nkey_source=KENSA_SIGNING_KEY\npublic_key_dir=/srv/p$$1 dir"}
+        provisioning_does_not_evaluate: {file_created: none, output_names_literal_path: "/srv/op/k$$(touch /tmp/ow106-provision-pwned).key"}
+    - id: AC-25
+      description: >
+        evidence-key paths and check refuse a key path or public key directory
+        that holds a control character, with the stable code, and print no
+        path line.
+      priority: critical
+      references_constraints: [C-07]
+      inputs:
+        command: "openwatch --config packaging/common/openwatch.toml [--env-file <file>] evidence-key paths|check"
+        cases:
+          env_file_multiline_paths: {env_file: "KENSA_SIGNING_KEY=\"/srv/op/first<LF>second.key\"", subcommand: paths}
+          env_file_multiline_check: {env_file: "as above", subcommand: check}
+          configured_file_paths: {OPENWATCH_KENSA_EVIDENCE_SIGNING_KEY_FILE: "/srv/op/first<LF>second.key", subcommand: paths}
+          public_dir_paths: {OPENWATCH_KENSA_EVIDENCE_PUBLIC_KEY_DIR: "/srv/op/pub<TAB>keys", subcommand: paths}
+          public_dir_check: {OPENWATCH_KENSA_EVIDENCE_PUBLIC_KEY_DIR: "/srv/op/pub<TAB>keys", subcommand: check}
+          working_directory_key_path: {working_directory: "<tmp>/svc<LF>dir", KENSA_SIGNING_KEY: ev.key, OPENWATCH_KENSA_EVIDENCE_PUBLIC_KEY_DIR: /srv/op/pub, subcommand: "paths and check"}
+          working_directory_public_dir: {working_directory: "<tmp>/svc<TAB>dir", KENSA_SIGNING_KEY: "<a usable key, absolute>", OPENWATCH_KENSA_EVIDENCE_PUBLIC_KEY_DIR: public, subcommand: "paths and check"}
+      expected_output:
+        exit: 1
+        working_directory_key_path_stdout: "code=evidence_key_unsupported_path\nreason=the Kensa evidence signing key path \"<tmp>/svc\\ndir/ev.key\" contains a control character; use a path without one\n"
+        working_directory_public_dir_stdout: "code=evidence_key_unsupported_path\nreason=the Kensa evidence public key directory \"<tmp>/svc\\tdir/public\" contains a control character; use a path without one\n"
+        key_cases_stdout: "code=evidence_key_unsupported_path\nreason=the Kensa evidence signing key path \"/srv/op/first\\nsecond.key\" contains a control character; use a path without one\n"
+        directory_cases_stdout: "code=evidence_key_unsupported_path\nreason=the Kensa evidence public key directory \"/srv/op/pub\\tkeys\" contains a control character; use a path without one\n"
+    - id: AC-26
+      description: >
+        Provisioning with a key path or public key directory that holds a
+        control character stops before it changes anything on disk and
+        reports the stable code: /srv and the fixture's service directory
+        are the same after the refusal as before it.
+      priority: critical
+      references_constraints: [C-07]
+      inputs:
+        script: "packaging/common/provision-identity-keys.sh as root in a rockylinux:9 container with the built openwatch binary, OPENWATCH_KEYS_DIR=/srv/keys"
+        observation: "find /srv and the service directory (OPENWATCH_SERVICE_DIR, default /var/lib/openwatch), roots included, recording type, mode, owner, size and mtime of every entry, NUL-separated; taken right before the helper runs and again after it exits"
+        service_directory: "created by the fixture before the first snapshot, as the packages ship it"
+        cases:
+          multiline_key_path: {secrets_env: "KENSA_SIGNING_KEY=\"/srv/op/first<LF>second.key\""}
+          multiline_configured_key_file: {secrets_env: "OPENWATCH_KENSA_EVIDENCE_SIGNING_KEY_FILE=\"/srv/op/first<LF>second.key\""}
+          tab_in_public_dir: {secrets_env: "OPENWATCH_KENSA_EVIDENCE_PUBLIC_KEY_DIR=\"/srv/pub<TAB>dir\""}
+          working_directory_key_path: {OPENWATCH_SERVICE_DIR: "/var/lib/ow<LF>svc", secrets_env: "OPENWATCH_KENSA_EVIDENCE_SIGNING_KEY_FILE=k.key, OPENWATCH_KENSA_EVIDENCE_PUBLIC_KEY_DIR=/srv/pub", reason: "the Kensa evidence signing key path \"/var/lib/ow\\nsvc/k.key\" contains a control character; use a path without one"}
+          working_directory_public_dir: {OPENWATCH_SERVICE_DIR: "/var/lib/ow<TAB>svc", secrets_env: "OPENWATCH_KENSA_EVIDENCE_SIGNING_KEY_FILE=/srv/op/k.key, OPENWATCH_KENSA_EVIDENCE_PUBLIC_KEY_DIR=pub", reason: "the Kensa evidence public key directory \"/var/lib/ow\\tsvc/pub\" contains a control character; use a path without one"}
+        controls:
+          ordinary_absolute_paths: {secrets_env: "OPENWATCH_KENSA_EVIDENCE_SIGNING_KEY_FILE=/srv/op/k.key and OPENWATCH_KENSA_EVIDENCE_PUBLIC_KEY_DIR=/srv/pub", expected: {exit: 0, added: [/srv/keys/jwt_private.pem, /srv/keys/credential.key, /srv/op/k.key, /srv/pub]}}
+          ordinary_relative_paths: {secrets_env: "OPENWATCH_KENSA_EVIDENCE_SIGNING_KEY_FILE=k.key and OPENWATCH_KENSA_EVIDENCE_PUBLIC_KEY_DIR=pub", expected: {exit: 0, added: [/var/lib/openwatch/k.key, /var/lib/openwatch/pub]}}
+        checks_of_the_check:
+          unexpected_key_file: {refusal: working_directory_key_path, made_after_the_helper_exits: "touch <service dir>/k.key", expected_change: "+ /var/lib/ow<LF>svc/k.key"}
+          unexpected_public_dir: {refusal: working_directory_public_dir, made_after_the_helper_exits: "mkdir <service dir>/pub", expected_change: "+ /var/lib/ow<TAB>svc/pub"}
+          service_dir_mode_change: {refusal: working_directory_key_path, made_after_the_helper_exits: "chmod 0700 <service dir>", expected_change: "~ /var/lib/ow<LF>svc"}
+      expected_output:
+        exit: 1
+        output_contains: ["code=evidence_key_unsupported_path", "reason=<the stable message for the path>", "openwatch evidence-key paths refused the configuration; nothing was changed"]
+        changes_under_srv_and_service_directory: none
+    - id: AC-27
+      description: >
+        OpenWatch accepts a key file exactly when Kensa's reader for it does:
+        Kensa's signer for the private key and the released kensa verify for
+        the kept public key, given the same bytes around the block.
+      priority: critical
+      references_constraints: [C-02, C-09]
+      inputs:
+        function: kensa.ResolveEvidenceKey, then ComposeWithEvidenceKey and the fixture rule through pkg/kensa v0.12.0 with a scripted host
+        verifier: "kensa verify from cmd/kensa built from the pinned module"
+        variants:
+          canonical: {before: "", after: ""}
+          blank_line_before: {before: "LF", after: ""}
+          crlf_blank_line_before: {before: "CR LF", after: ""}
+          whitespace_lines_around: {before: "LF space tab CR LF", after: "LF LF space"}
+          trailing_spaces: {before: "", after: "space space LF"}
+          space_before_begin: {before: "space", after: ""}
+          tab_before_begin: {before: "tab", after: ""}
+          space_after_blank_line: {before: "LF space", after: ""}
+          cr_before_begin: {before: "CR", after: ""}
+        private_key: "each variant applied to the private key file, with the canonical kept public key"
+        kept_public_key: "each variant applied to <key id>.pub in a trust directory of its own, for a record signed with the canonical key"
+      expected_output:
+        usable_variants: [canonical, blank_line_before, crlf_blank_line_before, whitespace_lines_around, trailing_spaces]
+        refused_variants: [space_before_begin, tab_before_begin, space_after_blank_line, cr_before_begin]
+        private_key_usable: {openwatch: accepted, kensa: "signs the fixture record", kensa_verify: {exit: 0, valid: true}}
+        private_key_refused: {openwatch: evidence_key_invalid, kensa: "composition with KENSA_SIGNING_KEY naming the file fails"}
+        kept_public_key_usable: {openwatch: accepted, kensa_verify: {exit: 0, valid: true}}
+        kept_public_key_refused: {openwatch: evidence_public_key_invalid, kensa_verify: "does not verify"}
+    - id: AC-28
+      description: >
+        A relative key path and public key directory resolve in the working
+        directory, and evidence-key paths and check print them absolute, the
+        working directory put in front without cleaning.
+      priority: high
+      references_constraints: [C-01, C-07]
+      inputs:
+        command: "openwatch --config <absolute packaging/common/openwatch.toml> evidence-key paths|check, run in <tmp>, which holds ev.key and public/<id>.pub"
+        cases:
+          operator_key: {KENSA_SIGNING_KEY: ev.key, OPENWATCH_KENSA_EVIDENCE_PUBLIC_KEY_DIR: public}
+          configured_key_file: {OPENWATCH_KENSA_EVIDENCE_SIGNING_KEY_FILE: ./ev.key, OPENWATCH_KENSA_EVIDENCE_PUBLIC_KEY_DIR: ./public/}
+        elsewhere: "check with the same settings, run in another empty directory"
+      expected_output:
+        operator_key: {paths_stdout: "key_file=<tmp>/ev.key\nkey_source=KENSA_SIGNING_KEY\npublic_key_dir=<tmp>/public\n", check_stdout: "key_id=<id>\nkey_file=<tmp>/ev.key\nkey_source=KENSA_SIGNING_KEY\npublic_key=<tmp>/public/<id>.pub\n"}
+        configured_key_file: {paths_stdout: "key_file=<tmp>/./ev.key\nkey_source=config\npublic_key_dir=<tmp>/./public/\n", check_stdout: "key_id=<id>\nkey_file=<tmp>/./ev.key\nkey_source=config\npublic_key=<tmp>/./public/<id>.pub\n"}
+        elsewhere: {exit: 1, code: evidence_key_missing}
+    - id: AC-29
+      description: >
+        Through a symlinked directory followed by "..", OpenWatch selects,
+        reports and signs with the key the kernel opens, and finds its kept
+        public key the same way, for absolute and relative spellings. Both
+        keys are valid and both public keys kept, so only the key ID shows
+        which was used.
+      priority: critical
+      references_constraints: [C-01, C-03]
+      inputs:
+        layout: "<tmp>/a/link -> <tmp>/real/sub; <tmp>/real/k.key (configured, key W, W.pub in <tmp>/real/pub) and <tmp>/a/k.key (other, key O, O.pub in <tmp>/a/pub); working directory <tmp>"
+        resolver: "kensa.ResolveEvidenceKey, then ComposeWithEvidenceKey and the fixture rule through pkg/kensa v0.12.0, then kensa verify built from the pinned module with <tmp>/real/pub"
+        resolver_cases:
+          absolute: {configured: "<tmp>/a/link/../k.key", public_key_dir: "<tmp>/a/link/../pub"}
+          relative: {configured: a/link/../k.key, public_key_dir: a/link/../pub}
+        command: "openwatch --config <absolute packaging/common/openwatch.toml> evidence-key paths and check"
+        command_cases:
+          absolute_operator_key: {KENSA_SIGNING_KEY: "<tmp>/a/link/../k.key", OPENWATCH_KENSA_EVIDENCE_PUBLIC_KEY_DIR: "<tmp>/a/link/../pub"}
+          absolute_configured_file: {OPENWATCH_KENSA_EVIDENCE_SIGNING_KEY_FILE: "<tmp>/a/link/../k.key", OPENWATCH_KENSA_EVIDENCE_PUBLIC_KEY_DIR: "<tmp>/a/link/../pub"}
+          relative_operator_key: {KENSA_SIGNING_KEY: a/link/../k.key, OPENWATCH_KENSA_EVIDENCE_PUBLIC_KEY_DIR: a/link/../pub}
+          relative_configured_file: {OPENWATCH_KENSA_EVIDENCE_SIGNING_KEY_FILE: a/link/../k.key, OPENWATCH_KENSA_EVIDENCE_PUBLIC_KEY_DIR: a/link/../pub}
+      expected_output:
+        resolver: {key_id: W, path: "<tmp>/a/link/../k.key", retained_public_key: "<tmp>/a/link/../pub/W.pub", signing_key_id: W, kensa_verify: {exit: 0, valid: true}}
+        paths_stdout: "key_file=<tmp>/a/link/../k.key\nkey_source=<case source>\npublic_key_dir=<tmp>/a/link/../pub\n"
+        check: {exit: 0, stdout: "key_id=W\nkey_file=<tmp>/a/link/../k.key\nkey_source=<case source>\npublic_key=<tmp>/a/link/../pub/W.pub\n", key_O_absent: true}

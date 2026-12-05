@@ -24,15 +24,13 @@ BACKUP_DIR=/var/lib/openwatch/backups
 # shellcheck source=/dev/null
 [ -f "$CONF" ] && . "$CONF"
 
-# The migrate command reads the same config the service does; load the DB
-# secret the systemd unit normally injects so a root scriptlet can connect.
+# The migrate command reads the same config the service does. The DB secret
+# the systemd unit injects from secrets.env is handed to the binary as data
+# (`--env-file`, systemd EnvironmentFile rules): this scriptlet runs as root
+# and never sources that file with a shell.
 SECRETS="${OPENWATCH_SECRETS_ENV:-/etc/openwatch/secrets.env}"
-if [ -f "$SECRETS" ]; then
-    set -a
-    # shellcheck source=/dev/null
-    . "$SECRETS"
-    set +a
-fi
+ow_env=()
+[ -f "$SECRETS" ] && ow_env=(--env-file "$SECRETS")
 
 log() { echo "openwatch upgrade: $*"; }
 err() { echo "openwatch upgrade: $*" >&2; }
@@ -45,7 +43,7 @@ fi
 # DB reachable + initialized? `migrate --status` exits 0 when it can connect.
 # If not (DB down / not yet provisioned), do NOT fail the package — warn and
 # let the operator migrate manually once the DB is up.
-if ! openwatch migrate --status >/dev/null 2>&1; then
+if ! openwatch "${ow_env[@]}" migrate --status >/dev/null 2>&1; then
     err "database not reachable — migrations were NOT applied."
     err "once the database is up, run:  openwatch migrate  &&  systemctl restart openwatch"
     exit 0
@@ -59,7 +57,7 @@ if [ "${AUTO_BACKUP:-yes}" = "yes" ]; then
     args+=(--backup-dir "$BACKUP_DIR")
 fi
 
-if openwatch migrate "${args[@]}"; then
+if openwatch "${ow_env[@]}" migrate "${args[@]}"; then
     log "migration succeeded; starting service"
     systemctl start openwatch.service >/dev/null 2>&1 || :
     exit 0

@@ -58,6 +58,8 @@ variable that overrides each one:
 | `identity` | `jwt_private_key` | `/etc/openwatch/keys/jwt_private.pem` | `OPENWATCH_IDENTITY_JWT_PRIVATE_KEY` |
 | `identity` | `credential_key_file` | `/etc/openwatch/keys/credential.key` | `OPENWATCH_IDENTITY_CREDENTIAL_KEY_FILE` |
 | `reports` | `signing_key_file` | unset (ephemeral per-boot key; dev only) | `OPENWATCH_REPORTS_SIGNING_KEY_FILE` |
+| `kensa` | `evidence_signing_key_file` | `/etc/openwatch/keys/kensa-evidence.key` | `OPENWATCH_KENSA_EVIDENCE_SIGNING_KEY_FILE` |
+| `kensa` | `evidence_public_key_dir` | `/etc/openwatch/keys/kensa-evidence-public` | `OPENWATCH_KENSA_EVIDENCE_PUBLIC_KEY_DIR` |
 
 These are the TOML-mapped configuration keys the binary reads through the
 layering above; the values are validated at load time. A handful of other
@@ -108,6 +110,8 @@ Each variable maps to exactly one TOML key (see the table above). The format is
 | `OPENWATCH_IDENTITY_JWT_PRIVATE_KEY` | `[identity].jwt_private_key` | PEM RSA private key; ships mode `0640`, owner `root:openwatch` (not permission-checked at boot). Tightening to `0600` owned by `openwatch` is a valid hardening step. |
 | `OPENWATCH_IDENTITY_CREDENTIAL_KEY_FILE` | `[identity].credential_key_file` | 32-byte AES-256 key, mode `0600`, owner `openwatch:openwatch`. Boot refuses to start if the mode has any group/other bits set. |
 | `OPENWATCH_REPORTS_SIGNING_KEY_FILE` | `[reports].signing_key_file` | 32-byte raw Ed25519 seed, mode `0600`. Optional: when unset, `serve` runs with an ephemeral per-boot key (development only); production should set a durable key so report signatures verify across restarts. |
+| `OPENWATCH_KENSA_EVIDENCE_SIGNING_KEY_FILE` | `[kensa].evidence_signing_key_file` | Packages that include OW-106; not v0.8.6. Ed25519 private key (PEM, PKCS#8, one block and nothing else but blank lines around it; the `-----BEGIN` line must start a line, as Kensa reads it), mode `0600`, owner `openwatch:openwatch`. A relative path resolves in the process's working directory, `/var/lib/openwatch` for the packaged service. Kensa signs the remediation evidence envelopes it produces with it; evidence Kensa does not sign stays unsigned. The path must not contain a control character. `KENSA_SIGNING_KEY`, if set, takes precedence. Without a usable key, remediation and rollback are refused with a stable reason; scans and plan previews keep working. |
+| `OPENWATCH_KENSA_EVIDENCE_PUBLIC_KEY_DIR` | `[kensa].evidence_public_key_dir` | Packages that include OW-106. Directory of `<key id>.pub` files, one for every key OpenWatch has signed with; each holds one PEM block whose `-----BEGIN` line starts a line, as `kensa verify` reads it. A relative path resolves like the key file's. Remediation is refused unless it holds the public key of the active key. Give auditors the whole directory. |
 
 The canonical place to set the database secret is `/etc/openwatch/secrets.env`,
 which the systemd unit reads through `EnvironmentFile=-/etc/openwatch/secrets.env`.
