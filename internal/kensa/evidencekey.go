@@ -187,6 +187,13 @@ func resolveEvidenceKey(getenv func(string) string, configured, publicDir string
 	if path == "" {
 		return EvidenceKey{}, nil, &EvidenceKeyError{Code: EvidenceKeyNotConfigured}
 	}
+	// A relative path names a file in this process's working directory
+	// (/var/lib/openwatch for the packaged service). It is made absolute
+	// here, so every message, log line and evidence-key report names the
+	// file that was opened.
+	if path, publicDir, err = absolutePaths(path, publicDir); err != nil {
+		return EvidenceKey{}, nil, &EvidenceKeyError{Code: EvidenceKeyUnreadable, Path: path, Detail: err.Error()}
+	}
 	raw, pub, err := loadEvidencePrivateKey(path)
 	if err != nil {
 		return EvidenceKey{}, nil, err
@@ -205,6 +212,24 @@ func resolveEvidenceKey(getenv func(string) string, configured, publicDir string
 		return EvidenceKey{}, nil, &EvidenceKeyError{Code: code, Path: path, KeyID: keyID, Dir: publicDir, Detail: err.Error()}
 	}
 	return EvidenceKey{Path: path, Source: source, KeyID: keyID, RetainedPublicKey: pubPath}, raw, nil
+}
+
+// absolutePaths resolves a relative key path and public key directory
+// against the working directory; an empty directory stays empty (none
+// configured).
+func absolutePaths(path, publicDir string) (string, string, error) {
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return path, publicDir, err
+	}
+	if publicDir == "" {
+		return abs, "", nil
+	}
+	dir, err := filepath.Abs(publicDir)
+	if err != nil {
+		return path, publicDir, err
+	}
+	return abs, dir, nil
 }
 
 // maxKeyFile bounds a key file read. An Ed25519 PEM file is under 200 bytes.
@@ -249,7 +274,12 @@ const pemSpace = " \t\r\n"
 // onePEMBlock decodes data as exactly one PEM block of type want, with only
 // whitespace before and after it (C-02). pem.Decode alone skips any text
 // before a block and may skip a malformed block to reach a later one; both
-// are refused here. It returns a short reason on refusal.
+// are refused here. The block is decoded from the raw bytes, not the
+// trimmed ones: Kensa v0.12.0 reads both key files with pem.Decode on the
+// raw bytes, which finds a block only at the start of the file or after a
+// newline, so a space, tab or CR right before BEGIN is refused here as it
+// would be in Kensa (signing) or kensa verify (the kept public key). It
+// returns a short reason on refusal.
 func onePEMBlock(data []byte, want string) (*pem.Block, string) {
 	body := bytes.TrimLeft(data, pemSpace)
 	if len(body) == 0 {
@@ -261,7 +291,7 @@ func onePEMBlock(data []byte, want string) (*pem.Block, string) {
 	if n := bytes.Count(data, []byte("-----BEGIN ")); n != 1 {
 		return nil, fmt.Sprintf("%d PEM blocks", n)
 	}
-	block, rest := pem.Decode(body)
+	block, rest := pem.Decode(data)
 	if block == nil {
 		return nil, "not a PEM file"
 	}

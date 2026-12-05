@@ -50,6 +50,11 @@ DEK="$KEYS_DIR/credential.key"
 OWNER_GROUP="${OPENWATCH_GROUP:-openwatch}"
 SECRETS_ENV="${OPENWATCH_SECRETS_ENV:-/etc/openwatch/secrets.env}"
 OPENWATCH_BIN="${OPENWATCH_BIN:-/usr/bin/openwatch}"
+# The service's working directory: WorkingDirectory= in openwatch.service.
+# A relative key path or public key directory resolves against it at
+# runtime, so it is resolved against it here too, wherever the installer
+# was started.
+SERVICE_DIR="${OPENWATCH_SERVICE_DIR:-/var/lib/openwatch}"
 
 if ! command -v openssl >/dev/null 2>&1; then
     echo "provision-identity-keys: openssl not found (it is a package dependency)" >&2
@@ -65,11 +70,15 @@ fail() { echo "provision-identity-keys: $*" >&2; exit 1; }
 # runs as root and must not evaluate it, and a value such as a path with a
 # literal `$` must resolve as the service sees it. The binary refuses a path
 # holding a control character (evidence_key_unsupported_path), as serve and
-# the worker do, so each value below is one line.
+# the worker do, so each value below is one line. The binary runs in the
+# service's working directory and prints absolute paths.
+case "$OPENWATCH_BIN" in /*) ;; *) OPENWATCH_BIN="$PWD/$OPENWATCH_BIN" ;; esac
+case "$SECRETS_ENV" in /*) ;; *) SECRETS_ENV="$PWD/$SECRETS_ENV" ;; esac
 [ -x "$OPENWATCH_BIN" ] || fail "$OPENWATCH_BIN not found; cannot resolve the Kensa evidence key paths"
+[ -d "$SERVICE_DIR" ] || fail "the service working directory $SERVICE_DIR does not exist; cannot resolve the Kensa evidence key paths as the service does"
 env_args=()
 [ -f "$SECRETS_ENV" ] && env_args=(--env-file "$SECRETS_ENV")
-if ! paths="$("$OPENWATCH_BIN" "${env_args[@]}" evidence-key paths)"; then
+if ! paths="$(cd "$SERVICE_DIR" && "$OPENWATCH_BIN" "${env_args[@]}" evidence-key paths)"; then
     printf '%s\n' "$paths" >&2
     fail "openwatch evidence-key paths refused the configuration; nothing was changed"
 fi
@@ -170,7 +179,11 @@ fi
 [ -n "$KENSA_KEY" ] || fail "no Kensa evidence signing key file is configured"
 
 if [ ! -e "$KENSA_KEY" ] && [ ! -L "$KENSA_KEY" ]; then
-    install -d -m 0750 -o root -g "$OWNER_GROUP" "$(dirname "$KENSA_KEY")"
+    # A parent directory that exists keeps its owner and mode: it may be the
+    # service's own directory or one the operator set up. Only a directory
+    # created here gets 0750 root:openwatch.
+    key_parent="$(dirname "$KENSA_KEY")"
+    [ -d "$key_parent" ] || install -d -m 0750 -o root -g "$OWNER_GROUP" "$key_parent"
     # Kensa refuses a key with any group or other bit: 0600, owned by the
     # service user so it can read its own key.
     ( umask 077; openssl genpkey -algorithm ed25519 -out "$KENSA_KEY" )

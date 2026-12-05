@@ -6,6 +6,8 @@
 #   /usr/bin/openwatch                the built binary (read-only)
 #   /srv/ro/keys/ev.key               a key prepared on the host (rw mount)
 #   /srv/ro/pub/<id>.pub              its public key (read-only mount)
+# /var/lib/openwatch is made as the packages ship it (0750 openwatch:openwatch):
+# it is the unit's WorkingDirectory, where relative key paths resolve.
 # Prints one "RESULT <case> <field>=<value>" line per observation.
 set -u
 S=/src/provision-identity-keys.sh
@@ -15,8 +17,21 @@ pub_ok() { [ -f "$2" ] && [ ! -L "$2" ] && [ "$(openssl pkey -in "$1" -pubout | 
 st() { stat -c '%a %U:%G' "$1" 2>/dev/null | tr ' ' '_' || echo absent; }
 h() { sha256sum < "$1" 2>/dev/null | cut -c1-16 || echo absent; }
 exists() { [ -e "$1" ] && echo 1 || echo 0; }
-reset() { rm -rf /etc/openwatch /srv/ow /srv/op; mkdir -p /etc/openwatch /srv/op; }
+reset() {
+    rm -rf /etc/openwatch /srv/ow /srv/op /srv/svc /srv/opdir /srv/fresh /var/lib/openwatch /tmp/elsewhere
+    mkdir -p /etc/openwatch /srv/op /var/lib/openwatch /tmp/elsewhere
+    chown openwatch:openwatch /var/lib/openwatch; chmod 0750 /var/lib/openwatch
+}
 run() { bash $S "$@" >/tmp/out 2>/tmp/err; echo $?; }
+# run_elsewhere runs the helper the way an installer started in another
+# directory would.
+run_elsewhere() { (cd /tmp/elsewhere && bash $S "$@" >/tmp/out 2>/tmp/err; echo $?); }
+# service_check runs evidence-key check where the service runs.
+service_check() {
+    local args=()
+    [ -f /etc/openwatch/secrets.env ] && args=(--env-file /etc/openwatch/secrets.env)
+    (cd /var/lib/openwatch && openwatch "${args[@]}" evidence-key check >/tmp/check 2>&1; echo $?)
+}
 
 getent group openwatch >/dev/null || groupadd -r openwatch
 id openwatch >/dev/null 2>&1 || useradd -r -g openwatch openwatch
@@ -65,6 +80,62 @@ printf 'KENSA_SIGNING_KEY=/srv/op/gone.key\n' > /etc/openwatch/secrets.env
 r operator_key_missing exit "$(run)"
 r operator_key_missing generated_key "$(exists $K)"
 r operator_key_missing stderr_names_path "$(grep -c /srv/op/gone.key /tmp/err)"
+
+# An existing parent of the configured key keeps its owner and mode; only a
+# parent the helper creates gets 0750 root:openwatch.
+reset
+mkdir -p /srv/svc /srv/opdir
+chown openwatch:openwatch /srv/svc; chmod 0770 /srv/svc
+chmod 2711 /srv/opdir
+printf '[kensa]\nevidence_signing_key_file = "/srv/svc/ev.key"\nevidence_public_key_dir = "/srv/svc/pub"\n' > /etc/openwatch/openwatch.toml
+r existing_service_parent exit "$(run)"
+r existing_service_parent parent_mode_owner "$(st /srv/svc)"
+r existing_service_parent key_mode_owner "$(st /srv/svc/ev.key)"
+r existing_service_parent public_file_ok "$(pub_ok /srv/svc/ev.key /srv/svc/pub/$(key_id /srv/svc/ev.key).pub)"
+sed -i 's#/srv/svc/ev.key#/srv/opdir/ev.key#' /etc/openwatch/openwatch.toml
+r existing_operator_parent exit "$(run)"
+r existing_operator_parent parent_mode_owner "$(st /srv/opdir)"
+r existing_operator_parent key_mode_owner "$(st /srv/opdir/ev.key)"
+sed -i 's#/srv/opdir/ev.key#/srv/fresh/keys/ev.key#' /etc/openwatch/openwatch.toml
+r new_parent exit "$(run)"
+r new_parent parent_mode_owner "$(st /srv/fresh/keys)"
+r new_parent key_mode_owner "$(st /srv/fresh/keys/ev.key)"
+
+# Relative paths resolve in the service's working directory, wherever the
+# installer starts.
+reset
+printf '[kensa]\nevidence_signing_key_file = "kensa/ev.key"\nevidence_public_key_dir = "kensa/pub"\n' > /etc/openwatch/openwatch.toml
+r relative_config_elsewhere exit "$(run_elsewhere)"
+r relative_config_elsewhere key_mode_owner "$(st /var/lib/openwatch/kensa/ev.key)"
+r relative_config_elsewhere public_file_ok "$(pub_ok /var/lib/openwatch/kensa/ev.key /var/lib/openwatch/kensa/pub/$(key_id /var/lib/openwatch/kensa/ev.key).pub)"
+r relative_config_elsewhere created_elsewhere "$( (ls -d /tmp/elsewhere/kensa /kensa 2>/dev/null || true) | wc -l)"
+r relative_config_elsewhere service_check_exit "$(service_check)"
+
+reset
+mkdir -p /var/lib/openwatch/op
+( umask 077; openssl genpkey -algorithm ed25519 -out /var/lib/openwatch/op/rel.key ); chown openwatch:openwatch /var/lib/openwatch/op/rel.key
+rel_id=$(key_id /var/lib/openwatch/op/rel.key)
+printf 'KENSA_SIGNING_KEY=op/rel.key\n' > /etc/openwatch/secrets.env
+r relative_operator_key_elsewhere exit "$(run_elsewhere)"
+r relative_operator_key_elsewhere generated_key "$(exists $K)"
+r relative_operator_key_elsewhere public_file_ok "$(pub_ok /var/lib/openwatch/op/rel.key $P/$rel_id.pub)"
+r relative_operator_key_elsewhere service_check_exit "$(service_check)"
+
+# The helper's own settings file and binary named relative to where it was
+# started still resolve there, though it asks the binary from the service's
+# directory.
+reset
+( umask 077; openssl genpkey -algorithm ed25519 -out /srv/op/s.key ); chown openwatch:openwatch /srv/op/s.key
+printf 'KENSA_SIGNING_KEY=/srv/op/s.key\n' > /tmp/elsewhere/s.env
+r relative_helper_settings exit "$( (cd /tmp/elsewhere && OPENWATCH_SECRETS_ENV=s.env OPENWATCH_BIN=../../usr/bin/openwatch bash $S >/tmp/out 2>/tmp/err; echo $?) )"
+r relative_helper_settings generated_key "$(exists $K)"
+r relative_helper_settings public_file_ok "$(pub_ok /srv/op/s.key $P/$(key_id /srv/op/s.key).pub)"
+
+reset
+rmdir /var/lib/openwatch
+r service_dir_missing exit "$(run)"
+r service_dir_missing jwt_created "$(exists /etc/openwatch/keys/jwt_private.pem)"
+r service_dir_missing stderr_names_dir "$(grep -c 'service working directory /var/lib/openwatch does not exist' /tmp/err)"
 
 # ---- AC-16 rotation ----------------------------------------------------------
 rotation_case() { # $1 case, $2 damage command (may be empty)

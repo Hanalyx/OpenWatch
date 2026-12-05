@@ -132,6 +132,33 @@ func TestKensaEvidenceKey_Provisioning(t *testing.T) {
 				expectFields(t, res, "operator_key_missing", map[string]string{
 					"exit": "0", "generated_key": "0", "stderr_names_path": "1",
 				})
+				// An existing parent keeps its owner and mode; a new one is
+				// created 0750 root:openwatch.
+				expectFields(t, res, "existing_service_parent", map[string]string{
+					"exit": "0", "parent_mode_owner": "770_openwatch:openwatch",
+					"key_mode_owner": "600_openwatch:openwatch", "public_file_ok": "1",
+				})
+				expectFields(t, res, "existing_operator_parent", map[string]string{
+					"exit": "0", "parent_mode_owner": "2711_root:root", "key_mode_owner": "600_openwatch:openwatch",
+				})
+				expectFields(t, res, "new_parent", map[string]string{
+					"exit": "0", "parent_mode_owner": "750_root:openwatch", "key_mode_owner": "600_openwatch:openwatch",
+				})
+				// Relative paths resolve in /var/lib/openwatch, the unit's
+				// WorkingDirectory, though the helper starts elsewhere.
+				expectFields(t, res, "relative_config_elsewhere", map[string]string{
+					"exit": "0", "key_mode_owner": "600_openwatch:openwatch", "public_file_ok": "1",
+					"created_elsewhere": "0", "service_check_exit": "0",
+				})
+				expectFields(t, res, "relative_operator_key_elsewhere", map[string]string{
+					"exit": "0", "generated_key": "0", "public_file_ok": "1", "service_check_exit": "0",
+				})
+				expectFields(t, res, "relative_helper_settings", map[string]string{
+					"exit": "0", "generated_key": "0", "public_file_ok": "1",
+				})
+				expectFields(t, res, "service_dir_missing", map[string]string{
+					"exit": "1", "jwt_created": "0", "stderr_names_dir": "1",
+				})
 			})
 		}
 	})

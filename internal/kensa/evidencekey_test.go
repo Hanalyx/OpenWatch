@@ -172,6 +172,11 @@ func TestResolveEvidenceKey_UnusablePrivateKey(t *testing.T) {
 			t.Fatal(err)
 		}
 		newlinePath := filepath.Join(dir, "key\nwith-newline.key")
+		// A BEGIN line that does not start a line: Kensa's pem.Decode on
+		// the raw bytes cannot find the block, so Kensa could not sign.
+		spaceBefore := write("space-before.key", append([]byte(" "), data...), 0o600)
+		tabAfterNewline := write("tab-before.key", append([]byte("\n\t"), data...), 0o600)
+		crBefore := write("cr-before.key", append([]byte("\r"), data...), 0o600)
 		// Control: the same key with whitespace around its block is usable.
 		spaced := write("spaced.key", append(append([]byte("\n \t\r\n"), data...), "\n\n "...), 0o600)
 		if _, err := ResolveEvidenceKey(env(nil), spaced, pubDir); err != nil {
@@ -196,6 +201,9 @@ func TestResolveEvidenceKey_UnusablePrivateKey(t *testing.T) {
 			{"pem_headers", headers, EvidenceKeyInvalid, "", false},
 			{"malformed_block_first", brokenFirst, EvidenceKeyInvalid, "", false},
 			{"fifo", fifo, EvidenceKeyInvalid, "the Kensa evidence signing key " + fifo + " is not an Ed25519 private key", false},
+			{"space_before_begin", spaceBefore, EvidenceKeyInvalid, "the Kensa evidence signing key " + spaceBefore + " is not an Ed25519 private key", false},
+			{"tab_before_begin", tabAfterNewline, EvidenceKeyInvalid, "", false},
+			{"cr_before_begin", crBefore, EvidenceKeyInvalid, "", false},
 			{"control_character_in_path", newlinePath, EvidenceKeyUnsupportedPath, "the Kensa evidence signing key path \"" + strings.ReplaceAll(newlinePath, "\n", `\n`) + "\" contains a control character; use a path without one", false},
 		}
 		for _, c := range cases {
@@ -239,6 +247,15 @@ func TestResolveEvidenceKey_KeptPublicKey(t *testing.T) {
 		noteDir := withFile("note", append([]byte("auditor copy\n"), good.pubPEM...))
 		noteAfterDir := withFile("note_after", append(append([]byte{}, good.pubPEM...), "auditor copy\n"...))
 		privFirstDir := withFile("private_first", append(append([]byte{}, privPEM...), good.pubPEM...))
+		// kensa verify reads the kept file with pem.Decode on the raw
+		// bytes: an indented BEGIN line makes it unusable to an auditor.
+		spaceDir := withFile("space_before", append([]byte(" "), good.pubPEM...))
+		tabDir := withFile("tab_before", append([]byte("\n\t"), good.pubPEM...))
+		// Control: a blank line before the block is fine for both readers.
+		blankDir := withFile("blank_before", append([]byte("\n"), good.pubPEM...))
+		if _, err := ResolveEvidenceKey(env(nil), good.path, blankDir); err != nil {
+			t.Fatalf("control: a kept public key after a blank line was refused: %v", err)
+		}
 		controlDir := filepath.Join(dir, "public\x1b[2J")
 		linkDir := withFile("link", nil)
 		real := filepath.Join(dir, "real.pub")
@@ -259,6 +276,8 @@ func TestResolveEvidenceKey_KeptPublicKey(t *testing.T) {
 			{"note_before_block", noteDir, EvidencePublicKeyInvalid, ""},
 			{"note_after_block", noteAfterDir, EvidencePublicKeyInvalid, ""},
 			{"private_block_first", privFirstDir, EvidencePublicKeyInvalid, ""},
+			{"space_before_begin", spaceDir, EvidencePublicKeyInvalid, ""},
+			{"tab_before_begin", tabDir, EvidencePublicKeyInvalid, ""},
 			{"control_character_in_directory", controlDir, EvidenceKeyUnsupportedPath, "the Kensa evidence public key directory \"" + strings.ReplaceAll(controlDir, "\x1b", `\x1b`) + "\" contains a control character; use a path without one"},
 		}
 		for _, c := range cases {

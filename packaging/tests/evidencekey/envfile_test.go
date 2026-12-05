@@ -145,7 +145,7 @@ func TestKensaEvidenceKey_EnvFileReadAsData(t *testing.T) {
 		})
 
 		t.Run("provisioning_does_not_evaluate_secrets", func(t *testing.T) {
-			boxExec(t, id, "bash", "-c", "command -v openssl >/dev/null || dnf -y -q install openssl >/dev/null 2>&1; getent group openwatch >/dev/null || groupadd -r openwatch; id openwatch >/dev/null 2>&1 || useradd -r -g openwatch openwatch")
+			boxExec(t, id, "bash", "-c", "command -v openssl >/dev/null || dnf -y -q install openssl >/dev/null 2>&1; getent group openwatch >/dev/null || groupadd -r openwatch; id openwatch >/dev/null 2>&1 || useradd -r -g openwatch openwatch; mkdir -p /var/lib/openwatch")
 			boxWrite(t, id, "/etc/openwatch-secrets.env", "KENSA_SIGNING_KEY=/srv/op/k$(touch /tmp/ow106-provision-pwned).key\n")
 			cmd := exec.Command("docker", "exec", "-e", "OPENWATCH_SECRETS_ENV=/etc/openwatch-secrets.env",
 				"-e", "OPENWATCH_KEYS_DIR=/srv/keys", id, "bash", "/src/provision-identity-keys.sh")
@@ -175,7 +175,7 @@ func TestKensaEvidenceKey_ProvisioningRefusesUnsupportedPath(t *testing.T) {
 		created := "find /srv -mindepth 1 | sort"
 		run := func(secrets string) (string, int, string) {
 			t.Helper()
-			script := "groupadd -r openwatch && useradd -r -g openwatch openwatch && " +
+			script := "groupadd -r openwatch && useradd -r -g openwatch openwatch && mkdir -p /var/lib/openwatch && " +
 				"printf '%s' \"$SECRETS\" > /etc/ow-secrets.env && " +
 				"{ bash /src/provision-identity-keys.sh; echo \"exit=$?\"; } 2>&1; echo '--- created'; " + created
 			cmd := exec.Command("docker", "run", "--rm",

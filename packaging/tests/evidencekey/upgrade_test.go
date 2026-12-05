@@ -313,10 +313,13 @@ func downloadGA(t *testing.T, kind, dir string) string {
 
 // @ac AC-19
 // An RPM and a DEB upgrade from v0.8.6 with an operator key keep that key.
-// Using only the package's installed public key archive, an auditor verifies
-// the historical v1 projection and the new signed original; without the
-// operator key's file in that trust directory, verification fails even
-// though /srv/op/my.pub still exists on the host.
+// The key is named by a relative KENSA_SIGNING_KEY, which the service
+// resolves in its working directory, /var/lib/openwatch, and the upgrade is
+// started from another directory. Using only the package's installed public
+// key archive, an auditor verifies the historical v1 projection and the new
+// signed original; without the operator key's file in that trust directory,
+// verification fails even though the operator's my.pub still exists on the
+// host.
 func TestKensaEvidenceKey_UpgradeFromV086WithOperatorKey(t *testing.T) {
 	t.Run("system-kensa-evidence-key/AC-19", func(t *testing.T) {
 		requirePackagingBuild(t)
@@ -332,26 +335,31 @@ func TestKensaEvidenceKey_UpgradeFromV086WithOperatorKey(t *testing.T) {
 				l := b.l
 
 				b.step("install", ga)
-				opID := b.step("operator-key")
-				b.step("secrets", b.dsn(), "/srv/op/my.key")
+				// op/my.key, relative: v0.8.6's serve runs in
+				// /var/lib/openwatch and signs record A with this key.
+				opDir := "/var/lib/openwatch/op"
+				opKey := opDir + "/my.key"
+				opID := b.step("operator-key", opDir)
+				b.step("secrets", b.dsn(), "op/my.key")
 				if v := b.step("migrate"); v != "68" {
 					t.Fatalf("v0.8.6 schema version %s, want 68", v)
 				}
 				b.step("admin", labAdminUser, labAdminPass)
-				opBefore := b.step("file-facts", "/srv/op/my.key")
+				opBefore := b.step("file-facts", opKey)
 				b.serve()
 				l.createFixtureHost()
 				a := b.remediate()
 				b.step("serve-stop")
 
-				b.step("upgrade", cand)
+				// The installer starts outside the service's directory.
+				b.step("upgrade", cand, "/root/elsewhere")
 				if v := b.step("version"); v != "69" {
 					t.Errorf("schema version after upgrade %s, want 69", v)
 				}
 				if f := b.step("file-facts", pkgKeyFile); f != "absent" {
 					t.Errorf("a second key was generated at %s", pkgKeyFile)
 				}
-				if f := b.step("file-facts", "/srv/op/my.key"); f != opBefore {
+				if f := b.step("file-facts", opKey); f != opBefore {
 					t.Errorf("operator key facts %q after upgrade, want %q", f, opBefore)
 				}
 				archive := b.keptPublicKeys()
@@ -377,8 +385,8 @@ func TestKensaEvidenceKey_UpgradeFromV086WithOperatorKey(t *testing.T) {
 				// Control: the operator's own copy is still on the host, but a
 				// trust directory built from the archive without the operator
 				// key cannot verify either record.
-				if f := b.step("file-facts", "/srv/op/my.pub"); f == "absent" {
-					t.Fatal("control needs /srv/op/my.pub to still exist")
+				if f := b.step("file-facts", opDir+"/my.pub"); f == "absent" {
+					t.Fatal("control needs the operator's my.pub to still exist")
 				}
 				without := b.trustDirFrom(b.keptPublicKeys(opID))
 				for name, rec := range map[string]record{"record A": aAfter, "record B": bRec} {

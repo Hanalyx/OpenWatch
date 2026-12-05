@@ -289,7 +289,7 @@ func TestKensaEvidenceKey_UnusableKeyRefusesApply(t *testing.T) {
 					l.evidenceEnv = c.env
 					// Counted from before any process starts until after
 					// both have stopped: the whole lifetime, not one window.
-					before := l.sshConnections()
+					before := l.sshConnections(t)
 					s := l.startServe()
 					l.login()
 					id := l.newRequest()
@@ -307,13 +307,13 @@ func TestKensaEvidenceKey_UnusableKeyRefusesApply(t *testing.T) {
 					log := p.startup()
 					p.stop()
 					s.stop()
-					contacts := l.settledConnections() - before
+					contacts := l.settledConnections(t) - before
 					if c.code == "" {
 						if st != "executed" {
 							t.Errorf("control request %s, want executed", st)
 						}
-						if contacts == 0 {
-							t.Error("control: the apply reached the fixture with no connection counted")
+						if contacts < 1 {
+							t.Errorf("control: the connection count moved by %d during the apply, want a positive increase", contacts)
 						}
 						if mode := l.hostMode(); mode != "644" {
 							t.Errorf("control host mode %s, want 644", mode)

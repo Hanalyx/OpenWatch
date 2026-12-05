@@ -50,6 +50,10 @@ credential_key_file = "/etc/openwatch/keys/credential.key"
 # throwaway key. KENSA_SIGNING_KEY in /etc/openwatch/secrets.env, if set,
 # takes precedence. Give auditors the whole public key directory and keep
 # every file in it; see docs/runbooks/SECRET_ROTATION.md for rotation.
-#   evidence_signing_key_file: Ed25519 PEM (PKCS#8), mode 0600 openwatch:openwatch
+# A relative path resolves in the process's working directory, which is
+# /var/lib/openwatch for the packaged service; run `openwatch worker` there
+# too, or use absolute paths.
+#   evidence_signing_key_file: Ed25519 PEM (PKCS#8), mode 0600 openwatch:openwatch,
+#   one block whose BEGIN line starts a line
 evidence_signing_key_file = "/etc/openwatch/keys/kensa-evidence.key"
 evidence_public_key_dir   = "/etc/openwatch/keys/kensa-evidence-public"

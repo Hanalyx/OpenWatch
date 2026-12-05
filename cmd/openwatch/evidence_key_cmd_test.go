@@ -11,6 +11,7 @@ import (
 	"encoding/pem"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -210,6 +211,54 @@ func TestEvidenceKeyCommand_UnsupportedPath(t *testing.T) {
 					t.Errorf("exit %d stdout %q, want 1 and %q", code, out, want)
 				}
 				os.Unsetenv("KENSA_SIGNING_KEY")
+			})
+		}
+	})
+}
+
+// @ac AC-28
+// A relative key path and public key directory resolve against the working
+// directory, as serve opens them. evidence-key paths and check print them
+// absolute, so provisioning, run in the service's working directory, acts
+// on the files the service will use wherever the installer started.
+func TestEvidenceKeyCommand_RelativePaths(t *testing.T) {
+	t.Run("system-kensa-evidence-key/AC-28", func(t *testing.T) {
+		toml, err := filepath.Abs(evidenceKeyEnv(t))
+		if err != nil {
+			t.Fatal(err)
+		}
+		key, id := keptKey(t)
+		service := filepath.Dir(key)
+		cases := []struct {
+			name, source string
+			env          map[string]string
+		}{
+			{"operator_key", "KENSA_SIGNING_KEY", map[string]string{"KENSA_SIGNING_KEY": "ev.key", "OPENWATCH_KENSA_EVIDENCE_PUBLIC_KEY_DIR": "public"}},
+			{"configured_key_file", "config", map[string]string{"OPENWATCH_KENSA_EVIDENCE_SIGNING_KEY_FILE": "./ev.key", "OPENWATCH_KENSA_EVIDENCE_PUBLIC_KEY_DIR": "./public/"}},
+		}
+		for _, c := range cases {
+			t.Run(c.name, func(t *testing.T) {
+				for k, v := range c.env {
+					t.Setenv(k, v)
+				}
+				t.Chdir(service)
+				out, code := runCLI(t, "--config", toml, "evidence-key", "paths")
+				want := "key_file=" + key + "\nkey_source=" + c.source + "\npublic_key_dir=" + filepath.Join(service, "public") + "\n"
+				if code != 0 || out != want {
+					t.Errorf("paths in the service directory: exit %d\n%s\nwant\n%s", code, out, want)
+				}
+				out, code = runCLI(t, "--config", toml, "evidence-key", "check")
+				want = "key_id=" + id + "\nkey_file=" + key + "\nkey_source=" + c.source + "\npublic_key=" + filepath.Join(service, "public", id+".pub") + "\n"
+				if code != 0 || out != want {
+					t.Errorf("check in the service directory: exit %d\n%s\nwant\n%s", code, out, want)
+				}
+				// From another directory the same settings name other
+				// files, which is why provisioning runs where the service does.
+				t.Chdir(t.TempDir())
+				out, code = runCLI(t, "--config", toml, "evidence-key", "check")
+				if code != 1 || !strings.Contains(out, "code=evidence_key_missing\n") {
+					t.Errorf("check elsewhere: exit %d\n%s\nwant 1 and evidence_key_missing", code, out)
+				}
 			})
 		}
 	})

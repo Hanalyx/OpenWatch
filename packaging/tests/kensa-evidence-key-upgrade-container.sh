@@ -6,9 +6,10 @@
 #
 #   setup <rpm|deb> <pg port>   prerequisites, a local PostgreSQL, a systemctl shim
 #   install <file>              install a package (rpm -i / dpkg -i)
-#   upgrade <file>              upgrade to a package (rpm -U / dpkg -i)
+#   upgrade <file> [dir]        upgrade to a package (rpm -U / dpkg -i), started in dir
 #   secrets <dsn> [key path]    write /etc/openwatch/secrets.env
-#   operator-key                make /srv/op/my.key (0600 openwatch) and my.pub
+#   operator-key [dir]          make <dir>/my.key (0600 openwatch) and my.pub; dir
+#                               defaults to /srv/op
 #   migrate                     openwatch migrate; prints the schema version
 #   version                     prints the schema version
 #   admin <user> <pass>         openwatch create-admin
@@ -59,6 +60,7 @@ install)
     esac
     ;;
 upgrade)
+    if [ -n "${2:-}" ]; then mkdir -p "$2" && cd "$2"; fi
     case "$1" in
     *.rpm) rpm -U --nodeps "$1" ;;
     *.deb) dpkg -i --force-depends "$1" >/tmp/dpkg.log 2>&1 || { cat /tmp/dpkg.log; exit 1; } ;;
@@ -73,11 +75,12 @@ secrets)
     chmod 0640 /etc/openwatch/secrets.env
     ;;
 operator-key)
-    mkdir -p /srv/op
-    ( umask 077; openssl genpkey -algorithm ed25519 -out /srv/op/my.key )
-    chown openwatch:openwatch /srv/op/my.key
-    openssl pkey -in /srv/op/my.key -pubout -out /srv/op/my.pub
-    openssl pkey -in /srv/op/my.key -pubout -outform DER | tail -c 32 | sha256sum | cut -d' ' -f1
+    d="${1:-/srv/op}"
+    mkdir -p "$d"
+    ( umask 077; openssl genpkey -algorithm ed25519 -out "$d/my.key" )
+    chown openwatch:openwatch "$d/my.key"
+    openssl pkey -in "$d/my.key" -pubout -out "$d/my.pub"
+    openssl pkey -in "$d/my.key" -pubout -outform DER | tail -c 32 | sha256sum | cut -d' ' -f1
     ;;
 migrate)
     set -a; . /etc/openwatch/secrets.env; set +a

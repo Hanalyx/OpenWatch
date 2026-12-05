@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"path/filepath"
 
 	"github.com/Hanalyx/openwatch/internal/config"
 	"github.com/Hanalyx/openwatch/internal/kensa"
@@ -55,10 +56,21 @@ func cmdEvidenceKey(cfg *config.Config, args []string, stdout, stderr *os.File) 
 		// The package scripts read these lines, so a path that cannot pass
 		// through them losslessly is refused here, before they change
 		// anything, exactly as serve and the worker refuse it.
+		// A relative path is printed resolved against this process's
+		// working directory, the way serve and the worker open it;
+		// provisioning runs this in the service's working directory.
 		var path, source string
 		path, source, err = kensa.SelectEvidenceKeyFile(os.Getenv, cfg.Kensa.EvidenceSigningKeyFile, cfg.Kensa.EvidencePublicKeyDir)
 		if err == nil {
-			fmt.Fprintf(stdout, "key_file=%s\nkey_source=%s\npublic_key_dir=%s\n", path, source, cfg.Kensa.EvidencePublicKeyDir)
+			dir := cfg.Kensa.EvidencePublicKeyDir
+			if path, err = absolute(path); err == nil {
+				dir, err = absolute(dir)
+			}
+			if err != nil {
+				fmt.Fprintf(stderr, "openwatch evidence-key: %v\n", err)
+				return 1
+			}
+			fmt.Fprintf(stdout, "key_file=%s\nkey_source=%s\npublic_key_dir=%s\n", path, source, dir)
 			return 0
 		}
 	} else {
@@ -78,4 +90,13 @@ func cmdEvidenceKey(cfg *config.Config, args []string, stdout, stderr *os.File) 
 	}
 	fmt.Fprintf(stdout, "key_id=%s\nkey_file=%s\nkey_source=%s\npublic_key=%s\n", key.KeyID, key.Path, key.Source, key.RetainedPublicKey)
 	return 0
+}
+
+// absolute returns p resolved against the working directory; empty stays
+// empty (nothing configured).
+func absolute(p string) (string, error) {
+	if p == "" {
+		return "", nil
+	}
+	return filepath.Abs(p)
 }

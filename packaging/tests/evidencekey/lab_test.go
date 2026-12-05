@@ -15,6 +15,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -295,7 +296,9 @@ func (l *lab) provision(args ...string) (string, int) {
 	runOut(t, "bash", "-c", "printf 'FROM rockylinux:9\\nRUN dnf -y -q install openssl && dnf clean all\\n' | docker build -q -t "+labProvImage+" - >/dev/null")
 	u, _ := user.Current()
 	_ = os.MkdirAll(l.keys, 0o755)
-	script := "groupadd -g " + u.Gid + " owtest && useradd -u " + u.Uid + " -g owtest owtest && " +
+	// /var/lib/openwatch stands in for the packaged service's working
+	// directory, which the helper requires.
+	script := "groupadd -g " + u.Gid + " owtest && useradd -u " + u.Uid + " -g owtest owtest && mkdir -p /var/lib/openwatch && " +
 		"bash /src/provision-identity-keys.sh " + strings.Join(args, " ")
 	cmd := exec.Command("docker", "run", "--rm",
 		"-v", filepath.Join(l.app, "packaging", "common")+":/src:ro",
@@ -350,28 +353,46 @@ func (l *lab) sshExec(args ...string) string {
 	return runOut(l.t, "docker", append([]string{"exec", l.sshID}, args...)...)
 }
 
-// sshConnections counts the TCP connections the fixture's sshd has accepted
-// so far, from its "Connection from" lines (LogLevel VERBOSE). sshd logs one
-// for every connection, including one closed before the SSH handshake and a
-// session that runs no command, so it counts contact of any kind.
-func (l *lab) sshConnections() int {
-	out, _ := exec.Command("docker", "logs", l.sshID).CombinedOutput()
-	return strings.Count(string(out), "Connection from ")
+// countConnections counts the TCP connections the SSH fixture container's
+// sshd has accepted so far, from its "Connection from" lines (LogLevel
+// VERBOSE). sshd logs one for every connection, including one closed before
+// the SSH handshake and a session that runs no command, so it counts contact
+// of any kind. A failed log read is an error, never a count: two failed
+// reads must not look like no contact. The error never carries the log.
+func countConnections(container string) (int, error) {
+	out, err := exec.Command("docker", "logs", container).CombinedOutput()
+	if err != nil {
+		return 0, fmt.Errorf("reading the SSH fixture's log failed: %w", err)
+	}
+	return strings.Count(string(out), "Connection from "), nil
+}
+
+// sshConnections is countConnections for the lab's fixture; a failed read
+// fails t.
+func (l *lab) sshConnections(t *testing.T) int {
+	t.Helper()
+	n, err := countConnections(l.sshID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return n
 }
 
 // settledConnections waits for sshd's log to catch up, then counts.
-func (l *lab) settledConnections() int {
+func (l *lab) settledConnections(t *testing.T) int {
+	t.Helper()
 	time.Sleep(2 * time.Second)
-	return l.sshConnections()
+	return l.sshConnections(t)
 }
 
 // waitConnections waits up to 10 s for the connection count to reach want.
-func (l *lab) waitConnections(want int) int {
+func (l *lab) waitConnections(t *testing.T, want int) int {
+	t.Helper()
 	deadline := time.Now().Add(10 * time.Second)
-	n := l.sshConnections()
+	n := l.sshConnections(t)
 	for n < want && time.Now().Before(deadline) {
 		time.Sleep(200 * time.Millisecond)
-		n = l.sshConnections()
+		n = l.sshConnections(t)
 	}
 	return n
 }
@@ -382,13 +403,13 @@ func (l *lab) waitConnections(want int) int {
 func (l *lab) connectionControls(t *testing.T) {
 	t.Helper()
 	addr := "127.0.0.1:" + strconv.Itoa(l.sshPort)
-	before := l.sshConnections()
+	before := l.sshConnections(t)
 	c, err := net.DialTimeout("tcp", addr, 5*time.Second)
 	if err != nil {
 		t.Fatalf("control: dial the fixture: %v", err)
 	}
 	_ = c.Close()
-	if n := l.waitConnections(before + 1); n != before+1 {
+	if n := l.waitConnections(t, before+1); n != before+1 {
 		t.Fatalf("control: a TCP connect and close moved the count from %d to %d, want %d", before, n, before+1)
 	}
 	cl, err := cryptossh.Dial("tcp", addr, &cryptossh.ClientConfig{
@@ -400,7 +421,7 @@ func (l *lab) connectionControls(t *testing.T) {
 		t.Fatal("control: SSH login to the fixture failed")
 	}
 	_ = cl.Close()
-	if n := l.waitConnections(before + 2); n != before+2 {
+	if n := l.waitConnections(t, before+2); n != before+2 {
 		t.Fatalf("control: an SSH session with no command moved the count from %d to %d, want %d", before+1, n, before+2)
 	}
 }
