@@ -34,7 +34,9 @@ spec:
   # symlinked directory followed by ".." selects the key and kept public key
   # the kernel opens (C-01, AC-15, AC-29); the control-character refusal
   # applies to the effective path, working directory included (C-07, AC-03,
-  # AC-04, AC-25, AC-26, AC-28).
+  # AC-04, AC-25, AC-26, AC-28). AC-26 then compared /srv and the fixture's
+  # service directory before and after each refusal, with checks that an
+  # unexpected k.key, pub/ or mode change is reported (owner, 2026-12-05).
   version: "1.0.0"
   status: draft
   tier: 1
@@ -793,23 +795,31 @@ spec:
       description: >
         Provisioning with a key path or public key directory that holds a
         control character stops before it changes anything on disk and
-        reports the stable code.
+        reports the stable code: /srv and the fixture's service directory
+        are the same after the refusal as before it.
       priority: critical
       references_constraints: [C-07]
       inputs:
         script: "packaging/common/provision-identity-keys.sh as root in a rockylinux:9 container with the built openwatch binary, OPENWATCH_KEYS_DIR=/srv/keys"
-        observation: "find /srv after the script exits"
+        observation: "find /srv and the service directory (OPENWATCH_SERVICE_DIR, default /var/lib/openwatch), roots included, recording type, mode, owner, size and mtime of every entry, NUL-separated; taken right before the helper runs and again after it exits"
+        service_directory: "created by the fixture before the first snapshot, as the packages ship it"
         cases:
           multiline_key_path: {secrets_env: "KENSA_SIGNING_KEY=\"/srv/op/first<LF>second.key\""}
           multiline_configured_key_file: {secrets_env: "OPENWATCH_KENSA_EVIDENCE_SIGNING_KEY_FILE=\"/srv/op/first<LF>second.key\""}
           tab_in_public_dir: {secrets_env: "OPENWATCH_KENSA_EVIDENCE_PUBLIC_KEY_DIR=\"/srv/pub<TAB>dir\""}
           working_directory_key_path: {OPENWATCH_SERVICE_DIR: "/var/lib/ow<LF>svc", secrets_env: "OPENWATCH_KENSA_EVIDENCE_SIGNING_KEY_FILE=k.key, OPENWATCH_KENSA_EVIDENCE_PUBLIC_KEY_DIR=/srv/pub", reason: "the Kensa evidence signing key path \"/var/lib/ow\\nsvc/k.key\" contains a control character; use a path without one"}
           working_directory_public_dir: {OPENWATCH_SERVICE_DIR: "/var/lib/ow<TAB>svc", secrets_env: "OPENWATCH_KENSA_EVIDENCE_SIGNING_KEY_FILE=/srv/op/k.key, OPENWATCH_KENSA_EVIDENCE_PUBLIC_KEY_DIR=pub", reason: "the Kensa evidence public key directory \"/var/lib/ow\\tsvc/pub\" contains a control character; use a path without one"}
-        control: {secrets_env: "OPENWATCH_KENSA_EVIDENCE_SIGNING_KEY_FILE=/srv/op/k.key and OPENWATCH_KENSA_EVIDENCE_PUBLIC_KEY_DIR=/srv/pub", expected: {exit: 0, created: [/srv/keys/jwt_private.pem, /srv/keys/credential.key, /srv/op/k.key, /srv/pub]}}
+        controls:
+          ordinary_absolute_paths: {secrets_env: "OPENWATCH_KENSA_EVIDENCE_SIGNING_KEY_FILE=/srv/op/k.key and OPENWATCH_KENSA_EVIDENCE_PUBLIC_KEY_DIR=/srv/pub", expected: {exit: 0, added: [/srv/keys/jwt_private.pem, /srv/keys/credential.key, /srv/op/k.key, /srv/pub]}}
+          ordinary_relative_paths: {secrets_env: "OPENWATCH_KENSA_EVIDENCE_SIGNING_KEY_FILE=k.key and OPENWATCH_KENSA_EVIDENCE_PUBLIC_KEY_DIR=pub", expected: {exit: 0, added: [/var/lib/openwatch/k.key, /var/lib/openwatch/pub]}}
+        checks_of_the_check:
+          unexpected_key_file: {refusal: working_directory_key_path, made_after_the_helper_exits: "touch <service dir>/k.key", expected_change: "+ /var/lib/ow<LF>svc/k.key"}
+          unexpected_public_dir: {refusal: working_directory_public_dir, made_after_the_helper_exits: "mkdir <service dir>/pub", expected_change: "+ /var/lib/ow<TAB>svc/pub"}
+          service_dir_mode_change: {refusal: working_directory_key_path, made_after_the_helper_exits: "chmod 0700 <service dir>", expected_change: "~ /var/lib/ow<LF>svc"}
       expected_output:
         exit: 1
         output_contains: ["code=evidence_key_unsupported_path", "reason=<the stable message for the path>", "openwatch evidence-key paths refused the configuration; nothing was changed"]
-        files_under_srv: none
+        changes_under_srv_and_service_directory: none
     - id: AC-27
       description: >
         OpenWatch accepts a key file exactly when Kensa's reader for it does:

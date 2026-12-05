@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -163,25 +164,34 @@ func TestKensaEvidenceKey_EnvFileReadAsData(t *testing.T) {
 // @ac AC-26
 // Provisioning with a key path or public key directory that holds a control
 // character stops before it changes anything on disk and reports the stable
-// code. A control run with ordinary paths shows the same check sees the
-// files provisioning creates.
+// code. The filesystem check compares /srv (keys, operator paths) and the
+// fixture's service directory, roots included, before the helper runs and
+// after it exits: type, mode, owner, size and mtime of every entry. Checks
+// of the check: a k.key or a pub/ created in the service directory after a
+// refusal, or a mode change on that directory, is reported, and ordinary
+// provisioning, absolute or relative, shows the files it created.
 func TestKensaEvidenceKey_ProvisioningRefusesUnsupportedPath(t *testing.T) {
 	t.Run("system-kensa-evidence-key/AC-26", func(t *testing.T) {
 		requireContainerTests(t)
 		app := appDir(t)
 		bin := buildStaticOpenwatch(t, app)
 		runOut(t, "bash", "-c", "printf 'FROM rockylinux:9\\nRUN dnf -y -q install openssl && dnf clean all\\n' | docker build -q -t "+labProvImage+" - >/dev/null")
-		// Everything provisioning could create lives under /srv.
-		created := "find /srv -mindepth 1 | sort"
-		run := func(secrets string, env ...string) (string, int, string) {
+		// tree records every entry under /srv and the service directory,
+		// NUL-separated so a name holding a newline stays one entry.
+		const tree = `find /srv "$SVC" -printf '%y %m %u:%g %s %T@ %p\0' | sort -z`
+		run := func(secrets, inject string, env ...string) provisionRun {
 			t.Helper()
-			script := "groupadd -r openwatch && useradd -r -g openwatch openwatch && mkdir -p \"${OPENWATCH_SERVICE_DIR:-/var/lib/openwatch}\" && " +
-				"printf '%s' \"$SECRETS\" > /etc/ow-secrets.env && " +
-				"{ bash /src/provision-identity-keys.sh; echo \"exit=$?\"; } 2>&1; echo '--- created'; " + created
+			script := `SVC="${OPENWATCH_SERVICE_DIR:-/var/lib/openwatch}"; ` +
+				`groupadd -r openwatch && useradd -r -g openwatch openwatch && mkdir -p /srv "$SVC" && ` +
+				`printf '%s' "$SECRETS" > /etc/ow-secrets.env && ` + tree + ` > /tmp/before && ` +
+				`{ bash /src/provision-identity-keys.sh; echo "exit=$?"; } > /tmp/log 2>&1; ` +
+				`eval "$INJECT"; ` + tree + ` > /tmp/after; ` +
+				`cat /tmp/log; printf '\n=== OW106 BEFORE ===\n'; cat /tmp/before; printf '\n=== OW106 AFTER ===\n'; cat /tmp/after`
 			cmd := exec.Command("docker", "run", "--rm",
 				"-v", filepath.Join(app, "packaging", "common")+":/src:ro",
 				"-v", bin+":/usr/bin/openwatch:ro",
 				"-e", "SECRETS="+secrets,
+				"-e", "INJECT="+inject,
 				"-e", "OPENWATCH_SECRETS_ENV=/etc/ow-secrets.env",
 				"-e", "OPENWATCH_KEYS_DIR=/srv/keys")
 			for _, e := range env {
@@ -192,22 +202,44 @@ func TestKensaEvidenceKey_ProvisioningRefusesUnsupportedPath(t *testing.T) {
 			if err != nil {
 				t.Fatalf("container: %v\n%s", err, tail(out))
 			}
-			log, files, _ := strings.Cut(string(out), "--- created\n")
-			code := -1
-			if i := strings.LastIndex(log, "exit="); i >= 0 {
-				_, _ = fmt.Sscanf(log[i:], "exit=%d", &code)
+			log, rest, ok1 := strings.Cut(string(out), "\n=== OW106 BEFORE ===\n")
+			before, after, ok2 := strings.Cut(rest, "\n=== OW106 AFTER ===\n")
+			if !ok1 || !ok2 || before == "" || after == "" {
+				t.Fatalf("container output lacks the filesystem snapshots:\n%s", tail(out))
 			}
-			return log, code, strings.TrimSpace(files)
+			r := provisionRun{log: log, code: -1, added: map[string]bool{}}
+			if i := strings.LastIndex(log, "exit="); i >= 0 {
+				_, _ = fmt.Sscanf(log[i:], "exit=%d", &r.code)
+			}
+			r.changes = treeChanges(before, after)
+			for _, c := range r.changes {
+				if strings.HasPrefix(c, "+ ") {
+					r.added[c[2:]] = true
+				}
+			}
+			return r
 		}
 
-		t.Run("control_ordinary_paths", func(t *testing.T) {
-			log, code, files := run("OPENWATCH_KENSA_EVIDENCE_SIGNING_KEY_FILE=/srv/op/k.key\nOPENWATCH_KENSA_EVIDENCE_PUBLIC_KEY_DIR=/srv/pub\n")
-			if code != 0 {
-				t.Fatalf("control provisioning exit %d\n%s", code, tail([]byte(log)))
+		// Ordinary provisioning: the check sees what the helper creates.
+		t.Run("control_ordinary_absolute_paths", func(t *testing.T) {
+			r := run("OPENWATCH_KENSA_EVIDENCE_SIGNING_KEY_FILE=/srv/op/k.key\nOPENWATCH_KENSA_EVIDENCE_PUBLIC_KEY_DIR=/srv/pub\n", "")
+			if r.code != 0 {
+				t.Fatalf("control provisioning exit %d\n%s", r.code, tail([]byte(r.log)))
 			}
 			for _, want := range []string{"/srv/keys/jwt_private.pem", "/srv/keys/credential.key", "/srv/op/k.key", "/srv/pub"} {
-				if !strings.Contains(files+"\n", want+"\n") {
-					t.Errorf("control: %s was not created; the check cannot see provisioning's files:\n%s", want, files)
+				if !r.added[want] {
+					t.Errorf("control: %s is not among the changes the check saw:\n%s", want, strings.Join(r.changes, "\n"))
+				}
+			}
+		})
+		t.Run("control_ordinary_relative_paths", func(t *testing.T) {
+			r := run("OPENWATCH_KENSA_EVIDENCE_SIGNING_KEY_FILE=k.key\nOPENWATCH_KENSA_EVIDENCE_PUBLIC_KEY_DIR=pub\n", "")
+			if r.code != 0 {
+				t.Fatalf("control provisioning exit %d\n%s", r.code, tail([]byte(r.log)))
+			}
+			for _, want := range []string{"/var/lib/openwatch/k.key", "/var/lib/openwatch/pub"} {
+				if !r.added[want] {
+					t.Errorf("control: %s is not among the changes the check saw:\n%s", want, strings.Join(r.changes, "\n"))
 				}
 			}
 		})
@@ -226,26 +258,95 @@ func TestKensaEvidenceKey_ProvisioningRefusesUnsupportedPath(t *testing.T) {
 			{"working_directory_public_dir", "OPENWATCH_KENSA_EVIDENCE_SIGNING_KEY_FILE=/srv/op/k.key\nOPENWATCH_KENSA_EVIDENCE_PUBLIC_KEY_DIR=pub\n",
 				`the Kensa evidence public key directory "/var/lib/ow\tsvc/pub" contains a control character; use a path without one`, "/var/lib/ow\tsvc"},
 		}
-		for _, c := range cases {
-			t.Run(c.name, func(t *testing.T) {
+		refusal := func(t *testing.T, name, inject string) provisionRun {
+			t.Helper()
+			for _, c := range cases {
+				if c.name != name {
+					continue
+				}
 				var env []string
 				if c.serviceDir != "" {
 					env = append(env, "OPENWATCH_SERVICE_DIR="+c.serviceDir)
 				}
-				log, code, files := run(c.secrets, env...)
-				if code != 1 {
-					t.Errorf("exit %d, want 1", code)
+				r := run(c.secrets, inject, env...)
+				if r.code != 1 {
+					t.Errorf("exit %d, want 1", r.code)
 				}
 				for _, want := range []string{"code=evidence_key_unsupported_path", "reason=" + c.reason,
 					"openwatch evidence-key paths refused the configuration; nothing was changed"} {
-					if !strings.Contains(log, want) {
-						t.Errorf("output lacks %q:\n%s", want, tail([]byte(log)))
+					if !strings.Contains(r.log, want) {
+						t.Errorf("output lacks %q:\n%s", want, tail([]byte(r.log)))
 					}
 				}
-				if files != "" {
-					t.Errorf("provisioning changed the filesystem before refusing:\n%s", files)
+				return r
+			}
+			t.Fatalf("no case %s", name)
+			return provisionRun{}
+		}
+		for _, c := range cases {
+			t.Run(c.name, func(t *testing.T) {
+				if r := refusal(t, c.name, ""); len(r.changes) != 0 {
+					t.Errorf("provisioning changed /srv or the service directory before refusing:\n%s", strings.Join(r.changes, "\n"))
+				}
+			})
+		}
+
+		// Checks of the check: the file and the directory each refusal
+		// above must not create, made after the refusal, are reported, and
+		// so is a mode change on the service directory itself.
+		for _, inj := range []struct{ name, refusal, inject, want string }{
+			{"check_sees_unexpected_key_file", "working_directory_key_path", `touch "$SVC/k.key"`, "+ /var/lib/ow\nsvc/k.key"},
+			{"check_sees_unexpected_public_dir", "working_directory_public_dir", `mkdir "$SVC/pub"`, "+ /var/lib/ow\tsvc/pub"},
+			{"check_sees_service_dir_mode_change", "working_directory_key_path", `chmod 0700 "$SVC"`, "~ /var/lib/ow\nsvc"},
+		} {
+			t.Run(inj.name, func(t *testing.T) {
+				r := refusal(t, inj.refusal, inj.inject)
+				if !slices.Contains(r.changes, inj.want) {
+					t.Errorf("the filesystem check missed %q; changes seen:\n%s", inj.want, strings.Join(r.changes, "\n"))
 				}
 			})
 		}
 	})
+}
+
+// provisionRun is one AC-26 container run: the helper's output and exit
+// status, and the entries that differ between the snapshots.
+type provisionRun struct {
+	log     string
+	code    int
+	changes []string        // "+ <path>", "- <path>" or "~ <path>"
+	added   map[string]bool // paths of "+" changes
+}
+
+// treeChanges compares two NUL-separated find -printf '%y %m %u:%g %s %T@ %p'
+// listings and returns each path added, removed or changed (type, mode,
+// owner, size or mtime), sorted.
+func treeChanges(before, after string) []string {
+	parse := func(s string) map[string]string {
+		m := map[string]string{}
+		for _, e := range strings.Split(s, "\x00") {
+			f := strings.SplitN(e, " ", 6)
+			if len(f) == 6 {
+				m[f[5]] = strings.Join(f[:5], " ")
+			}
+		}
+		return m
+	}
+	b, a := parse(before), parse(after)
+	var out []string
+	for p, meta := range a {
+		switch old, ok := b[p]; {
+		case !ok:
+			out = append(out, "+ "+p)
+		case old != meta:
+			out = append(out, "~ "+p)
+		}
+	}
+	for p := range b {
+		if _, ok := a[p]; !ok {
+			out = append(out, "- "+p)
+		}
+	}
+	sort.Strings(out)
+	return out
 }
