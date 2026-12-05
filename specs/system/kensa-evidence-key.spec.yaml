@@ -29,6 +29,12 @@ spec:
   # (C-01, C-07, AC-15, AC-19, AC-28); provisioning keeps an existing parent
   # directory's owner and mode (C-07, AC-15); AC-14 fails when a log read
   # fails and needs a positive increase from its usable-key control.
+  # Amended in a second follow-up after review of 3c96f67c (Codex,
+  # 2026-12-05): paths are made absolute without lexical cleaning, so a
+  # symlinked directory followed by ".." selects the key and kept public key
+  # the kernel opens (C-01, AC-15, AC-29); the control-character refusal
+  # applies to the effective path, working directory included (C-07, AC-03,
+  # AC-04, AC-25, AC-26, AC-28).
   version: "1.0.0"
   status: draft
   tier: 1
@@ -101,7 +107,11 @@ spec:
         service that is /var/lib/openwatch (WorkingDirectory= in
         openwatch.service). OpenWatch makes the path absolute when it selects
         the key, so every message, log line and evidence-key report names the
-        file that was opened.
+        file that was opened: the working directory, a slash and the setting,
+        never cleaned. Lexical cleaning would drop "dir/.." before the kernel
+        follows dir, and when dir is a symlink to another directory that
+        names a different file, possibly another valid key. The kept public
+        key is <public key directory>/<key id>.pub, joined the same way.
       type: technical
       enforcement: error
     - id: C-02
@@ -206,7 +216,10 @@ spec:
         quoted secrets.env value can carry) cannot pass through these line
         based scripts and could forge a line wherever the path is printed, so
         serve, the worker, evidence-key paths and evidence-key check all
-        refuse it with evidence_key_unsupported_path. Provisioning resolves
+        refuse it with evidence_key_unsupported_path. The check applies to
+        the effective path, after the working directory is added, so a clean
+        relative setting in a working directory whose name holds a control
+        character is refused too. Provisioning resolves
         the paths before it creates or changes anything, so that refusal
         leaves the filesystem as it was.
       type: security
@@ -300,6 +313,7 @@ spec:
           space_before_begin: {configured: "<tmp>/space-before.key: one space, then a usable key"}
           tab_before_begin: {configured: "<tmp>/tab-before.key: LF and a tab, then a usable key"}
           cr_before_begin: {configured: "<tmp>/cr-before.key: one CR, then a usable key"}
+          control_character_from_working_directory: {working_directory: "<tmp>/svc<LF>dir holding a usable ev.key", configured: ev.key}
         control: {configured: "<tmp>/spaced.key: a usable key with spaces, tabs, CRs and newlines before and after it", expected: usable}
       expected_output:
         not_configured: {code: evidence_key_not_configured, message: "no Kensa evidence signing key is configured"}
@@ -320,6 +334,7 @@ spec:
         space_before_begin: {code: evidence_key_invalid, message: "the Kensa evidence signing key <tmp>/space-before.key is not an Ed25519 private key"}
         tab_before_begin: {code: evidence_key_invalid}
         cr_before_begin: {code: evidence_key_invalid}
+        control_character_from_working_directory: {code: evidence_key_unsupported_path, message: "the Kensa evidence signing key path \"<tmp>/svc\\ndir/ev.key\" contains a control character; use a path without one"}
     - id: AC-04
       description: >
         A key whose kept public key file is absent or not a usable,
@@ -342,6 +357,7 @@ spec:
           control_character_in_directory: {public_key_dir: "<tmp>/public<ESC>[2J"}
           space_before_begin: {public_key_dir: "<tmp>/space_before with K.pub holding one space then K's PUBLIC KEY block"}
           tab_before_begin: {public_key_dir: "<tmp>/tab_before with K.pub holding LF and a tab then K's PUBLIC KEY block"}
+          control_character_from_working_directory: {working_directory: "<tmp>/svc<TAB>dir holding public/K.pub", public_key_dir: public}
         control: {public_key_dir: "<tmp>/blank_before with K.pub holding a blank line then K's PUBLIC KEY block", expected: usable}
       expected_output:
         absent: {code: evidence_public_key_missing, message: "the public key for the Kensa evidence signing key <tmp>/good.key (key ID K) is not in <tmp>/public"}
@@ -356,6 +372,7 @@ spec:
         control_character_in_directory: {code: evidence_key_unsupported_path, message: "the Kensa evidence public key directory \"<tmp>/public\\x1b[2J\" contains a control character; use a path without one"}
         space_before_begin: {code: evidence_public_key_invalid, message_names_key_id: true}
         tab_before_begin: {code: evidence_public_key_invalid, message_names_key_id: true}
+        control_character_from_working_directory: {code: evidence_key_unsupported_path, message: "the Kensa evidence public key directory \"<tmp>/svc\\tdir/public\" contains a control character; use a path without one"}
     - id: AC-05
       description: >
         Whatever happens to the key file while Kensa loads its key, the key
@@ -571,6 +588,9 @@ spec:
           new_parent: {openwatch_toml: "evidence_signing_key_file=/srv/fresh/keys/ev.key", parent: absent}
           relative_config_elsewhere: {openwatch_toml: "evidence_signing_key_file=kensa/ev.key, evidence_public_key_dir=kensa/pub", started_in: /tmp/elsewhere}
           relative_operator_key_elsewhere: {secrets_env: "KENSA_SIGNING_KEY=op/rel.key", key: "/var/lib/openwatch/op/rel.key, usable", started_in: /tmp/elsewhere}
+          symlinked_dir_absolute: {layout: "/srv/a/link -> /srv/real/sub; usable keys /srv/real/k.key (configured) and /srv/a/k.key (other)", secrets_env: "KENSA_SIGNING_KEY=/srv/a/link/../k.key", started_in: /tmp/elsewhere}
+          symlinked_dir_relative: {layout: "/var/lib/openwatch/link -> /srv/real/sub; usable keys /srv/real/k.key (configured) and /var/lib/openwatch/k.key (other)", secrets_env: "KENSA_SIGNING_KEY=link/../k.key", started_in: /tmp/elsewhere}
+          symlinked_dir_generated: {layout: "/srv/a/link -> /srv/real/sub", openwatch_toml: "evidence_signing_key_file=/srv/a/link/../gen.key (absent), evidence_public_key_dir=/srv/a/link/../pub", started_in: /tmp/elsewhere}
           relative_helper_settings: {started_in: /tmp/elsewhere, OPENWATCH_SECRETS_ENV: "s.env, holding KENSA_SIGNING_KEY=/srv/op/s.key", OPENWATCH_BIN: ../../usr/bin/openwatch}
           service_dir_missing: {service_dir: "/var/lib/openwatch absent"}
       expected_output:
@@ -584,6 +604,9 @@ spec:
         new_parent: {exit: 0, parent: "0750 root:openwatch", key: "0600 openwatch:openwatch"}
         relative_config_elsewhere: {exit: 0, key: "/var/lib/openwatch/kensa/ev.key 0600 openwatch:openwatch", public_file: "/var/lib/openwatch/kensa/pub/<key id>.pub, byte-equal", created_in_start_directory_or_root: none, evidence_key_check_in_service_dir_exit: 0}
         relative_operator_key_elsewhere: {exit: 0, generated_key: none, public_file: "<operator key id>.pub in the default directory, byte-equal", evidence_key_check_in_service_dir_exit: 0}
+        symlinked_dir_absolute: {exit: 0, public_files: "only <configured key id>.pub", evidence_key_check_in_service_dir: {exit: 0, key_id: "<configured key id>"}}
+        symlinked_dir_relative: {exit: 0, public_files: "only <configured key id>.pub", evidence_key_check_in_service_dir: {exit: 0, key_id: "<configured key id>"}}
+        symlinked_dir_generated: {exit: 0, generated_at: /srv/real/gen.key, not_generated_at: /srv/a/gen.key, public_file: "/srv/real/pub/<key id>.pub, byte-equal", evidence_key_check_in_service_dir_exit: 0}
         relative_helper_settings: {exit: 0, generated_key: none, public_file: "<s.key id>.pub in the default directory, byte-equal"}
         service_dir_missing: {exit: 1, jwt_key_created: false, stderr_contains: "the service working directory /var/lib/openwatch does not exist"}
     - id: AC-16
@@ -758,8 +781,12 @@ spec:
           configured_file_paths: {OPENWATCH_KENSA_EVIDENCE_SIGNING_KEY_FILE: "/srv/op/first<LF>second.key", subcommand: paths}
           public_dir_paths: {OPENWATCH_KENSA_EVIDENCE_PUBLIC_KEY_DIR: "/srv/op/pub<TAB>keys", subcommand: paths}
           public_dir_check: {OPENWATCH_KENSA_EVIDENCE_PUBLIC_KEY_DIR: "/srv/op/pub<TAB>keys", subcommand: check}
+          working_directory_key_path: {working_directory: "<tmp>/svc<LF>dir", KENSA_SIGNING_KEY: ev.key, OPENWATCH_KENSA_EVIDENCE_PUBLIC_KEY_DIR: /srv/op/pub, subcommand: "paths and check"}
+          working_directory_public_dir: {working_directory: "<tmp>/svc<TAB>dir", KENSA_SIGNING_KEY: "<a usable key, absolute>", OPENWATCH_KENSA_EVIDENCE_PUBLIC_KEY_DIR: public, subcommand: "paths and check"}
       expected_output:
         exit: 1
+        working_directory_key_path_stdout: "code=evidence_key_unsupported_path\nreason=the Kensa evidence signing key path \"<tmp>/svc\\ndir/ev.key\" contains a control character; use a path without one\n"
+        working_directory_public_dir_stdout: "code=evidence_key_unsupported_path\nreason=the Kensa evidence public key directory \"<tmp>/svc\\tdir/public\" contains a control character; use a path without one\n"
         key_cases_stdout: "code=evidence_key_unsupported_path\nreason=the Kensa evidence signing key path \"/srv/op/first\\nsecond.key\" contains a control character; use a path without one\n"
         directory_cases_stdout: "code=evidence_key_unsupported_path\nreason=the Kensa evidence public key directory \"/srv/op/pub\\tkeys\" contains a control character; use a path without one\n"
     - id: AC-26
@@ -776,6 +803,8 @@ spec:
           multiline_key_path: {secrets_env: "KENSA_SIGNING_KEY=\"/srv/op/first<LF>second.key\""}
           multiline_configured_key_file: {secrets_env: "OPENWATCH_KENSA_EVIDENCE_SIGNING_KEY_FILE=\"/srv/op/first<LF>second.key\""}
           tab_in_public_dir: {secrets_env: "OPENWATCH_KENSA_EVIDENCE_PUBLIC_KEY_DIR=\"/srv/pub<TAB>dir\""}
+          working_directory_key_path: {OPENWATCH_SERVICE_DIR: "/var/lib/ow<LF>svc", secrets_env: "OPENWATCH_KENSA_EVIDENCE_SIGNING_KEY_FILE=k.key, OPENWATCH_KENSA_EVIDENCE_PUBLIC_KEY_DIR=/srv/pub", reason: "the Kensa evidence signing key path \"/var/lib/ow\\nsvc/k.key\" contains a control character; use a path without one"}
+          working_directory_public_dir: {OPENWATCH_SERVICE_DIR: "/var/lib/ow<TAB>svc", secrets_env: "OPENWATCH_KENSA_EVIDENCE_SIGNING_KEY_FILE=/srv/op/k.key, OPENWATCH_KENSA_EVIDENCE_PUBLIC_KEY_DIR=pub", reason: "the Kensa evidence public key directory \"/var/lib/ow\\tsvc/pub\" contains a control character; use a path without one"}
         control: {secrets_env: "OPENWATCH_KENSA_EVIDENCE_SIGNING_KEY_FILE=/srv/op/k.key and OPENWATCH_KENSA_EVIDENCE_PUBLIC_KEY_DIR=/srv/pub", expected: {exit: 0, created: [/srv/keys/jwt_private.pem, /srv/keys/credential.key, /srv/op/k.key, /srv/pub]}}
       expected_output:
         exit: 1
@@ -813,7 +842,8 @@ spec:
     - id: AC-28
       description: >
         A relative key path and public key directory resolve in the working
-        directory, and evidence-key paths and check print them absolute.
+        directory, and evidence-key paths and check print them absolute, the
+        working directory put in front without cleaning.
       priority: high
       references_constraints: [C-01, C-07]
       inputs:
@@ -823,6 +853,31 @@ spec:
           configured_key_file: {OPENWATCH_KENSA_EVIDENCE_SIGNING_KEY_FILE: ./ev.key, OPENWATCH_KENSA_EVIDENCE_PUBLIC_KEY_DIR: ./public/}
         elsewhere: "check with the same settings, run in another empty directory"
       expected_output:
-        paths: {exit: 0, stdout: "key_file=<tmp>/ev.key\nkey_source=<case source>\npublic_key_dir=<tmp>/public\n"}
-        check: {exit: 0, stdout: "key_id=<id>\nkey_file=<tmp>/ev.key\nkey_source=<case source>\npublic_key=<tmp>/public/<id>.pub\n"}
+        operator_key: {paths_stdout: "key_file=<tmp>/ev.key\nkey_source=KENSA_SIGNING_KEY\npublic_key_dir=<tmp>/public\n", check_stdout: "key_id=<id>\nkey_file=<tmp>/ev.key\nkey_source=KENSA_SIGNING_KEY\npublic_key=<tmp>/public/<id>.pub\n"}
+        configured_key_file: {paths_stdout: "key_file=<tmp>/./ev.key\nkey_source=config\npublic_key_dir=<tmp>/./public/\n", check_stdout: "key_id=<id>\nkey_file=<tmp>/./ev.key\nkey_source=config\npublic_key=<tmp>/./public/<id>.pub\n"}
         elsewhere: {exit: 1, code: evidence_key_missing}
+    - id: AC-29
+      description: >
+        Through a symlinked directory followed by "..", OpenWatch selects,
+        reports and signs with the key the kernel opens, and finds its kept
+        public key the same way, for absolute and relative spellings. Both
+        keys are valid and both public keys kept, so only the key ID shows
+        which was used.
+      priority: critical
+      references_constraints: [C-01, C-03]
+      inputs:
+        layout: "<tmp>/a/link -> <tmp>/real/sub; <tmp>/real/k.key (configured, key W, W.pub in <tmp>/real/pub) and <tmp>/a/k.key (other, key O, O.pub in <tmp>/a/pub); working directory <tmp>"
+        resolver: "kensa.ResolveEvidenceKey, then ComposeWithEvidenceKey and the fixture rule through pkg/kensa v0.12.0, then kensa verify built from the pinned module with <tmp>/real/pub"
+        resolver_cases:
+          absolute: {configured: "<tmp>/a/link/../k.key", public_key_dir: "<tmp>/a/link/../pub"}
+          relative: {configured: a/link/../k.key, public_key_dir: a/link/../pub}
+        command: "openwatch --config <absolute packaging/common/openwatch.toml> evidence-key paths and check"
+        command_cases:
+          absolute_operator_key: {KENSA_SIGNING_KEY: "<tmp>/a/link/../k.key", OPENWATCH_KENSA_EVIDENCE_PUBLIC_KEY_DIR: "<tmp>/a/link/../pub"}
+          absolute_configured_file: {OPENWATCH_KENSA_EVIDENCE_SIGNING_KEY_FILE: "<tmp>/a/link/../k.key", OPENWATCH_KENSA_EVIDENCE_PUBLIC_KEY_DIR: "<tmp>/a/link/../pub"}
+          relative_operator_key: {KENSA_SIGNING_KEY: a/link/../k.key, OPENWATCH_KENSA_EVIDENCE_PUBLIC_KEY_DIR: a/link/../pub}
+          relative_configured_file: {OPENWATCH_KENSA_EVIDENCE_SIGNING_KEY_FILE: a/link/../k.key, OPENWATCH_KENSA_EVIDENCE_PUBLIC_KEY_DIR: a/link/../pub}
+      expected_output:
+        resolver: {key_id: W, path: "<tmp>/a/link/../k.key", retained_public_key: "<tmp>/a/link/../pub/W.pub", signing_key_id: W, kensa_verify: {exit: 0, valid: true}}
+        paths_stdout: "key_file=<tmp>/a/link/../k.key\nkey_source=<case source>\npublic_key_dir=<tmp>/a/link/../pub\n"
+        check: {exit: 0, stdout: "key_id=W\nkey_file=<tmp>/a/link/../k.key\nkey_source=<case source>\npublic_key=<tmp>/a/link/../pub/W.pub\n", key_O_absent: true}

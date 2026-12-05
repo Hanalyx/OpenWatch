@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -215,6 +216,20 @@ func TestResolveEvidenceKey_UnusablePrivateKey(t *testing.T) {
 				wantRefusal(t, err, c.code, c.message)
 			})
 		}
+		// A clean relative path takes on a control character from the
+		// working directory; the effective path is refused.
+		t.Run("control_character_from_working_directory", func(t *testing.T) {
+			wd := filepath.Join(t.TempDir(), "svc\ndir")
+			if err := os.Mkdir(wd, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(wd, "ev.key"), data, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			t.Chdir(wd)
+			_, err := ResolveEvidenceKey(env(nil), "ev.key", pubDir)
+			wantRefusal(t, err, EvidenceKeyUnsupportedPath, "the Kensa evidence signing key path "+strconv.Quote(wd+"/ev.key")+" contains a control character; use a path without one")
+		})
 	})
 }
 
@@ -291,6 +306,16 @@ func TestResolveEvidenceKey_KeptPublicKey(t *testing.T) {
 				}
 			})
 		}
+		t.Run("control_character_from_working_directory", func(t *testing.T) {
+			wd := filepath.Join(t.TempDir(), "svc\tdir")
+			if err := os.MkdirAll(filepath.Join(wd, "public"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			good.keep(t, filepath.Join(wd, "public"))
+			t.Chdir(wd)
+			_, err := ResolveEvidenceKey(env(nil), good.path, "public")
+			wantRefusal(t, err, EvidenceKeyUnsupportedPath, "the Kensa evidence public key directory "+strconv.Quote(wd+"/public")+" contains a control character; use a path without one")
+		})
 	})
 }
 

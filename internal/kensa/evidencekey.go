@@ -119,7 +119,7 @@ func (e *EvidenceKeyError) Message() string {
 		}
 		return "the public key for the Kensa evidence signing key " + e.Path + " (key ID " + e.KeyID + ") is not in " + e.Dir
 	case EvidencePublicKeyInvalid:
-		return "the kept public key " + filepath.Join(e.Dir, e.KeyID+".pub") + " is not the public key of the Kensa evidence signing key " + e.Path + " (key ID " + e.KeyID + ")"
+		return "the kept public key " + keptPublicFile(e.Dir, e.KeyID) + " is not the public key of the Kensa evidence signing key " + e.Path + " (key ID " + e.KeyID + ")"
 	case EvidenceKeyUnsupportedPath:
 		if e.Dir != "" {
 			return "the Kensa evidence public key directory " + strconv.Quote(e.Dir) + " contains a control character; use a path without one"
@@ -143,26 +143,67 @@ func (e *EvidenceKeyError) Is(target error) bool {
 
 const detailSymlink = "symlink"
 
-// SelectEvidenceKeyFile returns the key file OpenWatch must sign with and
-// which setting named it: KENSA_SIGNING_KEY from the environment wins, so a
-// key an operator configured before OpenWatch provisioned one keeps signing;
+// SelectEvidenceKeyFile returns the key file OpenWatch must sign with,
+// which setting named it, and the public key directory, each as the process
+// will open it (C-01). KENSA_SIGNING_KEY from the environment wins, so a key
+// an operator configured before OpenWatch provisioned one keeps signing;
 // then configured, the [kensa] evidence_signing_key_file setting. Either may
-// be empty. A key path or public key directory holding a control character
-// is refused with EvidenceKeyUnsupportedPath (C-07), the same way for serve,
-// the worker and the package scripts, which read these paths through
-// `openwatch evidence-key paths`.
-func SelectEvidenceKeyFile(getenv func(string) string, configured, publicDir string) (path, source string, err error) {
+// be empty, and an empty public key directory stays empty.
+//
+// A relative path gets the working directory (/var/lib/openwatch for the
+// packaged service) put in front of it as is. It is never cleaned:
+// filepath.Clean would drop "dir/.." before the kernel follows dir, and when
+// dir is a symlink to another directory that names a different file, which
+// could be another valid key.
+//
+// An effective path holding a control character, from the setting or from
+// the working directory, is refused with EvidenceKeyUnsupportedPath (C-07),
+// the same way for serve, the worker and the package scripts, which read
+// these paths through `openwatch evidence-key paths`.
+func SelectEvidenceKeyFile(getenv func(string) string, configured, publicDir string) (path, source, dir string, err error) {
 	path, source = getenv(KensaSigningKeyEnv), EvidenceKeySourceKensaEnv
 	if path == "" {
 		path, source = configured, EvidenceKeySourceConfig
 	}
+	if path, err = asOpened(path); err != nil {
+		return "", "", "", &EvidenceKeyError{Code: EvidenceKeyUnreadable, Path: path, Detail: err.Error()}
+	}
+	if dir, err = asOpened(publicDir); err != nil {
+		return "", "", "", &EvidenceKeyError{Code: EvidenceKeyUnreadable, Path: path, Detail: err.Error()}
+	}
 	if hasControl(path) {
-		return "", "", &EvidenceKeyError{Code: EvidenceKeyUnsupportedPath, Path: path}
+		return "", "", "", &EvidenceKeyError{Code: EvidenceKeyUnsupportedPath, Path: path}
 	}
-	if hasControl(publicDir) {
-		return "", "", &EvidenceKeyError{Code: EvidenceKeyUnsupportedPath, Dir: publicDir}
+	if hasControl(dir) {
+		return "", "", "", &EvidenceKeyError{Code: EvidenceKeyUnsupportedPath, Dir: dir}
 	}
-	return path, source, nil
+	return path, source, dir, nil
+}
+
+// asOpened returns p as an absolute path that names the same file the
+// kernel would open for p in this working directory: the working directory,
+// a slash and p, uncleaned. An empty or absolute p is returned unchanged.
+func asOpened(p string) (string, error) {
+	if p == "" || filepath.IsAbs(p) {
+		return p, nil
+	}
+	wd, err := os.Getwd()
+	if err != nil {
+		return p, err
+	}
+	if strings.HasSuffix(wd, "/") {
+		return wd + p, nil
+	}
+	return wd + "/" + p, nil
+}
+
+// keptPublicFile is <dir>/<key id>.pub, joined without cleaning dir, for
+// the same reason as asOpened.
+func keptPublicFile(dir, keyID string) string {
+	if strings.HasSuffix(dir, "/") {
+		return dir + keyID + ".pub"
+	}
+	return dir + "/" + keyID + ".pub"
 }
 
 func hasControl(s string) bool {
@@ -180,19 +221,14 @@ func ResolveEvidenceKey(getenv func(string) string, configured, publicDir string
 // resolveEvidenceKey is ResolveEvidenceKey that also returns the private key
 // file's bytes exactly as they were checked, for signer setup alone.
 func resolveEvidenceKey(getenv func(string) string, configured, publicDir string) (EvidenceKey, []byte, error) {
-	path, source, err := SelectEvidenceKeyFile(getenv, configured, publicDir)
+	// The paths come back absolute, as they will be opened, so every
+	// message, log line and evidence-key report names the file used.
+	path, source, publicDir, err := SelectEvidenceKeyFile(getenv, configured, publicDir)
 	if err != nil {
 		return EvidenceKey{}, nil, err
 	}
 	if path == "" {
 		return EvidenceKey{}, nil, &EvidenceKeyError{Code: EvidenceKeyNotConfigured}
-	}
-	// A relative path names a file in this process's working directory
-	// (/var/lib/openwatch for the packaged service). It is made absolute
-	// here, so every message, log line and evidence-key report names the
-	// file that was opened.
-	if path, publicDir, err = absolutePaths(path, publicDir); err != nil {
-		return EvidenceKey{}, nil, &EvidenceKeyError{Code: EvidenceKeyUnreadable, Path: path, Detail: err.Error()}
 	}
 	raw, pub, err := loadEvidencePrivateKey(path)
 	if err != nil {
@@ -203,7 +239,7 @@ func resolveEvidenceKey(getenv func(string) string, configured, publicDir string
 	if publicDir == "" {
 		return EvidenceKey{}, nil, &EvidenceKeyError{Code: EvidencePublicKeyMissing, Path: path, KeyID: keyID}
 	}
-	pubPath := filepath.Join(publicDir, keyID+".pub")
+	pubPath := keptPublicFile(publicDir, keyID)
 	if err := checkKeptPublicKey(pubPath, pub); err != nil {
 		code := EvidencePublicKeyInvalid
 		if errors.Is(err, fs.ErrNotExist) {
@@ -212,24 +248,6 @@ func resolveEvidenceKey(getenv func(string) string, configured, publicDir string
 		return EvidenceKey{}, nil, &EvidenceKeyError{Code: code, Path: path, KeyID: keyID, Dir: publicDir, Detail: err.Error()}
 	}
 	return EvidenceKey{Path: path, Source: source, KeyID: keyID, RetainedPublicKey: pubPath}, raw, nil
-}
-
-// absolutePaths resolves a relative key path and public key directory
-// against the working directory; an empty directory stays empty (none
-// configured).
-func absolutePaths(path, publicDir string) (string, string, error) {
-	abs, err := filepath.Abs(path)
-	if err != nil {
-		return path, publicDir, err
-	}
-	if publicDir == "" {
-		return abs, "", nil
-	}
-	dir, err := filepath.Abs(publicDir)
-	if err != nil {
-		return path, publicDir, err
-	}
-	return abs, dir, nil
 }
 
 // maxKeyFile bounds a key file read. An Ed25519 PEM file is under 200 bytes.

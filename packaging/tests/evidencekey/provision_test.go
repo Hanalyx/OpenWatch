@@ -153,6 +153,17 @@ func TestKensaEvidenceKey_Provisioning(t *testing.T) {
 				expectFields(t, res, "relative_operator_key_elsewhere", map[string]string{
 					"exit": "0", "generated_key": "0", "public_file_ok": "1", "service_check_exit": "0",
 				})
+				// Through a symlinked directory and "..", the key the
+				// kernel opens is used and its public key alone is kept.
+				for _, cas := range []string{"symlinked_dir_absolute", "symlinked_dir_relative"} {
+					expectFields(t, res, cas, map[string]string{
+						"exit": "0", "archived_only_configured": "1", "service_check_exit": "0", "service_key_is_configured": "1",
+					})
+				}
+				expectFields(t, res, "symlinked_dir_generated", map[string]string{
+					"exit": "0", "generated_at_kernel_path": "1", "generated_at_cleaned_path": "0",
+					"public_file_ok": "1", "service_check_exit": "0",
+				})
 				expectFields(t, res, "relative_helper_settings", map[string]string{
 					"exit": "0", "generated_key": "0", "public_file_ok": "1",
 				})

@@ -84,6 +84,16 @@ func releasedKensaCLI(t *testing.T) string {
 	return releasedCLI.bin
 }
 
+// fixtureRulesDir is the fixture rule directory, made absolute when the
+// package loads, before any test changes the working directory.
+var fixtureRulesDir = func() string {
+	d, err := filepath.Abs(filepath.Join("testdata", "evidencekey"))
+	if err != nil {
+		panic(err)
+	}
+	return d
+}()
+
 // signRecord composes Kensa with the key file through OpenWatch, runs the
 // fixture rule once and returns the signed envelope as JSON.
 func signRecord(t *testing.T, dir, keyFile, pubDir string) []byte {
@@ -98,7 +108,7 @@ func signRecord(t *testing.T, dir, keyFile, pubDir string) []byte {
 		t.Fatalf("compose with %s: %v", filepath.Base(keyFile), err)
 	}
 	defer func() { _ = svc.Close() }()
-	rules, err := pkgkensa.LoadRules(filepath.Join("testdata", "evidencekey"), nil, nil)
+	rules, err := pkgkensa.LoadRules(fixtureRulesDir, nil, nil)
 	if err != nil || len(rules) != 1 {
 		t.Fatalf("load fixture rule: %v (%d rules)", err, len(rules))
 	}
@@ -196,5 +206,59 @@ func TestEvidenceKey_AcceptedFilesAreReadByKensa(t *testing.T) {
 				})
 			}
 		})
+	})
+}
+
+// @ac AC-29
+// Through a symlinked directory and "..", OpenWatch selects, reports and
+// signs with the key the kernel opens, and looks up its kept public key the
+// same way. Both keys are valid and both public keys kept, so verification
+// alone would pass with either; the signing key ID tells them apart.
+func TestEvidenceKey_SymlinkedDirectorySignsWithConfiguredKey(t *testing.T) {
+	t.Run("system-kensa-evidence-key/AC-29", func(t *testing.T) {
+		t.Setenv(KensaSigningKeyEnv, "")
+		dir := t.TempDir()
+		for _, d := range []string{"real/sub", "a"} {
+			if err := os.MkdirAll(filepath.Join(dir, d), 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := os.Symlink(filepath.Join(dir, "real", "sub"), filepath.Join(dir, "a", "link")); err != nil {
+			t.Fatal(err)
+		}
+		want := newTestKey(t, filepath.Join(dir, "real"), "k.key")
+		want.keep(t, filepath.Join(dir, "real", "pub"))
+		other := newTestKey(t, filepath.Join(dir, "a"), "k.key")
+		other.keep(t, filepath.Join(dir, "a", "pub"))
+		cli := releasedKensaCLI(t)
+
+		for _, c := range []struct{ name, key, pub string }{
+			{"absolute", dir + "/a/link/../k.key", dir + "/a/link/../pub"},
+			{"relative", "a/link/../k.key", "a/link/../pub"},
+		} {
+			t.Run(c.name, func(t *testing.T) {
+				t.Chdir(dir)
+				key, err := ResolveEvidenceKey(os.Getenv, c.key, c.pub)
+				if err != nil {
+					t.Fatalf("resolve: %v", err)
+				}
+				if key.KeyID != want.id || key.Path != dir+"/a/link/../k.key" || key.RetainedPublicKey != dir+"/a/link/../pub/"+want.id+".pub" {
+					t.Errorf("resolved key %s at %s, public %s; want %s (the other key is %s)", key.KeyID, key.Path, key.RetainedPublicKey, want.id, other.id)
+				}
+				rec := signRecord(t, t.TempDir(), c.key, c.pub)
+				var env struct {
+					SigningKeyID string `json:"signing_key_id"`
+				}
+				if err := json.Unmarshal(rec, &env); err != nil {
+					t.Fatal(err)
+				}
+				if env.SigningKeyID != want.id {
+					t.Errorf("Kensa signed with %s, want the configured key %s (the other key is %s)", env.SigningKeyID, want.id, other.id)
+				}
+				if code, out := verifyRecord(t, cli, rec, filepath.Join(dir, "real", "pub")); code != 0 || !strings.Contains(out, `"valid":true`) {
+					t.Errorf("kensa verify with the configured key's public file: exit %d: %s", code, out)
+				}
+			})
+		}
 	})
 }

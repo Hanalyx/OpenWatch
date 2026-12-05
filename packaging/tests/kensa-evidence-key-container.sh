@@ -121,6 +121,46 @@ r relative_operator_key_elsewhere generated_key "$(exists $K)"
 r relative_operator_key_elsewhere public_file_ok "$(pub_ok /var/lib/openwatch/op/rel.key $P/$rel_id.pub)"
 r relative_operator_key_elsewhere service_check_exit "$(service_check)"
 
+# Through a symlinked directory and "..", the helper uses the key the kernel
+# opens. /srv/a/link points at /srv/real/sub, so /srv/a/link/../k.key is
+# /srv/real/k.key (configured); a cleaned path would name the other valid
+# key, /srv/a/k.key. symlink_case <case> <secrets.env line>
+symlink_case() {
+    reset
+    rm -rf /srv/real /srv/a
+    mkdir -p /srv/real/sub /srv/a
+    ln -s /srv/real/sub /srv/a/link
+    ln -s /srv/real/sub /var/lib/openwatch/link
+    for k in /srv/real/k.key /srv/a/k.key /var/lib/openwatch/k.key; do
+        ( umask 077; openssl genpkey -algorithm ed25519 -out "$k" ); chown openwatch:openwatch "$k"
+    done
+    local want
+    want=$(key_id /srv/real/k.key)
+    printf '%s\n' "$2" > /etc/openwatch/secrets.env
+    r "$1" exit "$(run_elsewhere)"
+    r "$1" archived_only_configured "$([ "$(ls $P)" = "$want.pub" ] && echo 1 || echo 0)"
+    r "$1" service_check_exit "$(service_check)"
+    r "$1" service_key_is_configured "$([ "$(sed -n 's/^key_id=//p' /tmp/check)" = "$want" ] && echo 1 || echo 0)"
+}
+symlink_case symlinked_dir_absolute 'KENSA_SIGNING_KEY=/srv/a/link/../k.key'
+# Relative to /var/lib/openwatch: link/../k.key is /srv/real/k.key, a
+# cleaned path /var/lib/openwatch/k.key.
+symlink_case symlinked_dir_relative 'KENSA_SIGNING_KEY=link/../k.key'
+
+# A configured key generated through the symlinked directory lands where the
+# kernel puts it, with its public key in the directory the service reads.
+reset
+rm -rf /srv/real /srv/a
+mkdir -p /srv/real/sub /srv/a
+ln -s /srv/real/sub /srv/a/link
+printf '[kensa]\nevidence_signing_key_file = "/srv/a/link/../gen.key"\nevidence_public_key_dir = "/srv/a/link/../pub"\n' > /etc/openwatch/openwatch.toml
+r symlinked_dir_generated exit "$(run_elsewhere)"
+r symlinked_dir_generated generated_at_kernel_path "$(exists /srv/real/gen.key)"
+r symlinked_dir_generated generated_at_cleaned_path "$(exists /srv/a/gen.key)"
+r symlinked_dir_generated public_file_ok "$(pub_ok /srv/real/gen.key /srv/real/pub/$(key_id /srv/real/gen.key).pub)"
+r symlinked_dir_generated service_check_exit "$(service_check)"
+rm -rf /srv/real /srv/a
+
 # The helper's own settings file and binary named relative to where it was
 # started still resolve there, though it asks the binary from the service's
 # directory.

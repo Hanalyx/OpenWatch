@@ -173,9 +173,9 @@ func TestKensaEvidenceKey_ProvisioningRefusesUnsupportedPath(t *testing.T) {
 		runOut(t, "bash", "-c", "printf 'FROM rockylinux:9\\nRUN dnf -y -q install openssl && dnf clean all\\n' | docker build -q -t "+labProvImage+" - >/dev/null")
 		// Everything provisioning could create lives under /srv.
 		created := "find /srv -mindepth 1 | sort"
-		run := func(secrets string) (string, int, string) {
+		run := func(secrets string, env ...string) (string, int, string) {
 			t.Helper()
-			script := "groupadd -r openwatch && useradd -r -g openwatch openwatch && mkdir -p /var/lib/openwatch && " +
+			script := "groupadd -r openwatch && useradd -r -g openwatch openwatch && mkdir -p \"${OPENWATCH_SERVICE_DIR:-/var/lib/openwatch}\" && " +
 				"printf '%s' \"$SECRETS\" > /etc/ow-secrets.env && " +
 				"{ bash /src/provision-identity-keys.sh; echo \"exit=$?\"; } 2>&1; echo '--- created'; " + created
 			cmd := exec.Command("docker", "run", "--rm",
@@ -183,8 +183,11 @@ func TestKensaEvidenceKey_ProvisioningRefusesUnsupportedPath(t *testing.T) {
 				"-v", bin+":/usr/bin/openwatch:ro",
 				"-e", "SECRETS="+secrets,
 				"-e", "OPENWATCH_SECRETS_ENV=/etc/ow-secrets.env",
-				"-e", "OPENWATCH_KEYS_DIR=/srv/keys",
-				labProvImage, "bash", "-c", script)
+				"-e", "OPENWATCH_KEYS_DIR=/srv/keys")
+			for _, e := range env {
+				cmd.Args = append(cmd.Args, "-e", e)
+			}
+			cmd.Args = append(cmd.Args, labProvImage, "bash", "-c", script)
 			out, err := cmd.CombinedOutput()
 			if err != nil {
 				t.Fatalf("container: %v\n%s", err, tail(out))
@@ -209,17 +212,27 @@ func TestKensaEvidenceKey_ProvisioningRefusesUnsupportedPath(t *testing.T) {
 			}
 		})
 
-		cases := []struct{ name, secrets, reason string }{
+		cases := []struct{ name, secrets, reason, serviceDir string }{
 			{"multiline_key_path", "KENSA_SIGNING_KEY=\"/srv/op/first\nsecond.key\"\n",
-				`the Kensa evidence signing key path "/srv/op/first\nsecond.key" contains a control character; use a path without one`},
+				`the Kensa evidence signing key path "/srv/op/first\nsecond.key" contains a control character; use a path without one`, ""},
 			{"multiline_configured_key_file", "OPENWATCH_KENSA_EVIDENCE_SIGNING_KEY_FILE=\"/srv/op/first\nsecond.key\"\n",
-				`the Kensa evidence signing key path "/srv/op/first\nsecond.key" contains a control character; use a path without one`},
+				`the Kensa evidence signing key path "/srv/op/first\nsecond.key" contains a control character; use a path without one`, ""},
 			{"tab_in_public_dir", "OPENWATCH_KENSA_EVIDENCE_PUBLIC_KEY_DIR=\"/srv/pub\tdir\"\n",
-				`the Kensa evidence public key directory "/srv/pub\tdir" contains a control character; use a path without one`},
+				`the Kensa evidence public key directory "/srv/pub\tdir" contains a control character; use a path without one`, ""},
+			// Clean relative settings that take on a control character
+			// from the service's working directory.
+			{"working_directory_key_path", "OPENWATCH_KENSA_EVIDENCE_SIGNING_KEY_FILE=k.key\nOPENWATCH_KENSA_EVIDENCE_PUBLIC_KEY_DIR=/srv/pub\n",
+				`the Kensa evidence signing key path "/var/lib/ow\nsvc/k.key" contains a control character; use a path without one`, "/var/lib/ow\nsvc"},
+			{"working_directory_public_dir", "OPENWATCH_KENSA_EVIDENCE_SIGNING_KEY_FILE=/srv/op/k.key\nOPENWATCH_KENSA_EVIDENCE_PUBLIC_KEY_DIR=pub\n",
+				`the Kensa evidence public key directory "/var/lib/ow\tsvc/pub" contains a control character; use a path without one`, "/var/lib/ow\tsvc"},
 		}
 		for _, c := range cases {
 			t.Run(c.name, func(t *testing.T) {
-				log, code, files := run(c.secrets)
+				var env []string
+				if c.serviceDir != "" {
+					env = append(env, "OPENWATCH_SERVICE_DIR="+c.serviceDir)
+				}
+				log, code, files := run(c.secrets, env...)
 				if code != 1 {
 					t.Errorf("exit %d, want 1", code)
 				}
