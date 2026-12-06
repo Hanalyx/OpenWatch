@@ -3,6 +3,7 @@
 package evidencekey_test
 
 import (
+	"context"
 	"fmt"
 	"os/exec"
 	"path/filepath"
@@ -40,7 +41,8 @@ export T_EXPORT=x
 T_TRAIL=value   # not a comment
 `
 
-// systemdBox is a rockylinux:9 container running systemd as PID 1.
+// systemdBox is a rockylinux:9 container running systemd as PID 1, ready to
+// use.
 func systemdBox(t *testing.T, app, bin string) string {
 	t.Helper()
 	id := runOut(t, "docker", "run", "-d", "--privileged", "--cgroupns=host",
@@ -48,18 +50,119 @@ func systemdBox(t *testing.T, app, bin string) string {
 		"-v", filepath.Join(app, "packaging", "tests", "boot-systemd.sh")+":/boot.sh:ro",
 		"-v", filepath.Join(app, "packaging", "common")+":/src:ro",
 		"-v", bin+":/usr/bin/openwatch:ro",
-		"rockylinux:9", "bash", "/boot.sh", "rpm")
+		systemdBoxImage, "bash", "/boot.sh", "rpm")
 	t.Cleanup(func() { _ = exec.Command("docker", "rm", "-f", id).Run() })
-	deadline := time.Now().Add(5 * time.Minute)
-	for time.Now().Before(deadline) {
-		out, _ := exec.Command("docker", "exec", id, "systemctl", "is-system-running").CombinedOutput()
-		if s := strings.TrimSpace(string(out)); s == "running" || s == "degraded" {
-			return id
-		}
-		time.Sleep(time.Second)
+	waitForSystemd(t, id)
+	return id
+}
+
+const systemdBoxImage = "rockylinux:9"
+
+// The two limits of wait_for_systemd in run-setup-container-test.sh: boot
+// (systemd installed and PID 1 started) and then settling. A healthy hosted
+// runner boots this image in seconds, so a stall fails early with its state.
+const (
+	systemdBootLimit   = 90 * time.Second
+	systemdSettleLimit = 60 * time.Second
+)
+
+// waitForSystemd waits until /run/systemd/system exists and then until
+// systemctl is-system-running reports running or degraded. It fails at once
+// when the container stops, and every failure prints what the container was
+// doing.
+func waitForSystemd(t *testing.T, id string) {
+	t.Helper()
+	// The latest probe results, kept for the failure report.
+	lastBoot, lastState := "test -d /run/systemd/system: not run", "systemctl is-system-running: not run"
+	stateProbe := func() bool {
+		out, err := boundedExec(10*time.Second, "docker", "exec", id, "systemctl", "is-system-running")
+		s := strings.TrimSpace(string(out))
+		lastState = fmt.Sprintf("systemctl is-system-running: output %q, error %v", s, err)
+		return s == "running" || s == "degraded"
 	}
-	t.Fatal("systemd never came up in the container")
-	return ""
+	bootProbe := func() bool {
+		out, err := boundedExec(10*time.Second, "docker", "exec", id, "test", "-d", "/run/systemd/system")
+		lastBoot = fmt.Sprintf("test -d /run/systemd/system: output %q, error %v", strings.TrimSpace(string(out)), err)
+		stateProbe()
+		return err == nil
+	}
+	fail := func(why string) {
+		t.Helper()
+		t.Fatalf("systemd did not come up in the container: %s\n--- last probes\n%s\n%s\n%s",
+			why, redact(lastBoot), redact(lastState), systemdDiagnostics(id))
+	}
+	wait := func(limit time.Duration, probe func() bool) bool {
+		deadline := time.Now().Add(limit)
+		for {
+			if state, running := containerState(id); !running {
+				fail("the container is not running: " + state)
+			}
+			if probe() {
+				return true
+			}
+			if time.Now().After(deadline) {
+				return false
+			}
+			time.Sleep(time.Second)
+		}
+	}
+	if !wait(systemdBootLimit, bootProbe) {
+		fail(fmt.Sprintf("/run/systemd/system did not appear within %s", systemdBootLimit))
+	}
+	if !wait(systemdSettleLimit, stateProbe) {
+		fail(fmt.Sprintf("systemd did not reach running or degraded within %s of booting", systemdSettleLimit))
+	}
+}
+
+// boundedExec runs a command with a time limit, so a stuck docker exec
+// cannot use up the package's test timeout.
+func boundedExec(limit time.Duration, name string, args ...string) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), limit)
+	defer cancel()
+	return exec.CommandContext(ctx, name, args...).CombinedOutput()
+}
+
+// containerState reports docker's view of the container and whether it is
+// running. An inspect error counts as not running.
+func containerState(id string) (string, bool) {
+	out, err := boundedExec(10*time.Second, "docker", "inspect", "-f",
+		"status={{.State.Status}} exit_code={{.State.ExitCode}} oom_killed={{.State.OOMKilled}} error={{printf \"%q\" .State.Error}}", id)
+	s := strings.TrimSpace(string(out))
+	if err != nil {
+		return fmt.Sprintf("docker inspect failed: %v %s", err, s), false
+	}
+	return s, strings.HasPrefix(s, "status=running ")
+}
+
+// systemdDiagnostics gathers a bounded, redacted report: docker's state,
+// the image ID, the container's log and, while it still runs, systemd's
+// version, the OS release, pending jobs, failed units and the boot journal.
+func systemdDiagnostics(id string) string {
+	var b strings.Builder
+	section := func(title string, name string, args ...string) {
+		out, err := boundedExec(30*time.Second, name, args...)
+		fmt.Fprintf(&b, "--- %s", title)
+		if err != nil {
+			fmt.Fprintf(&b, " (error: %v)", err)
+		}
+		fmt.Fprintf(&b, "\n%s\n", strings.TrimRight(redact(string(tail(out))), "\n"))
+	}
+	state, running := containerState(id)
+	fmt.Fprintf(&b, "--- docker inspect state\n%s\n", redact(state))
+	section("image "+systemdBoxImage, "docker", "image", "inspect", "-f", "{{.Id}}", systemdBoxImage)
+	section("docker logs --tail 200", "docker", "logs", "--tail", "200", id)
+	if running {
+		for _, c := range [][]string{
+			{"rpm", "-q", "systemd"},
+			{"cat", "/etc/rocky-release"},
+			{"systemctl", "list-jobs", "--no-pager"},
+			{"systemctl", "--failed", "--no-pager"},
+			{"journalctl", "-b", "--no-pager", "-n", "150"},
+		} {
+			section(strings.Join(c, " "), "docker", append([]string{"exec", id}, c...)...)
+		}
+	}
+	return b.String()
 }
 
 func boxExec(t *testing.T, id string, args ...string) string {
