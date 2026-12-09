@@ -61,11 +61,13 @@ const (
 	// presented as the same kind of failure as an errored run.
 	StatusReverted Status = "reverted"
 
-	// StatusNotApplied: the engine refused to act without mutating the host,
-	// e.g. Kensa v0.8.0's duplicate-audit-action guard declining to write a
-	// second drop-in for an action another rules.d file already audits. THE
-	// HOST IS UNTOUCHED and is arguably already compliant. Carries the
-	// refusal detail so an operator can tell it from a defect.
+	// StatusNotApplied: nothing was changed and nothing needs undoing. Either
+	// the engine refused at its first step (Kensa `refused`, e.g. its
+	// duplicate-audit-action guard declining to write a second drop-in for an
+	// action another rules.d file already audits), or the host already
+	// satisfied the rule (AlreadyCompliant). THE HOST IS UNTOUCHED. A
+	// refusal's reason is Steps[0].Detail in the step journal, so an operator
+	// can tell it from a defect.
 	StatusNotApplied Status = "not_applied"
 
 	// StatusPartiallyApplied: non-capturable steps succeeded before a later
@@ -164,9 +166,10 @@ type ExecTxn struct {
 	// TxnID is the Kensa transaction id (the rollback handle). Stored as
 	// remediation_transactions.kensa_txn_id.
 	TxnID uuid.UUID
-	// Status is the raw per-transaction Kensa outcome: committed |
-	// rolled_back | partially_applied | errored | staged. Passed through
-	// verbatim from api.TransactionStatus and mapped by OutcomeOf.
+	// Status is the raw per-transaction Kensa outcome (api.TransactionStatus),
+	// passed through verbatim and mapped by OutcomeOf. That includes
+	// `refused`: the engine declined at its first step without touching the
+	// host.
 	Status string
 	// AlreadyCompliant is true when the rule's check passed before any apply,
 	// so Kensa changed nothing. It reports Status=committed regardless, which
@@ -175,11 +178,6 @@ type ExecTxn struct {
 	// Only meaningful on the remediation path: Kensa leaves it false on the
 	// check-only transactions inside a scan result.
 	AlreadyCompliant bool
-	// Refused is true when the engine declined to act WITHOUT mutating the
-	// host (Kensa reported Success=false with a detail rather than an error),
-	// e.g. the v0.8.0 duplicate-audit-action guard. Kensa has no distinct
-	// TransactionStatus for this, so it is carried alongside.
-	Refused bool
 	// Evidence is the signed evidence envelope (or a summary), stored in the
 	// remediation_transactions.evidence JSONB column.
 	Evidence []byte
@@ -213,15 +211,24 @@ type ExecTxn struct {
 	// HostUnchanged mirrors api.TransactionResult.HostUnchanged: true if and
 	// only if Kensa can PROVE the host is in its pre-transaction state.
 	//
-	// Carried into the journal for evidence, but deliberately NOT used to
-	// decide severity. It is a bool, so false is ambiguous: it means either
-	// "Kensa proved the host was mutated" or "nobody populated this field".
-	// An errored transaction synthesised for an unreachable host arrives with
-	// it unset, and escalating on that would send an operator to inspect a
-	// host nothing ever touched. Alarm fatigue is its own failure mode, and
-	// building severity on an ambiguous signal is the same mistake as
-	// pattern-matching step prose. If Kensa ever gives this three states, or a
-	// positive "host was mutated" assertion, revisit.
+	// Carried into the journal for evidence, and NOT used to decide severity
+	// with one exception, `refused`. It is a bool, so false is ambiguous in
+	// general: it means either "Kensa proved the host was mutated" or "nobody
+	// populated this field". An errored transaction synthesized for an
+	// unreachable host arrives with it unset, and escalating on that would send
+	// an operator to inspect a host nothing ever touched. Alarm fatigue is its
+	// own failure mode, and building severity on an ambiguous signal is the
+	// same mistake as pattern-matching step prose.
+	//
+	// The exception: OutcomeOf maps `refused` to not_applied only when this is
+	// true, and to partially_applied when it is false. That is sound because
+	// the ambiguity does not exist there. OpenWatch never synthesizes a
+	// `refused` transaction, so the field always comes from Kensa, and Kensa's
+	// contract for `refused` (KN-OW-014, condition K1) requires it to be true.
+	// False on a refusal is a contradiction from the engine about whether a
+	// root-run transaction touched the host, and that escalates
+	// (api-remediation AC-20). If Kensa ever gives this three states, or a
+	// positive "host was mutated" assertion, revisit the general rule.
 	HostUnchanged bool
 }
 
@@ -246,6 +253,7 @@ const (
 	kensaRecovered        = "recovered"
 	kensaStaged           = "staged"
 	kensaRollbackFailed   = "rollback_failed"
+	kensaRefused          = "refused"
 )
 
 // OutcomeOf maps one Kensa transaction to the request status it implies, and
@@ -258,13 +266,8 @@ const (
 // was committed" on a host that had just been modified. A false return means
 // the caller MUST log the offending value and fail closed.
 func OutcomeOf(t ExecTxn) (Status, bool) {
-	// A refusal is not a Kensa status; check it before the status switch.
-	// The engine declined without touching the host.
-	if t.Refused {
-		return StatusNotApplied, true
-	}
-	// Neither is already-compliant, and it is the more dangerous of the two to
-	// miss. Kensa reports committed, so without this the request is marked
+	// Already-compliant is not a Kensa status, so check it before the status
+	// switch. It is dangerous to miss. Kensa reports committed, so without this the request is marked
 	// executed, the rule is badged as fixed, and the operator is offered a
 	// Roll back for a transaction that mutated nothing and captured no state
 	// to restore. Kensa never persisted such a record, so the rollback would
@@ -295,6 +298,17 @@ func OutcomeOf(t ExecTxn) (Status, bool) {
 		// because an undo was attempted and its success is unknown. It maps to
 		// the outcome that tells an operator to go look, never to a plain
 		// failure, which would read as "nothing to do here".
+		return StatusPartiallyApplied, true
+	case kensaRefused:
+		// The engine declined at its first step and, per its contract,
+		// proved the host unchanged (KN-OW-014 K1): nothing to undo, so
+		// not_applied and no rollback. HostUnchanged=false is a
+		// contradiction rather than the usual ambiguity, because OpenWatch
+		// never synthesizes `refused`; see the HostUnchanged field. It
+		// escalates. api-remediation AC-19, AC-20.
+		if t.HostUnchanged {
+			return StatusNotApplied, true
+		}
 		return StatusPartiallyApplied, true
 	case kensaErrored:
 		return StatusFailed, true

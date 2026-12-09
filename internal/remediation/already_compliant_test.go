@@ -78,9 +78,11 @@ func TestRemediation_AlreadyCompliantExplainsItself(t *testing.T) {
 			}
 		}
 
-		// A refusal keeps its own sentence.
+		// A refusal keeps its own sentence. Kensa's `refused` is the real
+		// signal for one (api-remediation AC-19); it shares not_applied with
+		// already-compliant and must not borrow that wording.
 		_, refusedReason := rollUpOutcome(context.Background(), []ExecTxn{{
-			TxnID: uuid.Must(uuid.NewV7()), Status: "committed", Refused: true,
+			TxnID: uuid.Must(uuid.NewV7()), Status: "refused", HostUnchanged: true,
 		}})
 		if !strings.Contains(refusedReason, "declined") {
 			t.Errorf("a refusal should still read as a refusal: %q", refusedReason)
