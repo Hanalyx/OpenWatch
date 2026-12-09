@@ -1,7 +1,7 @@
 spec:
   id: system-kensa-executor
   title: Kensa executor wrapper
-  version: "2.13.0"
+  version: "2.14.0"
   status: approved
   tier: 1
 
@@ -377,3 +377,17 @@ spec:
       description: "Validation failure can compensate only within original authority. Account change, hard refusal, lost status or deadline prevents later compensation/recapture. Detached context never extends work. Deadman-dependent whole variants refuse before entry."
       priority: critical
       references_constraints: [C-29]
+    - id: AC-39
+      description: >
+        TransportFactory.Connect dials with the unprotected owssh.Dial, and
+        only NewProductionScanFunc and NewProductionRemediateFunc build it. No
+        non-test Go file outside internal/kensa references either constructor,
+        whatever the import name or build tag (C-28).
+      priority: critical
+      references_constraints: [C-28]
+      inputs:
+        scan: every non-test .go file under the repository root, skipping internal/kensa, .git, hidden directories, frontend, node_modules and testdata
+        fixture_tree: an aliased import reference, a dot-import reference and a reference in a _test.go file
+      expected_output:
+        fixture_references_found: 2
+        repository_references_found: 0
