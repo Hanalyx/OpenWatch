@@ -51,16 +51,21 @@ The scriptlet runs **only on upgrade**, never on a fresh install, and does:
    with a warning (the upgrade doesn't fail): run `openwatch migrate` manually
    once the DB is back, then `systemctl restart openwatch`.
 2. **Stops the service**: so the new binary never runs against an old schema.
-3. **Backs up the database** with `pg_dump` to `/var/lib/openwatch/backups/`
+3. **Backs up and checks Kensa's remediation store.** It copies the store to
+   `/var/lib/openwatch/backups/kensa-pre-upgrade-<UTC stamp>/` and stops the
+   upgrade, with the service stopped and nothing changed, if the new
+   release's Kensa would refuse the store. See
+   [Kensa remediation store](KENSA_REMEDIATION_STORE.md#check-the-store-before-an-upgrade).
+4. **Backs up the database** with `pg_dump` to `/var/lib/openwatch/backups/`
    (your restore point; the password is passed via the environment, never on the
    command line). The file is plain SQL, named
    `openwatch-pre-upgrade-<version being installed>-<UTC stamp>.sql`, and it
    carries no ownership or privilege statements. Restore it with `psql` as
    shown in [Full rollback](#full-rollback-the-schema-advanced); `pg_restore`
    cannot read it.
-4. **Applies pending migrations.** Each runs in a transaction, so a failure
+5. **Applies pending migrations.** Each runs in a transaction, so a failure
    rolls back atomically: data is never left half-migrated.
-5. **On success → starts the service** on the new version.
+6. **On success → starts the service** on the new version.
    **On failure → leaves the service stopped**, prints the restore path, and
    exits non-zero so `dnf`/`apt` flag that the upgrade needs attention.
 
@@ -156,6 +161,10 @@ Run through this checklist on the running host:
       store it in a file only root can read. A rollback needs a token that
       existed **before** the upgrade: see [The API token](#the-api-token).
 - [ ] Confirm free disk space with `df -h /var/lib/openwatch /var`.
+- [ ] If the release notes say the new release migrates Kensa's remediation
+      store, read [Kensa remediation store](KENSA_REMEDIATION_STORE.md):
+      the upgrade stops on a store holding an interrupted transaction, and
+      going back to this release afterwards has a cost.
 - [ ] Schedule a maintenance window and notify users.
 
 ### Record the migration version
