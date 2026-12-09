@@ -26,8 +26,8 @@ spec:
   # (RecordMutationWith) follows C-01 and C-06 too; the sealed mutation
   # input carries the envelope bytes base64-encoded so a JSONB parse of it
   # keeps them (AC-23), a foreign envelope stops the whole terminal write
-  # (AC-24), and the bytes count against the 16 MiB sealed-input budget
-  # (AC-25).
+  # (AC-24) and is not retried by the recording loop, and the bytes count
+  # against the 16 MiB sealed-input budget (AC-25).
   version: "1.6.0"
   status: draft
   tier: 1
@@ -172,6 +172,11 @@ spec:
         bytes. RecordMutationWith applies the same check to every apply
         transaction before it writes, and a refusal fails the whole terminal
         write: no journal row, receipt or request change is committed. The
+        refusal is deterministic, so the recording loop does not retry it: it
+        reports the recording as unknown at once and keeps ErrEvidenceMismatch
+        in the error chain, and the worker's warning names the reason
+        evidence_mismatch without logging error text. Reconciliation then
+        records the terminal as it does any unknown recording. The
         writer checks only this; other damage is stored and the reader
         reports it as invalid.
       type: technical
@@ -675,13 +680,16 @@ spec:
       description: >
         A protected apply whose envelope is signed for a different transaction
         than the engine reports makes Finalize fail with ErrEvidenceMismatch
-        and leaves no journal row, receipt or other terminal effect. Retrying
-        through RecordFrozen ends as recording unknown and still writes
-        nothing.
+        and leaves no journal row, receipt or other terminal effect.
+        RecordFrozen does not retry it: it returns recording unknown carrying
+        ErrEvidenceMismatch well before its deadline and writes nothing. The
+        worker's warning for that outcome carries reason=evidence_mismatch and
+        no error text.
       priority: critical
       references_constraints: [C-06]
       inputs:
-        path: protected apply through networkMutation, then Store.Finalize, then Store.RecordFrozen with a 300 ms deadline
+        path: protected apply through networkMutation, then Store.Finalize, then Store.RecordFrozen with a deadline of 5 s or the bounds end, whichever is sooner (at least 1 s)
+        worker_log: mutationRecordingUnknown given the joined error, and given an unrelated error carrying fixture text
         vector: v2/number-exponent
         engine_transaction_id: a new random UUID, not the envelope's transaction_id
       expected_output:
@@ -689,7 +697,9 @@ spec:
         terminal_snapshot: unchanged (request, queue, host head, journal, receipts, links, current state, audit, feed)
         journal_rows_for_request: 0
         receipts_for_action: 0
-        record_frozen_error: wraps ErrRecordingUnknown
+        record_frozen_error: wraps ErrRecordingUnknown and remediation.ErrEvidenceMismatch
+        record_frozen_duration: under a quarter of the recording window
+        worker_log: {mismatch: reason=evidence_mismatch and the job id, other: no reason, error_text_logged: false}
     - id: AC-25
       description: >
         The envelope bytes count against the 16 MiB sealed mutation input. An

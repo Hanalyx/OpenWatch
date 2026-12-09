@@ -217,21 +217,29 @@ func TestProtectedWriterRefusesForeignEnvelope(t *testing.T) {
 		if err := f.pool.QueryRow(f.ctx, `SELECT (SELECT count(*) FROM remediation_transactions WHERE request_id=$1)+(SELECT count(*) FROM mutation_receipts WHERE action_id=$2)`, f.request, claim.state.payload.ActionID).Scan(&rows); err != nil || rows != 0 {
 			t.Fatal("journal or receipt rows after refusal", rows, err)
 		}
-		// The recording loop retries a refused write until its deadline and
-		// reports the outcome as unknown. Its error keeps only the last
-		// attempt's cause, which may be the deadline, so only the unknown
-		// outcome is asserted.
-		deadline := time.Now().Add(300 * time.Millisecond)
+		// The refusal is deterministic, so the recording loop does not retry
+		// it: it returns at once, outcome unknown, with the cause kept.
+		deadline := time.Now().Add(5 * time.Second)
 		if end := time.Unix(0, frozen.state.input.Bounds.End); end.Before(deadline) {
 			deadline = end
 		}
+		window := time.Until(deadline)
+		if window < time.Second {
+			t.Fatalf("recording window %v is too short to tell a retry from a refusal", window)
+		}
 		ctx, cancel := context.WithDeadline(f.ctx, deadline)
 		defer cancel()
-		if _, err := f.store.RecordFrozen(ctx, claim, frozen); !errors.Is(err, ErrRecordingUnknown) {
-			t.Fatalf("RecordFrozen error %v, want ErrRecordingUnknown", err)
+		began := time.Now()
+		_, err = f.store.RecordFrozen(ctx, claim, frozen)
+		took := time.Since(began)
+		if !errors.Is(err, ErrRecordingUnknown) || !errors.Is(err, remediation.ErrEvidenceMismatch) {
+			t.Fatalf("RecordFrozen error %v, want ErrRecordingUnknown carrying ErrEvidenceMismatch", err)
+		}
+		if took > window/4 {
+			t.Fatalf("RecordFrozen took %v of a %v recording window: the refusal was retried", took, window)
 		}
 		if string(before) != string(mutationTerminalSnapshot(t, f)) {
-			t.Fatal("retried refusal left terminal effects")
+			t.Fatal("refused recording left terminal effects")
 		}
 	})
 }

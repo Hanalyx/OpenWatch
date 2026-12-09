@@ -13,6 +13,7 @@ import (
 	"github.com/Hanalyx/openwatch/internal/mutationjob"
 	"github.com/Hanalyx/openwatch/internal/protectedmutation"
 	"github.com/Hanalyx/openwatch/internal/queue"
+	"github.com/Hanalyx/openwatch/internal/remediation"
 	"github.com/google/uuid"
 )
 
@@ -54,7 +55,7 @@ func (w *RemediationWorker) ProcessMutation(scope *JobReadScope, j *queue.Job) {
 	begun, e := w.mutationStore.BindClaim(work, j, verified, budget)
 	if e != nil {
 		budget.FinishWork()
-		w.mutationRecordingUnknown(work, j)
+		w.mutationRecordingUnknown(work, j, e)
 		return
 	}
 	work = budget.WorkContext()
@@ -106,13 +107,13 @@ func (w *RemediationWorker) ProcessMutation(scope *JobReadScope, j *queue.Job) {
 			return resolve
 		})
 		if e != nil {
-			w.mutationRecordingUnknown(work, j)
+			w.mutationRecordingUnknown(work, j, e)
 			return
 		}
 	}
 	frozen, e := w.mutationStore.FreezeTerminal(begun.Claim, outcome)
 	if e != nil {
-		w.mutationRecordingUnknown(work, j)
+		w.mutationRecordingUnknown(work, j, e)
 		return
 	}
 	var result protectedmutation.FinalizeResult
@@ -122,7 +123,7 @@ func (w *RemediationWorker) ProcessMutation(scope *JobReadScope, j *queue.Job) {
 		return write
 	})
 	if e != nil {
-		w.mutationRecordingUnknown(work, j)
+		w.mutationRecordingUnknown(work, j, e)
 		return
 	}
 	if w.bus == nil {
@@ -159,9 +160,16 @@ func (w *RemediationWorker) rejectMutation(b *credprotect.MutationBudget, j *que
 	if e := b.Record(func(ctx context.Context) error {
 		return w.mutationStore.RejectJob(ctx, j, protectedmutation.ErrInvalid)
 	}); e != nil {
-		w.mutationRecordingUnknown(b.WorkContext(), j)
+		w.mutationRecordingUnknown(b.WorkContext(), j, e)
 	}
 }
-func (w *RemediationWorker) mutationRecordingUnknown(ctx context.Context, j *queue.Job) {
+
+// mutationRecordingUnknown logs a terminal whose recording outcome is unknown.
+// It names a known cause by a fixed reason and never logs the error text.
+func (w *RemediationWorker) mutationRecordingUnknown(ctx context.Context, j *queue.Job, cause error) {
+	if errors.Is(cause, remediation.ErrEvidenceMismatch) {
+		slog.WarnContext(ctx, "mutation recording remains unknown", "job_id", j.ID, "reason", "evidence_mismatch")
+		return
+	}
 	slog.WarnContext(ctx, "mutation recording remains unknown", "job_id", j.ID)
 }
