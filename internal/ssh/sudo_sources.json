@@ -571,10 +571,10 @@
     },
     {
       "kind": "kensa",
-      "version": "v0.10.0",
-      "module_h1": "XU+zsKvJLrXfOZPvv/A5vz1DaPPFXfVeT0rUnCpGwKU=",
+      "version": "v0.12.0",
+      "module_h1": "Zc6e+wSaKWKrB0j7qKB+M3RKNUlffpGFyuFfYQSgVWA=",
       "commit": "",
-      "pin": "kensa:v0.10.0:module-h1:XU+zsKvJLrXfOZPvv/A5vz1DaPPFXfVeT0rUnCpGwKU=:corpus-sha256:fe1ff543cc1c67924eab72b8a57b126460c4f5da302bb4cb5604b13dc4a80bc1",
+      "pin": "kensa:v0.12.0:module-h1:Zc6e+wSaKWKrB0j7qKB+M3RKNUlffpGFyuFfYQSgVWA=:corpus-sha256:16ff8af430bbddc9528bbe4122807805ddb1815ad240fa6583664c6adcb87661",
       "files": [
         {
           "path": "api/concurrency.go",
@@ -622,7 +622,7 @@
         },
         {
           "path": "api/transaction.go",
-          "sha256": "3cd494b933de6acf4f071c01f093c3200363247366a53a9e6c6dfed92d23af56"
+          "sha256": "67c3ed230fa112891d27300e7a7f1761036796cc409b215c20535436b7d58fde"
         },
         {
           "path": "api/transport.go",
@@ -858,7 +858,7 @@
         },
         {
           "path": "internal/coverage/coverage.go",
-          "sha256": "f2d9058c03e070da707f0dfb6517252c046762fb1a0a9f00e57fbac5a3b086fd"
+          "sha256": "f9189342ae6a0efe7a60b479d6a75f766c7b5fa27a6425cd8c9e7a98d496c652"
         },
         {
           "path": "internal/coverage/embedded/nist_800_171_r2.json",
@@ -898,7 +898,7 @@
         },
         {
           "path": "internal/engine/commit.go",
-          "sha256": "4c672c50c4e85a03d09278301a8c4ffdff6bd6882f893b14bd0219b731bc9500"
+          "sha256": "99c96273efbeefeea554b3b9290c386ebc360a183afe904f69a6dff4c686d7a5"
         },
         {
           "path": "internal/engine/deadman/deadman.go",
@@ -910,7 +910,7 @@
         },
         {
           "path": "internal/engine/engine.go",
-          "sha256": "a9d788721e98fbe1591c26a3e541336976c8b1da3c84100e068a17a02ad9cec3"
+          "sha256": "6f9392b2a671907bfe9200fddc1c2453673672ccf0bb6a544097a182bd261650"
         },
         {
           "path": "internal/engine/eventbus.go",
@@ -933,6 +933,10 @@
           "sha256": "ff81b7151334df3c5109055b581c51f6bd706d19bd5afacb473165f49fd9cc54"
         },
         {
+          "path": "internal/engine/payload.go",
+          "sha256": "d544dfb4b615435cdad5fac56781d09ffe3e45d399819028164f49886ad71c3c"
+        },
+        {
           "path": "internal/engine/plan.go",
           "sha256": "8021dd8d58f51789eb00add542d430e5ff731446d74d927e368e94208a0ba42e"
         },
@@ -946,7 +950,11 @@
         },
         {
           "path": "internal/engine/recover.go",
-          "sha256": "5906d40122277d71618003ac64fe66d65f478a9967f808a15949e5d89a814b0f"
+          "sha256": "21bc398fa4c9f20dcadd60caad4e881c0bd86235a9e9f00267fff8aaf258fe97"
+        },
+        {
+          "path": "internal/engine/recover_identity.go",
+          "sha256": "251191324123998c7d9bbd3da15f7ea14090bf03e38731151fc57778e219ac4e"
         },
         {
           "path": "internal/engine/rollback.go",
@@ -1378,7 +1386,7 @@
         },
         {
           "path": "internal/rule/parse.go",
-          "sha256": "c289c642b1d76f904895142c5c01494dec8c51412914a080881a277b8856a60e"
+          "sha256": "945a1fa47e47c92c012e3e87ff9c688f1d52c5f63847409eda58c945fa5b845c"
         },
         {
           "path": "internal/rule/selector.go",
@@ -1474,11 +1482,11 @@
         },
         {
           "path": "internal/varsub/varsub.go",
-          "sha256": "10ea315051182eb15fda127fbda16f6238ac448eb2cc7e055249c39ad4784bb6"
+          "sha256": "397c58330d607d09929e46f27182aba54968fc32222fafa249291f167f1da80b"
         },
         {
           "path": "pkg/kensa/catalog.go",
-          "sha256": "276f6632586f845d5bc717f42373ead33ad1ee45dd5ba2893dbb33607585e6a7"
+          "sha256": "9649cb1750c2490f2957eca4ca2e4e16c6af352ca81109decbd7f3c4b3b5aa4e"
         },
         {
           "path": "pkg/kensa/handlers/handlers.go",
@@ -1502,7 +1510,7 @@
         },
         {
           "path": "pkg/kensa/rules.go",
-          "sha256": "0e2b3c888b887e2013260432c9bc7bbeba48ac4d6397a66348276754ddad417d"
+          "sha256": "a0070fd1a39dd8b30ebe3bb07a30a8e1312920384b9f8550290a9ab104b843da"
         },
         {
           "path": "pkg/kensa/scanner.go",
