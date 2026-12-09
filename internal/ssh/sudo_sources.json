@@ -4,8 +4,8 @@
       "kind": "openwatch",
       "version": "",
       "module_h1": "",
-      "commit": "58d10f4b94faba7f975bdf919c24e5eccdf8ffff",
-      "pin": "openwatch:58d10f4b94faba7f975bdf919c24e5eccdf8ffff:commands-sha256:c747af1cf6561c86713295f161aa68061429314ae9f572f3fc3db48a632207eb",
+      "commit": "c34cfb5e852c4d8d9fe235b46f15696c5d7d552a",
+      "pin": "openwatch:c34cfb5e852c4d8d9fe235b46f15696c5d7d552a:commands-sha256:385c1a1c3a93fcfc85a0463cc39e56216fca81afeb9ad0f2f835f2e473aee38f",
       "files": [
         {
           "path": "api/openapi.yaml",
@@ -269,7 +269,7 @@
         },
         {
           "path": "internal/mutationresult/types.go",
-          "sha256": "18162741dee15cd244627d135e4a70b4c6d9eae33faf4594182b8184abe13734"
+          "sha256": "2bdc02931a9c5c838a6f6db5d3a937743b36893c75a0a13f9d67eb569a4579bc"
         },
         {
           "path": "internal/notifyfeed/mutation.go",
@@ -313,7 +313,7 @@
         },
         {
           "path": "internal/protectedmutation/native.go",
-          "sha256": "825ef57ffc7955b3b43f755eea789a919e4a7ac0c70e66a0351f0e82161c959a"
+          "sha256": "e113c6d7756a4900aa56df41291a4e49551df526d0de54229fd3723af30a26fa"
         },
         {
           "path": "internal/protectedmutation/native_encoding.go",
@@ -353,7 +353,7 @@
         },
         {
           "path": "internal/remediation/mutation.go",
-          "sha256": "e0a9044f7f086ff655ec64c897fc1279b3c3aae381295238a3fa5c8cb6f1e8cc"
+          "sha256": "45de1fc7061e9616b9be16b47590db14c827652fb94bdd0924ea628a77455f6f"
         },
         {
           "path": "internal/remediation/mutation_summary.go",
