@@ -35,6 +35,15 @@ import (
 // loopback SSH. Its retained journal permits enqueue only, not a native rollback.
 func rollbackRetryAPIFixture(t *testing.T) (string, *pgxpool.Pool, *Server, uuid.UUID, *readfixture.Fixture) {
 	t.Helper()
+	return protectedApplyAPIFixture(t, protectedmutation.AdapterFixtureMutationComplete)
+}
+
+// protectedApplyAPIFixture records one protected synthetic apply whose engine
+// return is the given fixture mode. A partial-error engine return is the
+// engine's failure, not the fixture's, so only a complete mode must apply
+// without error.
+func protectedApplyAPIFixture(t *testing.T, mode protectedmutation.AdapterFixtureMutationMode) (string, *pgxpool.Pool, *Server, uuid.UUID, *readfixture.Fixture) {
+	t.Helper()
 	url, pool, srv := freshAPIServerWithHandles(t)
 	ctx := correlation.Set(context.Background(), "rollback-retry-api-fixture")
 	host := seedHostForIntel(t, pool)
@@ -49,7 +58,7 @@ func rollbackRetryAPIFixture(t *testing.T) (string, *pgxpool.Pool, *Server, uuid
 		t.Fatal(e)
 	}
 	srv.WithProtectedMutations(store)
-	coordinator, e := protectedmutation.NewAdapterFixtureMutationCoordinator(t, ctx, protectedmutation.MutationDependencies{Store: store, Process: network.Process, KnownHosts: knownhosts.NewStore(pool), HostKeyMode: owssh.ModeTOFU, Policy: network.Policy, NativeStorePath: filepath.Join(t.TempDir(), "native.sqlite")}, protectedmutation.AdapterFixtureMutationComplete)
+	coordinator, e := protectedmutation.NewAdapterFixtureMutationCoordinator(t, ctx, protectedmutation.MutationDependencies{Store: store, Process: network.Process, KnownHosts: knownhosts.NewStore(pool), HostKeyMode: owssh.ModeTOFU, Policy: network.Policy, NativeStorePath: filepath.Join(t.TempDir(), "native.sqlite")}, mode)
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -79,11 +88,12 @@ func rollbackRetryAPIFixture(t *testing.T) (string, *pgxpool.Pool, *Server, uuid
 		t.Fatal(e)
 	}
 	defer func() { _ = op.Close() }()
-	if _, e = coordinator.Apply(budget.WorkContext(), op); e != nil {
+	complete := mode == protectedmutation.AdapterFixtureMutationComplete
+	if _, e = coordinator.Apply(budget.WorkContext(), op); e != nil && complete {
 		t.Fatal(e)
 	}
 	out, e := op.Finish(nil)
-	if e != nil {
+	if e != nil && complete {
 		t.Fatal(e)
 	}
 	frozen, e := store.FreezeTerminal(begun.Claim, out)
