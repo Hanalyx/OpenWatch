@@ -66,7 +66,7 @@ spec:
       type: technical
       enforcement: error
     - id: C-05
-      description: 'Each item MUST include id, correlation_id, action, severity, actor_type, occurred_at, recorded_at and redactions, and detail (redacted), when the event recorded one. An event with no recorded detail omits the detail key; the contract does not list detail as required. v1.6.0: through 1.5.0 this constraint listed detail unconditionally, which neither the contract nor the handler ever promised (reported with OW-88).'
+      description: 'Each item MUST include id, correlation_id, action, severity, actor_type, occurred_at, recorded_at and redactions, and detail (redacted), when the event recorded one. An event with no recorded detail omits the detail key; the contract does not list detail as required. redactions is always a JSON array, [] when the writer scrubbed nothing, as the contract declares it a non-nullable array. v1.6.0: through 1.5.0 this constraint listed detail unconditionally, which neither the contract nor the handler ever promised (reported with OW-88); and the handler sent redactions as null for an event with nothing scrubbed (CP bugs/OW-OW-181).'
       type: technical
       enforcement: error
     - id: C-06
@@ -415,9 +415,7 @@ spec:
         id, correlation_id, action, severity, actor_type, occurred_at,
         recorded_at, detail and redactions with the stored values and the
         contract's JSON types. An event with no recorded detail is covered
-        by AC-33. An event stored with no redactions is outside this case:
-        the handler sends redactions as null for it, an open question
-        reported with OW-88.
+        by AC-33. An event with nothing scrubbed is covered by AC-34.
       priority: critical
       references_constraints: [C-05]
       inputs:
@@ -1505,3 +1503,68 @@ spec:
           item_count: 1
         absent:
           - items[0].detail
+    - id: AC-34
+      description: >
+        v1.6.0 (CP bugs/OW-OW-181). For an event the audit writer scrubbed
+        nothing from, redactions is an empty JSON array, never null, both
+        in GET /api/v1/audit/events (getAuditEvents) and in the JSON
+        export (getAuditEventsExport, format=json). The cases cover an event
+        whose detail has no sensitive key and an event with no detail;
+        the writer's Redact returns no names for both, and the column is
+        stored NULL.
+      priority: high
+      references_constraints: [C-05]
+      inputs:
+        operations: [getAuditEvents, getAuditEventsExport]
+        request:
+          getAuditEvents:
+            method: GET
+            path: /api/v1/audit/events
+            query:
+              correlation_id: $event.correlation_id
+          getAuditEventsExport:
+            method: GET
+            path: /api/v1/audit/events/export
+            query:
+              format: json
+              correlation_id: $event.correlation_id
+          credentials: openwatch_session cookie of the seeded auditor fixture user
+        caller:
+          role: auditor
+          permissions: ["audit:read", "audit:export"]
+        cases:
+          no_sensitive_key:
+            event:
+              written_by: audit.EmitSync, the audit writer's redact-then-insert path
+              action: auth.login.success
+              actor_type: user
+              actor_id: u-3401
+              correlation_id: fixture-corr-unscrubbed-plain
+              detail:
+                method: password
+          no_detail:
+            event:
+              written_by: audit.EmitSync, the audit writer's redact-then-insert path
+              action: auth.login.success
+              actor_type: user
+              actor_id: u-3402
+              correlation_id: fixture-corr-unscrubbed-nodetail
+              detail: not set
+      expected_output:
+        getAuditEvents:
+          status: 200
+          schema: AuditEventsPage
+          content_type: application/json
+          body:
+            item_count: 1
+            items:
+              - correlation_id: $event.correlation_id
+                redactions: []
+        getAuditEventsExport:
+          status: 200
+          content_type: application/json
+          body:
+            element_count: 1
+            elements:
+              - correlation_id: $event.correlation_id
+                redactions: []

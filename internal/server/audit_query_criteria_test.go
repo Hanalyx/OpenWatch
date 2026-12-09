@@ -4,6 +4,7 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"net/http"
 	neturl "net/url"
@@ -224,6 +225,82 @@ func TestAPI_AuditEvents_ItemWithoutDetailOmitsKey(t *testing.T) {
 				if _, present := it["redactions"]; !present {
 					t.Errorf("item.redactions is absent; C-05 requires it on every item")
 				}
+			})
+		}
+	})
+}
+
+// wantEmptyRedactions checks one decoded item's redactions is a JSON array
+// with no entries. It prints the JSON kind only, never a value.
+func wantEmptyRedactions(t *testing.T, what string, it map[string]any) {
+	t.Helper()
+	r, present := it["redactions"]
+	if !present {
+		t.Errorf("%s: item.redactions is absent, want []", what)
+		return
+	}
+	arr, ok := r.([]any)
+	if !ok {
+		t.Errorf("%s: item.redactions is %s, want []", what, jsonKind(r))
+		return
+	}
+	if len(arr) != 0 {
+		t.Errorf("%s: item.redactions has %d entries, want []", what, len(arr))
+	}
+}
+
+// @ac AC-34
+// api-audit-events-query/AC-34 (v1.6.0, CP bugs/OW-OW-181): an event the
+// writer scrubbed nothing from carries redactions [], never null, in the
+// list and in the JSON export.
+func TestAPI_AuditEvents_UnscrubbedEventRedactionsEmptyArray(t *testing.T) {
+	t.Run("api-audit-events-query/AC-34", func(t *testing.T) {
+		url, pool := freshAPIServer(t)
+		clearAuditEvents(t, pool)
+		plain, err := json.Marshal(map[string]any{"method": "password"})
+		if err != nil {
+			t.Fatal("marshal fixture detail")
+		}
+		emitAuditEventSync(t, "fixture-corr-unscrubbed-plain", audit.AuthLoginSuccess,
+			audit.Event{ActorType: "user", ActorID: "u-3401", Detail: plain})
+		emitAuditEventSync(t, "fixture-corr-unscrubbed-nodetail", audit.AuthLoginSuccess,
+			audit.Event{ActorType: "user", ActorID: "u-3402"})
+		for _, tc := range []struct{ name, corr string }{
+			{"no_sensitive_key", "fixture-corr-unscrubbed-plain"},
+			{"no_detail", "fixture-corr-unscrubbed-nodetail"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				items, _ := auditPage(t, url, auth.RoleAuditor, "correlation_id="+tc.corr)
+				if len(items) != 1 {
+					t.Fatalf("getAuditEvents: %d items, want 1", len(items))
+				}
+				if got, _ := items[0]["correlation_id"].(string); got != tc.corr {
+					t.Errorf("getAuditEvents: item.correlation_id is not %s", tc.corr)
+				}
+				wantEmptyRedactions(t, "getAuditEvents", items[0])
+				if tc.name == "no_sensitive_key" {
+					if d, ok := items[0]["detail"].(map[string]any); !ok || len(d) != 1 || d["method"] != "password" {
+						t.Errorf("getAuditEvents: item.detail is not exactly method: password")
+					}
+				}
+
+				const what = "getAuditEventsExport format=json"
+				resp, body := exportAs(t, url, auth.RoleAuditor, "format=json&correlation_id="+tc.corr)
+				if resp.StatusCode != http.StatusOK {
+					t.Fatalf("%s: status = %d, want 200", what, resp.StatusCode)
+				}
+				wantMediaType(t, what, resp, "application/json")
+				var arr []map[string]any
+				if err := json.Unmarshal(body, &arr); err != nil {
+					t.Fatalf("%s: body is not a JSON array of objects", what)
+				}
+				if len(arr) != 1 {
+					t.Fatalf("%s: %d elements, want 1", what, len(arr))
+				}
+				if got, _ := arr[0]["correlation_id"].(string); got != tc.corr {
+					t.Errorf("%s: element.correlation_id is not %s", what, tc.corr)
+				}
+				wantEmptyRedactions(t, what, arr[0])
 			})
 		}
 	})

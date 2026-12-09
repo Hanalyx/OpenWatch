@@ -700,6 +700,12 @@ WHERE 1=1
 				ev.Detail = &d
 			}
 		}
+		// The column is NULL when the writer scrubbed nothing; the contract
+		// declares redactions a non-nullable array, so send [] rather than
+		// null (spec api-audit-events-query C-05/AC-34, CP bugs/OW-OW-181).
+		if redactions == nil {
+			redactions = []string{}
+		}
 		ev.Redactions = &redactions
 		out = append(out, ev)
 	}
