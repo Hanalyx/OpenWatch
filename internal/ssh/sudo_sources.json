@@ -4,12 +4,12 @@
       "kind": "openwatch",
       "version": "",
       "module_h1": "",
-      "commit": "f8b3cc78fd78e65692f5b8369f149fdb2c54a54d",
-      "pin": "openwatch:f8b3cc78fd78e65692f5b8369f149fdb2c54a54d:commands-sha256:fe83aea2298b6bc36a9aa857d138a8be1b2b68c716f588a49ee8c5ba9c59e98e",
+      "commit": "687493e58ae89555093d057ad7625636c8a4e84a",
+      "pin": "openwatch:687493e58ae89555093d057ad7625636c8a4e84a:commands-sha256:07f72bc7766f58cc8959a1dc8ab13a84cf804f54868bdac3f1769aa2d49ee38f",
       "files": [
         {
           "path": "api/openapi.yaml",
-          "sha256": "a11040c290d8586c25fd8be8171a3e60f8891afb152fe57864cdadbaaa3c51b0"
+          "sha256": "1aacc4979daab9dfed9e2261ff1d759a60fe36e3cace37595ed6e965ce24957f"
         },
         {
           "path": "cmd/openwatch/keyring_cmd.go",
@@ -237,7 +237,7 @@
         },
         {
           "path": "internal/kensa/remediatefunc.go",
-          "sha256": "89fd941a616b99a11c458d77c502d86ecf9edbf6c4490fbd2905e321a0bebcf6"
+          "sha256": "1b55f2960c2f8a7ee989909394fb3d8a36243bfef8fbe276a3ea20f85276b818"
         },
         {
           "path": "internal/kensa/scanfunc.go",
@@ -365,7 +365,7 @@
         },
         {
           "path": "internal/remediation/types.go",
-          "sha256": "730bbc3355b32be9d1b71bddafce8e2e47637b5c78231cd4bdc572b16017c487"
+          "sha256": "39d7e4a3cd400eeb71e6c9249c3e2036eb7e0dde8effea722a247984fb96250a"
         },
         {
           "path": "internal/retention/policy.go",
@@ -373,7 +373,7 @@
         },
         {
           "path": "internal/server/api/server.gen.go",
-          "sha256": "c1dd537296c6e2d55eebba2c5f1d4b6fc08e05d49b2bc1bd3570fd4c870890fd"
+          "sha256": "31a290160dc6a79eab0671d3b3bbee580c84b5e204231c536a702c1dcf9012c5"
         },
         {
           "path": "internal/server/handlers.go",
