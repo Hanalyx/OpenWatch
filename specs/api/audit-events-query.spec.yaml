@@ -8,7 +8,15 @@ spec:
   # bugs/OW-056, reproduced 2026-09-19). Founder decision 2026-09-19: the
   # registry is the intent. viewer and ops_lead lose the export route and
   # keep the list. AC-16 is new; C-08 and AC-13 say audit:export.
-  version: "1.5.0"
+  #
+  # Version 1.6.0 (was 1.5.0). Minor: a JSON export whose filter matches no
+  # event returns the empty array [], never the literal null (CP
+  # bugs/OW-OW-166, tracker OW-88). AC-13 is narrowed to the JSON body's
+  # top-level array and carries concrete inputs and expected_output. AC-18
+  # is new: an empty CSV export keeps its header row. AC-19 carries the
+  # CSV, resource-filter and anonymous outcomes AC-13 held through 1.5.0,
+  # unchanged.
+  version: "1.6.0"
   status: approved
   tier: 2
 
@@ -110,9 +118,55 @@ spec:
       priority: high
       references_constraints: [C-07]
     - id: AC-13
-      description: 'v1.3.0 — GET /api/v1/audit/events/export (default csv) returns 200 with Content-Type text/csv and a Content-Disposition attachment; the body has the header row occurred_at,action,message,... and a data row whose message cell is the readable sentence (e.g. "alice@example.com created a host"), not the raw action code. ?format=json returns Content-Type application/json with the AuditEvent array. The resource_type/resource_id filters scope the export to one resource. An anonymous caller is denied (401/403) before any export. v1.4.0: the caller in this criterion holds audit:export (auditor).'
+      description: >
+        v1.6.0 - GET /api/v1/audit/events/export?format=json
+        (getAuditEventsExport) called by an auditor, who holds audit:export,
+        returns 200 with media type application/json, a Content-Disposition
+        attachment, and a body whose top-level JSON value is an array
+        holding exactly the events the filter matches. A filter that
+        matches no event yields the empty array [], never the literal null
+        (CP bugs/OW-OW-166). A filter that matches one seeded event yields
+        an array of that one event. Through 1.5.0 this criterion also held
+        the CSV, resource-filter and anonymous outcomes, now AC-19.
       priority: high
       references_constraints: [C-08]
+      inputs:
+        operation: getAuditEventsExport
+        request:
+          method: GET
+          path: /api/v1/audit/events/export
+          query:
+            format: json
+            action: $filter_action
+          credentials: openwatch_session cookie of the seeded auditor fixture user
+        caller:
+          role: auditor
+          permission: audit:export
+        unrelated_event:
+          action: fixture.export.unrelated
+          id:
+            generated: audit_events.id
+        cases:
+          zero_match:
+            filter_action: fixture.export.absent
+            matching_events: []
+            matching_count: 0
+          one_match:
+            filter_action: fixture.export.present
+            matching_events:
+              - action: fixture.export.present
+                id:
+                  generated: audit_events.id
+            matching_count: 1
+      expected_output:
+        status: 200
+        schema: array of AuditEvent
+        content_type: application/json
+        headers:
+          Content-Disposition: attachment
+        body_json_type: array
+        body_length: $matching_count
+        body: $matching_events
     - id: AC-14
       description: 'v1.3.1 — csvSafe prefixes a single quote to any string beginning with =, +, -, @, tab, or CR and leaves other strings (and empty) unchanged. A CSV export of an audit event whose actor_label begins with "=" (a formula-injection attempt) writes the neutralized cell (prefixed with a quote), never a bare cell starting with the formula character. Behavioral test of csvSafe + an export integration assertion.'
       priority: high
@@ -145,5 +199,43 @@ spec:
         actr_type and exports nothing; the same misspelling on GET
         /api/v1/audit/events keeps the list endpoint's lenient behavior
         (200), so the strictness is measurably confined to the export.
+      priority: high
+      references_constraints: [C-08]
+    - id: AC-18
+      description: >
+        v1.6.0 - GET /api/v1/audit/events/export?format=csv
+        (getAuditEventsExport) called by an auditor with a filter that
+        matches no event returns 200 with Content-Type
+        "text/csv; charset=utf-8", a Content-Disposition attachment, and a
+        body that is exactly the header row and its line ending, with no
+        data row.
+      priority: high
+      references_constraints: [C-08]
+      inputs:
+        operation: getAuditEventsExport
+        request:
+          method: GET
+          path: /api/v1/audit/events/export
+          query:
+            format: csv
+            action: fixture.export.absent
+          credentials: openwatch_session cookie of the seeded auditor fixture user
+        caller:
+          role: auditor
+          permission: audit:export
+        unrelated_event:
+          action: fixture.export.unrelated
+          id:
+            generated: audit_events.id
+      expected_output:
+        status: 200
+        schema: string
+        content_type: text/csv; charset=utf-8
+        headers:
+          Content-Disposition: attachment
+        body: "occurred_at,action,message,severity,actor_type,actor_label,actor_id,resource_type,resource_id,correlation_id\n"
+        data_rows: 0
+    - id: AC-19
+      description: 'v1.3.0, AC-13 through 1.5.0 and moved unchanged in 1.6.0. GET /api/v1/audit/events/export (default csv) returns 200 with Content-Type text/csv and a Content-Disposition attachment; the body has the header row occurred_at,action,message,... and a data row whose message cell is the readable sentence (e.g. "alice@example.com created a host"), not the raw action code. ?format=json returns Content-Type application/json with the AuditEvent array. The resource_type/resource_id filters scope the export to one resource. An anonymous caller is denied (401/403) before any export. v1.4.0: the caller in this criterion holds audit:export (auditor).'
       priority: high
       references_constraints: [C-08]

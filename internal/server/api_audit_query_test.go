@@ -462,12 +462,13 @@ func getAuditPage(t *testing.T, url, query string) []auditItem {
 	return page.Items
 }
 
-// @ac AC-13
-// api-audit-events-query/AC-13 (v1.3.0): the export endpoint streams the
-// filtered trail as a CSV (default) or JSON attachment with the readable
-// message column, scoped by the resource filters, audit:read gated.
+// @ac AC-19
+// api-audit-events-query/AC-19 (v1.3.0, AC-13 through 1.5.0): the export
+// endpoint streams the filtered trail as a CSV (default) or JSON attachment
+// with the readable message column, scoped by the resource filters, and
+// denies an anonymous caller.
 func TestAPI_AuditEvents_Export(t *testing.T) {
-	t.Run("api-audit-events-query/AC-13", func(t *testing.T) {
+	t.Run("api-audit-events-query/AC-19", func(t *testing.T) {
 		url, pool := freshAPIServer(t)
 		ctx := context.Background()
 		host := uuid.Must(uuid.NewV7()).String()
