@@ -8,6 +8,7 @@
 //	AC-11  TestOutcome_UnknownStatusFailsClosed
 //	AC-19  TestOutcome_KensaRefusedIsNotApplied
 //	AC-20  TestOutcome_RefusedWithHostChangedEscalates
+//	AC-21  TestOutcome_HeldHostErroredStaysFailed
 package remediation
 
 import (
@@ -359,6 +360,72 @@ func TestOutcome_RefusedWithHostChangedEscalates(t *testing.T) {
 			if p := phaseResult(c.txn); p != "partially_applied" {
 				t.Errorf("%s: phase_result = %q, want %q", c.name, p, "partially_applied")
 			}
+		}
+	})
+}
+
+// heldHostRoute is a fixture for the text Kensa puts in Error when it refuses
+// new work because another transaction on the host is unfinished (KN-359,
+// Kensa 4623e651). Only its passage into the reason is asserted, never its
+// wording.
+const heldHostRoute = "host web-07 holds unfinished transaction 0193a5c2-0000-7000-8000-000000000359: " +
+	"run `kensa recover --host web-07` to finish it before new work"
+
+// heldHostTxn is the held-host refusal as Kensa reports it: errored,
+// HostUnchanged true, the route in Error, no steps, no pre-states, and an
+// unsigned errored envelope.
+func heldHostTxn() ExecTxn {
+	id := uuid.Must(uuid.Parse("0193a5c2-0000-7000-8000-000000000421"))
+	env := []byte(`{"transaction_id":"` + id.String() + `","decision":"errored"}`)
+	return ExecTxn{
+		TxnID:         id,
+		Status:        "errored",
+		HostUnchanged: true,
+		Err:           heldHostRoute,
+		Evidence:      env,
+		EnvelopeRaw:   env,
+	}
+}
+
+// @ac AC-21
+// AC-21: a held host is a failure, not a refusal. Kensa refuses new work on a
+// host that holds an unfinished transaction, and reports it as errored with
+// HostUnchanged=true. That is the same HostUnchanged value as `refused`, and
+// the operator has real work to do (finish the other transaction), so it must
+// stay failed, raise the failure notification, and carry Kensa's route as the
+// reason. If the refused mapping ever widened to "HostUnchanged means
+// not_applied", a held host would read as a neutral Not applied and the
+// unfinished transaction would sit unnoticed.
+func TestOutcome_HeldHostErroredStaysFailed(t *testing.T) {
+	t.Run("api-remediation/AC-21", func(t *testing.T) {
+		held := heldHostTxn()
+
+		got, known := OutcomeOf(held)
+		if !known {
+			t.Error("errored must be a recognized Kensa status")
+		}
+		if got != StatusFailed {
+			t.Errorf("held-host errored mapped to %q, want %q", got, StatusFailed)
+		}
+		if got == StatusNotApplied {
+			t.Error("a held host must not read as not_applied: the operator has a transaction to finish")
+		}
+		if got.HostMutated() {
+			t.Error("a held host was not touched; it must not report a mutation")
+		}
+		if got.RollbackEligible() {
+			t.Error("a held-host refusal must not offer a rollback")
+		}
+		if p := phaseResult(held); p != "skipped" {
+			t.Errorf("phase_result = %q, want %q", p, "skipped")
+		}
+
+		final, reason := rollUpOutcome(context.Background(), []ExecTxn{held})
+		if final != StatusFailed {
+			t.Errorf("roll-up = %q, want %q", final, StatusFailed)
+		}
+		if reason != heldHostRoute {
+			t.Error("roll-up reason is not Kensa's route text; the operator loses the command that unblocks the host")
 		}
 	})
 }

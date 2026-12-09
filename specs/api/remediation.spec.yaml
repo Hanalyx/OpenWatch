@@ -419,3 +419,51 @@ spec:
         request_status: partially_applied
         rollback_eligible: false
         phase_result: partially_applied
+    - id: AC-21
+      description: >
+        v1.9.0 - a held host is a failure, not a refusal. Kensa refuses new
+        work on a host that holds an unfinished transaction (KN-359) and
+        reports it as errored with HostUnchanged=true, the route to finish the
+        other transaction in Error, no steps, no pre-states and an unsigned
+        errored envelope. HostUnchanged=true is also what refused carries, and
+        the refused mapping must never absorb this case: OutcomeOf maps it to
+        failed (recognized, not not_applied, no host mutation, no rollback),
+        phaseResult journals skipped, and the roll-up keeps Kensa's route as
+        the reason. Through the worker's execute path the request ends failed
+        with the route as its review note, exactly one remediation-failure
+        notification is raised, and no rule is flipped.
+      priority: critical
+      references_constraints: [C-09]
+      inputs:
+        route_text: "host web-07 holds unfinished transaction 0193a5c2-0000-7000-8000-000000000359: run `kensa recover --host web-07` to finish it before new work"
+        cases:
+          mapping:
+            function: remediation.OutcomeOf, Status.HostMutated, Status.RollbackEligible, remediation.phaseResult and remediation.rollUpOutcome
+            transaction:
+              txn_id: "0193a5c2-0000-7000-8000-000000000421"
+              status: errored
+              host_unchanged: true
+              err: $route_text
+              steps: none
+              pre_state: none
+              envelope_raw: '{"transaction_id":"0193a5c2-0000-7000-8000-000000000421","decision":"errored"}'
+          worker:
+            function: RemediationWorker.ProcessJob on one HMAC-signed execute job for an approved request on rule audit-sudo-log
+            executor: Kensa remediate stubbed to return one transaction with status errored, host_unchanged true, err $route_text, no steps, no pre-states
+            governance_notifier: a recorder of RemediationFailed calls
+      expected_output:
+        mapping:
+          recognized: true
+          request_status: failed
+          forbidden_request_status: not_applied
+          host_mutated: false
+          rollback_eligible: false
+          phase_result: skipped
+          roll_up_status: failed
+          roll_up_reason: $route_text
+        worker:
+          request_status: failed
+          review_note: $route_text
+          failure_notifications: [{action: execute, final_status: failed, host: the request's host, rule: audit-sudo-log}]
+          host_rule_state_row_for_rule: absent
+          job_status: completed
