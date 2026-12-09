@@ -44,9 +44,19 @@ func mintScanToken(t *testing.T, url string, role auth.RoleID) (string, uuid.UUI
 
 func postScanBearer(t *testing.T, url, bearer, hostID string) *http.Response {
 	t.Helper()
+	return postScanBearerCorr(t, url, bearer, hostID, "")
+}
+
+// postScanBearerCorr is postScanBearer with an X-Correlation-Id header
+// when corr is not empty.
+func postScanBearerCorr(t *testing.T, url, bearer, hostID, corr string) *http.Response {
+	t.Helper()
 	req, err := http.NewRequest("POST", url+"/api/v1/hosts/"+hostID+"/scans", nil)
 	if err != nil {
 		t.Fatalf("NewRequest: %v", err)
+	}
+	if corr != "" {
+		req.Header.Set("X-Correlation-Id", corr)
 	}
 	req.Header.Set("Authorization", "Bearer "+bearer)
 	req.Header.Set("Idempotency-Key", "scan-"+uuid.NewString())
@@ -103,7 +113,8 @@ func TestHostScan_TokenStarted_RecordsOwnerAsRequester(t *testing.T) {
 		raw, tokenID := mintScanToken(t, url, auth.RoleOpsLead)
 		owner := roleUserIDs[auth.RoleAdmin]
 
-		resp := postScanBearer(t, url, raw, hostID.String())
+		const corr = "req-ow101-hs-ac08"
+		resp := postScanBearerCorr(t, url, raw, hostID.String(), corr)
 		defer resp.Body.Close()
 		if resp.StatusCode != http.StatusAccepted {
 			t.Fatalf("token-started scan = %d, want 202 (OW-097 answered 500)", resp.StatusCode)
@@ -128,8 +139,8 @@ func TestHostScan_TokenStarted_RecordsOwnerAsRequester(t *testing.T) {
 		if run.RequestedBy != nil && *run.RequestedBy == tokenID {
 			t.Errorf("requested_by is the token's own id %s; it must be the owning user", tokenID)
 		}
-		if run.CorrelationID == "" {
-			t.Error("correlation_id is empty; the run lost its request")
+		if run.CorrelationID != corr {
+			t.Error("correlation_id is not the request's; the run lost its request")
 		}
 
 		var jobs int
@@ -184,10 +195,10 @@ func TestHostScan_FailedRunRecord_LeavesNoQueuedWork(t *testing.T) {
 				raw, _ := mintScanToken(t, url, auth.RoleOpsLead)
 				resp = postScanBearer(t, url, raw, hostID.String())
 			}
+			retryable := true
+			wantErrorEnvelope(t, resp.StatusCode, decodeObject(t, resp), http.StatusInternalServerError,
+				"server.error", "server", &retryable)
 			resp.Body.Close()
-			if resp.StatusCode != http.StatusInternalServerError {
-				t.Fatalf("%s: status = %d, want 500 from the refused run insert", arm, resp.StatusCode)
-			}
 		}
 
 		// The instrument can see a job for this host: the payload carries
