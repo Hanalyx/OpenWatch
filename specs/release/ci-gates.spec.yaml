@@ -923,7 +923,7 @@ spec:
         service_image: postgres:16-alpine
         dsn_scheme: postgres
         dsn_user: openwatch
-        dsn_password_source: services.postgres.env.POSTGRES_PASSWORD
+        dsn_password_source: services.postgres.env.POSTGRES_PASSWORD  # pragma: allowlist secret (the env var name, not a value)
         dsn_database: openwatch_go_test
         dsn_host: 127.0.0.1
         dsn_port: 5432
@@ -1958,7 +1958,7 @@ spec:
           pull_request_listing_no_paths: {event: pull_request, changed: []}
           push_listing_no_paths: {event: push, changed: []}
           all_zero_push_base: {event: push, base: "0000000000000000000000000000000000000000"}
-          base_that_does_not_exist: {event: pull_request, base: 1234567890abcdef1234567890abcdef12345678}
+          base_that_does_not_exist: {event: pull_request, base: 1234567890abcdef1234567890abcdef12345678}  # pragma: allowlist secret (a made-up test SHA)
           unknown_event: {event: workflow_dispatch}
           diff_fails_after_listing_a_path: {event: pull_request, git_diff_prints: README.md, git_diff_exit_code: 1}
           match_fails: {event: pull_request, changed: [README.md], grep_exit_code: 2}
@@ -4545,15 +4545,15 @@ spec:
         fields: [blob, candidate_tag, commit, findings, fixes, id, path]
         other_top_level_keys: 0
         records_by_path:
-          .github/BRANCH_MANAGEMENT.md: {tag: v0.8.4, commit: 474d9af26e457fc6a47b5475fab87394433a687b, fix: "#930"}
-          .github/workflows/README.md: {tag: v0.8.4, commit: 474d9af26e457fc6a47b5475fab87394433a687b, fix: "#931"}
-          CONTRIBUTING.md: {tag: v0.8.6, commit: 904c69731d8c69d872aaec310d6d5c5f7461615b, fix: "#971"}
-          docs/runbooks/RELEASING.md: {tag: v0.8.6, commit: 904c69731d8c69d872aaec310d6d5c5f7461615b, fix: "#971"}
-          README.md: {tag: v0.8.6, commit: 904c69731d8c69d872aaec310d6d5c5f7461615b, fix: "#969"}
-          docs/guides/SCANNING_AND_COMPLIANCE.md: {tag: v0.8.6, commit: 904c69731d8c69d872aaec310d6d5c5f7461615b, fix: "#969"}
-          docs/guides/INSTALLATION.md: {tag: v0.8.6, commit: 904c69731d8c69d872aaec310d6d5c5f7461615b, fix: "#969"}
-          docs/guides/LINUX_DISTRIBUTION_SUPPORT.md: {tag: v0.8.6, commit: 904c69731d8c69d872aaec310d6d5c5f7461615b, fix: "#969"}
-          docs/guides/INTRODUCTION.md: {tag: v0.8.6, commit: 904c69731d8c69d872aaec310d6d5c5f7461615b, fix: "#973"}
+          .github/BRANCH_MANAGEMENT.md: {tag: v0.8.4, commit: 474d9af26e457fc6a47b5475fab87394433a687b, fix: "#930"}  # pragma: allowlist secret (public commit hash of v0.8.4)
+          .github/workflows/README.md: {tag: v0.8.4, commit: 474d9af26e457fc6a47b5475fab87394433a687b, fix: "#931"}  # pragma: allowlist secret (public commit hash of v0.8.4)
+          CONTRIBUTING.md: {tag: v0.8.6, commit: 904c69731d8c69d872aaec310d6d5c5f7461615b, fix: "#971"}  # pragma: allowlist secret (public commit hash of v0.8.6)
+          docs/runbooks/RELEASING.md: {tag: v0.8.6, commit: 904c69731d8c69d872aaec310d6d5c5f7461615b, fix: "#971"}  # pragma: allowlist secret (public commit hash of v0.8.6)
+          README.md: {tag: v0.8.6, commit: 904c69731d8c69d872aaec310d6d5c5f7461615b, fix: "#969"}  # pragma: allowlist secret (public commit hash of v0.8.6)
+          docs/guides/SCANNING_AND_COMPLIANCE.md: {tag: v0.8.6, commit: 904c69731d8c69d872aaec310d6d5c5f7461615b, fix: "#969"}  # pragma: allowlist secret (public commit hash of v0.8.6)
+          docs/guides/INSTALLATION.md: {tag: v0.8.6, commit: 904c69731d8c69d872aaec310d6d5c5f7461615b, fix: "#969"}  # pragma: allowlist secret (public commit hash of v0.8.6)
+          docs/guides/LINUX_DISTRIBUTION_SUPPORT.md: {tag: v0.8.6, commit: 904c69731d8c69d872aaec310d6d5c5f7461615b, fix: "#969"}  # pragma: allowlist secret (public commit hash of v0.8.6)
+          docs/guides/INTRODUCTION.md: {tag: v0.8.6, commit: 904c69731d8c69d872aaec310d6d5c5f7461615b, fix: "#973"}  # pragma: allowlist secret (public commit hash of v0.8.6)
     - id: AC-150
       description: >-
         v1.58.0. Each registered blob equals the blob of its path at its
