@@ -19,6 +19,16 @@ WorkingDirectory=/var/lib/openwatch
 ExecStart=/usr/bin/openwatch serve --config /etc/openwatch/openwatch.toml
 Restart=on-failure
 RestartSec=5s
+# On stop, openwatch stops claiming jobs and waits for the running ones. A
+# remediation job is not canceled, so the wait is the rest of its Kensa
+# transaction. The longest in the corpus run a full filesystem walk or hash
+# (aide --init, find /) or a package transaction, minutes to tens of
+# minutes. The default 90s would SIGKILL one mid-apply and leave an
+# interrupted transaction in Kensa's store, which holds the host and which
+# Kensa v0.14.0 refuses to migrate. 30min covers those with margin and still
+# ends a stop held by a hung command, since Kensa has no per-command timeout.
+# Spec release-package-build AC-31; runbook KENSA_REMEDIATION_STORE.md.
+TimeoutStopSec=30min
 StandardOutput=journal
 StandardError=journal
 
