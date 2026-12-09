@@ -4,8 +4,8 @@
       "kind": "openwatch",
       "version": "",
       "module_h1": "",
-      "commit": "c34cfb5e852c4d8d9fe235b46f15696c5d7d552a",
-      "pin": "openwatch:c34cfb5e852c4d8d9fe235b46f15696c5d7d552a:commands-sha256:385c1a1c3a93fcfc85a0463cc39e56216fca81afeb9ad0f2f835f2e473aee38f",
+      "commit": "f8b3cc78fd78e65692f5b8369f149fdb2c54a54d",
+      "pin": "openwatch:f8b3cc78fd78e65692f5b8369f149fdb2c54a54d:commands-sha256:fe83aea2298b6bc36a9aa857d138a8be1b2b68c716f588a49ee8c5ba9c59e98e",
       "files": [
         {
           "path": "api/openapi.yaml",
@@ -329,7 +329,7 @@
         },
         {
           "path": "internal/protectedmutation/record.go",
-          "sha256": "d412781a7cbc567203c1f0e3f828cea881db927c61ed2f206e0b1acf23712d51"
+          "sha256": "4705f3e56a25162e0e0ba4ef1998baf678d38872263b7105febb01af65d32948"
         },
         {
           "path": "internal/protectedmutation/reject.go",
@@ -533,7 +533,7 @@
         },
         {
           "path": "internal/worker/mutation_worker.go",
-          "sha256": "c476a8a7c92fb3feef286189d90310ddbe403bcdba190174075acfe458681255"
+          "sha256": "3e0d45b773158279d3dc652878fa0f5994aebf0bf7f8622c2a314358ebff971a"
         },
         {
           "path": "internal/worker/payload.go",
