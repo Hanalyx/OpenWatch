@@ -166,30 +166,147 @@ spec:
       enforcement: error
   acceptance_criteria:
     - id: AC-01
-      description: Server.Run() binds to cfg.Server.Listen and accepts HTTPS connections using TLSCert and TLSKey via GetCertificate.
+      description: >-
+        v1.7.0 concrete form. Server.Run binds to cfg.Server.Listen and
+        accepts HTTPS connections through GetCertificate: a GET over TLS to
+        a registered route returns that route's 204, and the certificate the
+        handshake presents is byte-identical to the one in
+        cfg.Server.TLSCert. Canceling Run's context then makes Run return
+        nil.
       priority: critical
       references_constraints: [C-01]
+      inputs:
+        config:
+          server:
+            listen: {generated: test.free_loopback_address}
+            tls_cert: {generated: test.self_signed_certificate}
+            tls_key: {generated: test.self_signed_certificate_key}
+        route: GET /probe, which answers 204
+        request:
+          method: GET
+          path: /probe
+          scheme: https
+          credentials: none
+      expected_output:
+        status: 204
+        tls:
+          peer_certificate: $config.server.tls_cert
+        run_returns_after_cancel: nil
     - id: AC-02
-      description: http.Server constructed with ReadHeaderTimeout=10s, ReadTimeout=30s, WriteTimeout=60s, IdleTimeout=120s, MaxHeaderBytes=65536.
+      description: >-
+        v1.7.0 concrete form. The http.Server that New builds from
+        config.Defaults() has ReadHeaderTimeout 10s, ReadTimeout 30s,
+        WriteTimeout 60s, IdleTimeout 120s and MaxHeaderBytes 65536.
       priority: critical
       references_constraints: [C-03, C-04, C-05, C-06, C-07]
+      inputs:
+        config: config.Defaults()
+        construct: server.New(config, nil)
+      expected_output:
+        http_server:
+          ReadHeaderTimeout: 10s
+          ReadTimeout: 30s
+          WriteTimeout: 60s
+          IdleTimeout: 120s
+          MaxHeaderBytes: 65536
     - id: AC-03
-      description: tls.Config.MinVersion is tls.VersionTLS12 (or higher); GetCertificate callback set.
+      description: >-
+        v1.7.0 concrete form. The tls.Config that New builds has MinVersion
+        tls.VersionTLS12 or higher and a GetCertificate callback.
       priority: critical
       references_constraints: [C-08]
+      inputs:
+        config: config.Defaults()
+        construct: server.New(config, nil)
+      expected_output:
+        tls_config:
+          min_version_at_least: tls.VersionTLS12
+          get_certificate: set
     - id: AC-04
-      description: GetCertificate called twice within 5-second cache window returns cached cert (one disk read).
+      description: >-
+        v1.7.0 concrete form. The certificate cache of a server built by
+        New lasts 5 seconds (C-09), and two GetCertificate calls inside the
+        window return the same cached certificate without reading the files
+        again: the cert and key files are replaced with a certificate for
+        another CN between the calls, and the second call still returns the
+        first one.
       priority: high
       references_constraints: [C-09]
+      inputs:
+        config:
+          server:
+            tls_cert: {generated: test.certificate_cn_test_1}
+            tls_key: {generated: test.certificate_cn_test_1_key}
+        construct: server.New(config, nil)
+        between_calls: the cert and key files are replaced with a certificate whose CN is test-2
+      expected_output:
+        cache_ttl: 5s
+        second_call:
+          same_certificate_as_first_call: true
+          common_name: test-1
     - id: AC-05
-      description: GetCertificate called after cache window expires re-reads from disk.
+      description: >-
+        v1.7.0 concrete form. A GetCertificate call after the cache window
+        has expired reads the files again: with a 50 ms window, files
+        replaced with a certificate for CN test-2, and an 80 ms wait, the
+        second call returns a different certificate whose CN is test-2.
       priority: high
+      references_constraints: [C-09]
+      inputs:
+        cert_files: {generated: test.certificate_cn_test_1}
+        cache_ttl: 50ms
+        between_calls: the files are replaced with a certificate whose CN is test-2, then 80 ms pass
+      expected_output:
+        second_call:
+          same_certificate_as_first_call: false
+          common_name: test-2
     - id: AC-06
-      description: Replacing cert/key files on disk causes subsequent (post-cache) handshake to present new certificate.
+      description: >-
+        v1.7.0 concrete form. Replacing the cert and key files on disk makes
+        the next TLS handshake after the cache window present the new
+        certificate. Both handshakes go through the tls.Config that New
+        builds: the first presents CN original, and after the files are
+        rotated to CN rotated and the window passes, the next presents CN
+        rotated.
       priority: critical
+      references_constraints: [C-09]
+      inputs:
+        config:
+          server:
+            tls_cert: {generated: test.certificate_cn_original}
+            tls_key: {generated: test.certificate_cn_original_key}
+        construct: server.New(config, nil), certificate cache window 50 ms
+        rotation: the files are replaced with a certificate whose CN is rotated, then 80 ms pass
+      expected_output:
+        first_handshake:
+          peer_common_name: original
+        handshake_after_rotation:
+          peer_common_name: rotated
     - id: AC-07
-      description: GetCertificate returns non-nil error if cert or key file is missing/malformed.
+      description: >-
+        v1.7.0 concrete form. GetCertificate returns a non-nil error and no
+        certificate when the cert or key file is missing or malformed,
+        including when an earlier call loaded a good pair and the files are
+        gone once the cache window has passed: there is no fallback to the
+        stale cached certificate. Five named cases.
       priority: high
+      references_constraints: [C-09]
+      inputs:
+        cache_ttl: 50ms
+        cases:
+          cert_missing:
+            files: a valid key file, and no cert file
+          key_missing:
+            files: a valid cert file, and no key file
+          cert_malformed:
+            files: a valid key file, and a cert file holding "not a certificate"
+          key_malformed:
+            files: a valid cert file, and a key file holding "not a key"
+          removed_after_a_good_load:
+            files: a valid pair, loaded once, then both removed and 80 ms passed
+      expected_output:
+        error: non-nil
+        certificate: nil
     - id: AC-08
       description: chi router has correlation.HTTPMiddleware mounted as first middleware before any handler.
       priority: critical
@@ -198,11 +315,58 @@ spec:
       description: GET to any path returns a response carrying an X-Correlation-Id header (req- prefix when no client header).
       priority: critical
     - id: AC-10
-      description: HTTP request during ctx cancellation is either served to completion or rejected cleanly; no panic.
+      description: >-
+        v1.7.0 concrete form. A GET in flight when Run's context is canceled
+        is either served to completion with 200 or rejected cleanly with a
+        closed connection, within 3 seconds, and Run then returns nil within
+        5 seconds without a panic. The request is in flight: the test
+        cancels only once the handler has signaled that it started.
       priority: high
+      inputs:
+        config:
+          server:
+            listen: {generated: test.free_loopback_address}
+            tls_cert: {generated: test.self_signed_certificate}
+            tls_key: {generated: test.self_signed_certificate_key}
+        route: GET /slow, which sleeps 100 ms and answers 200
+        request:
+          method: GET
+          path: /slow
+          scheme: https
+          credentials: none
+        cancel: after the handler has started
+      expected_output:
+        in_flight_request:
+          one_of:
+            - status: 200
+            - transport_error: connection closed
+          within: 3s
+        run_returns: nil
+        run_returns_within: 5s
     - id: AC-11
-      description: Run returns the first non-nil error from ListenAndServeTLS that is not http.ErrServerClosed.
+      description: >-
+        v1.7.0 concrete form. When ListenAndServeTLS fails, Run returns that
+        error, not http.ErrServerClosed, and returns it at once rather than
+        when its context ends. Two named cases: the listen address is
+        already in use, and the certificate file is missing.
       priority: medium
+      inputs:
+        run_context_timeout: 5s
+        cases:
+          address_in_use:
+            listen: an address another listener holds
+            tls_cert: {generated: test.self_signed_certificate}
+            wraps: syscall.EADDRINUSE
+          cert_file_missing:
+            listen: {generated: test.free_loopback_address}
+            tls_cert: a path with no file
+            wraps: fs.ErrNotExist
+      expected_output:
+        run_error:
+          not_nil: true
+          is_http_err_server_closed: false
+          wraps: $case.wraps
+        returned_before_context_ended: true
     - id: AC-12
       description: GET / returns the embedded SPA index.html with a 200 status and a text/html content type.
       priority: high
@@ -253,9 +417,30 @@ spec:
         With an SSE stream open through the real events handler on a running
         TLS server, canceling Run's context makes Run return nil within 5
         seconds, and the client's stream ends. A plain request in flight at
-        the same moment is still served to completion with 200.
+        the same moment is still served to completion with 200. Concrete
+        form in v1.7.0.
       priority: high
       references_constraints: [C-16]
+      inputs:
+        config:
+          server:
+            listen: {generated: test.free_loopback_address}
+            tls_cert: {generated: test.self_signed_certificate}
+            tls_key: {generated: test.self_signed_certificate_key}
+        event_bus: eventbus.NewBus()
+        sse_stream:
+          request: GET /sse-probe?topics=host.changed through GetEventsStream as an admin
+          status: 200
+          content_type: text/event-stream
+        in_flight_request:
+          request: GET /slow, which answers 200 after 500 ms, or 503 if its request context ends first
+          cancel: after the handler has started
+      expected_output:
+        run_returns: nil
+        run_returns_within: 5s
+        sse_stream_ended_within_after_run: 1s
+        in_flight_request:
+          status: 200
     - id: AC-22
       description: >-
         v1.7.0 - An anonymous POST /api/v1/auth/login (postAuthLogin) whose
