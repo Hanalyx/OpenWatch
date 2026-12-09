@@ -15,6 +15,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Hanalyx/openwatch/internal/isotree"
 	"github.com/Hanalyx/openwatch/internal/specfixture"
 )
 
@@ -94,7 +95,8 @@ func TestNoComplianceArithmeticOutsideScoringPackage(t *testing.T) {
 		}
 		exp.EmptyList("registry_entries_without_reason")
 
-		found := scanForArithmetic(t, scopes, fields, tsFields, excluded)
+		repoRoot := filepath.Join("..", "..")
+		found := scanForArithmetic(t, repoRoot, scopes, fields, tsFields, excluded)
 
 		// Every named operand form must be one this guard can see. A rule that
 		// matches bare identifiers only misses two of the four shapes that were
@@ -174,24 +176,28 @@ func TestNoComplianceArithmeticOutsideScoringPackage(t *testing.T) {
 		if len(plants) != wantN || len(wantFiles) != wantN {
 			t.Fatalf("fixture plants %d files but expects %d detected", len(plants), wantN)
 		}
+		//
+		// Planted in a PRIVATE COPY of the scanned scope, never the checkout.
+		// Writing them into the live tree raced the corpus guard, which walks
+		// the same tree from another package's test process: it listed
+		// internal/server/x_fixture.go and then failed to open it once this
+		// test had removed it (CP bugs/OW-OW-188, the OW-036 race again). The
+		// copy lives under t.TempDir(), so no other walk can see it and nothing
+		// is left behind if this test dies.
+		copyRoot := isotree.Copy(t, repoRoot, scopes...)
 		var detected []string
 		for _, p := range plants {
 			rel, expr := p.Str("file"), p.Str("expr")
 			p.AllConsumed()
-			path := filepath.Join("..", "..", rel)
-			body := plantedBody(rel, expr)
-			if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
-				t.Fatalf("plant %s: %v", rel, err)
+			plantExclusive(t, filepath.Join(copyRoot, rel), plantedBody(rel, expr))
+			// The checkout must not hold the fixture. This is what fails if
+			// the planting is ever pointed back at the live tree.
+			if _, err := os.Stat(filepath.Join(repoRoot, rel)); err == nil {
+				t.Errorf("%s exists in the checkout; mutation fixtures belong in the private "+
+					"copy only, or a concurrent tree walk can list and lose them", rel)
 			}
-			// Removed even if an assertion below fails, so a failing run does
-			// not leave the tree dirty.
-			defer func(p string) {
-				if err := os.Remove(p); err != nil {
-					t.Errorf("remove planted fixture %s: %v", p, err)
-				}
-			}(path)
 		}
-		for _, v := range scanForArithmetic(t, scopes, fields, tsFields, excluded) {
+		for _, v := range scanForArithmetic(t, copyRoot, scopes, fields, tsFields, excluded) {
 			for _, w := range wantFiles {
 				if v.file == w {
 					detected = append(detected, w)
@@ -472,25 +478,30 @@ func stripTSNonCode(src string) string {
 	return out.String()
 }
 
-// scanForArithmetic walks the scoped trees for compliance arithmetic.
+// scanForArithmetic walks the scoped trees under root for compliance
+// arithmetic. Sites are reported relative to root, so a scan of the checkout
+// and a scan of a private copy name the same file the same way.
 //
 // excluded holds package paths to skip by EXACT directory identity, not by
 // prefix. internal/compliance is where the formula belongs, so it is excluded
 // rather than left out of the scope list; a prefix match would also silence
 // any package nested beneath it, which is how an exclusion written for one
 // package quietly grows to cover others.
-func scanForArithmetic(t *testing.T, scopes []string, fields, tsFields map[string]bool,
+func scanForArithmetic(t *testing.T, root string, scopes []string, fields, tsFields map[string]bool,
 	excluded map[string]bool) []arithSite {
 	t.Helper()
 	tsArith := tsArithFor(tsFields)
 	var out []arithSite
 	for _, dir := range scopes {
-		root := filepath.Join("..", "..", dir)
-		err := filepath.Walk(root, func(path string, info os.FileInfo, err error) error {
+		err := filepath.Walk(filepath.Join(root, dir), func(path string, info os.FileInfo, err error) error {
 			if err != nil || info.IsDir() {
 				return err
 			}
-			rel := filepath.ToSlash(strings.TrimPrefix(path, "../../"))
+			relPath, err := filepath.Rel(root, path)
+			if err != nil {
+				return err
+			}
+			rel := filepath.ToSlash(relPath)
 			if excluded[filepath.ToSlash(filepath.Dir(rel))] {
 				return nil
 			}
