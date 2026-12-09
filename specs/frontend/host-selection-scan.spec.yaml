@@ -1,0 +1,262 @@
+spec:
+  id: frontend-host-selection-scan
+  title: Host Management selected-host scan, the UI over POST /api/v1/hosts:scan
+  # 1.0.0 (OW-101): new spec. The rendered half of OW-101: select hosts in
+  # Host Management and start one ordinary scan per selected host
+  # through postHostsScan (api-host-selection-scan). frontend-hosts-list is
+  # not revised; it keeps owning the page, and this spec owns selection and
+  # the selection scan action only.
+  version: "1.0.0"
+  status: draft
+  tier: 2
+
+  context:
+    system: openwatch
+    feature: Start one scan per selected host from Host Management
+    description: >
+      Host Management carries a checkbox on every host card and table row,
+      and a select-all checkbox in each table header. For a caller with
+      host:write, ticking hosts shows a selection bar above the list with
+      the count and a Scan selected action. The action sends one POST /api/v1/hosts:scan
+      with the selected host ids in the order the page shows them and an
+      Idempotency-Key minted for that submit. The answer is 207 with one
+      outcome per host, and the page lists each host with its outcome:
+      queued with the new scan id, already active naming the queued or
+      running run, or not available for a host the server did not find.
+      A request that did not complete (no response, or a 5xx) offers a
+      Retry that resends the identical body with the identical key, so the
+      server replays its stored answer and no host is queued twice. Only
+      hosts the current search and filters show are sent; a ticked host
+      that a filter hides is dropped from the selection. Scanning is
+      not a tier axis, so no license or entitlement check is made.
+    related_specs:
+      - api-host-selection-scan
+      - api-host-scan
+      - frontend-hosts-list
+      - system-idempotency
+      - system-rbac
+
+  objective:
+    summary: >
+      A Community operator with host:write ticks hosts in Host
+      Management, presses Scan selected, and sees one result per
+      selected host. A retry of the same submit cannot queue a host twice,
+      a selection over 100 hosts cannot be sent, and a caller without
+      host:write sees no selection control at all.
+    scope:
+      includes:
+        - Card, row and select-all checkboxes in Host Management
+        - The selection bar with count, Scan selected and Clear selection
+        - One POST /api/v1/hosts:scan per submit, with an Idempotency-Key
+        - Retry of a submit that did not complete, with the same key and body
+        - The per-host result list for queued, already_active and not_found
+        - The whole-request answers 403 and other 4xx
+        - Hiding the selection controls without host:write
+      excludes:
+        - The API contract itself (api-host-selection-scan)
+        - Selections over 100 hosts and whole-fleet selection
+        - The per-host Scan buttons (frontend-hosts-list AC-13)
+        - Live progress of the queued scans (the scan.completed SSE topic)
+        - The OW-61 credential hold (a later version of api-host-selection-scan)
+
+  constraints:
+    - id: C-01
+      description: >-
+        A submit sends exactly one POST /api/v1/hosts:scan through the
+        generated openapi-fetch client, with body {host_ids} holding the
+        selected ids in page order and an Idempotency-Key header. It
+        never loops over POST /api/v1/hosts/{id}/scans and never splits a
+        selection into several requests.
+      type: technical
+      enforcement: error
+    - id: C-02
+      description: >-
+        The Idempotency-Key is minted with crypto.randomUUID() once per
+        submit. A retry of that submit resends the same key with
+        byte-identical request body; a new press of Scan selected mints a
+        new key. The server's replay contract (same caller, same key,
+        identical bytes) is what keeps a retry from queueing a host twice.
+      type: technical
+      enforcement: error
+    - id: C-03
+      description: >-
+        The card and row checkboxes, the select-all checkbox and the selection bar
+        render only for a caller whose session carries host:write, the
+        permission postHostsScan requires. This is presentation only: the
+        server enforces the permission, and a 403 it returns is shown as a
+        permission message.
+      type: security
+      enforcement: error
+    - id: C-04
+      description: >-
+        A selection of more than 100 hosts (owner decision O-2, the API's
+        maxItems) cannot be sent: Scan selected is disabled and the bar
+        says how many are selected against the limit.
+      type: business
+      enforcement: error
+    - id: C-05
+      description: >-
+        Each result row comes from one entry of the 207 body, in the order
+        the body gives, labeled from the outcome enum and the entry's own
+        scan_id and status. The page does not infer an outcome the body did
+        not state, and does not add rows for hosts the body does not name.
+      type: technical
+      enforcement: error
+    - id: C-06
+      description: >-
+        No license, feature flag or entitlement is consulted before showing
+        or sending the action.
+      type: business
+      enforcement: error
+
+  acceptance_criteria:
+    - id: AC-01
+      description: >-
+        With four hosts in the table and host:write, ticking three and
+        pressing Scan selected sends one POST /api/v1/hosts:scan whose
+        host_ids are exactly the three ticked ids in page order, with a
+        non-empty Idempotency-Key. The unticked host is not sent, and no
+        per-host scan request is made.
+      inputs:
+        hosts:
+          - {id: 11111111-1111-4111-8111-111111111111, hostname: web-01}
+          - {id: 22222222-2222-4222-8222-222222222222, hostname: web-02}
+          - {id: 33333333-3333-4333-8333-333333333333, hostname: db-01}
+          - {id: 44444444-4444-4444-8444-444444444444, hostname: db-02}
+        tick: [web-01, db-01, db-02]
+        can_write: true
+      expected_output:
+        post_count: 1
+        path: /api/v1/hosts:scan
+        host_ids:
+          - 11111111-1111-4111-8111-111111111111
+          - 33333333-3333-4333-8333-333333333333
+          - 44444444-4444-4444-8444-444444444444
+        unselected_host_absent: 22222222-2222-4222-8222-222222222222
+        idempotency_key_non_empty: true
+        per_host_scan_requests: 0
+        bar_count_text: 3 selected
+      priority: critical
+      references_constraints: [C-01, C-02, C-06]
+    - id: AC-02
+      description: >-
+        A mixed 207 is listed one row per host in the body's order, each
+        with the host's name and its outcome: queued names the new scan id,
+        already_active names the run it is reconciled to and that run's
+        status, not_found reads as not available. A summary line counts
+        each outcome.
+      inputs:
+        hosts:
+          - {id: 11111111-1111-4111-8111-111111111111, hostname: web-01}
+          - {id: 22222222-2222-4222-8222-222222222222, hostname: web-02}
+          - {id: 33333333-3333-4333-8333-333333333333, hostname: db-01}
+          - {id: 44444444-4444-4444-8444-444444444444, hostname: db-02}
+        tick: [web-01, db-01, db-02]
+        response_status: 207
+        response_results:
+          - {host_id: 11111111-1111-4111-8111-111111111111, outcome: queued,
+             scan_id: aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa, status: queued,
+             queued_at: '2026-12-09T09:00:00Z'}
+          - {host_id: 33333333-3333-4333-8333-333333333333, outcome: already_active,
+             scan_id: bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb, status: running,
+             queued_at: '2026-12-09T08:30:00Z'}
+          - {host_id: 44444444-4444-4444-8444-444444444444, outcome: not_found}
+      expected_output:
+        rows:
+          - {host: web-01, text: 'Queued as scan aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'}
+          - {host: db-01, text: 'Already running as scan bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'}
+          - {host: db-02, text: 'Not available: the host was not found or has been removed.'}
+        summary: 1 queued, 1 already active, 1 not available
+        selection_cleared: true
+      priority: critical
+      references_constraints: [C-05]
+    - id: AC-03
+      description: >-
+        When the first POST of a submit does not complete, the page says
+        so and offers Retry. Retry sends a second POST with the same
+        Idempotency-Key and the same body. When that answers 207, each
+        host is listed once. A later new press of Scan selected mints a
+        different key.
+      inputs:
+        hosts:
+          - {id: 11111111-1111-4111-8111-111111111111, hostname: web-01}
+          - {id: 22222222-2222-4222-8222-222222222222, hostname: web-02}
+          - {id: 33333333-3333-4333-8333-333333333333, hostname: db-01}
+          - {id: 44444444-4444-4444-8444-444444444444, hostname: db-02}
+        tick: [web-01, db-01, db-02]
+        first_attempt: network_failure
+        second_attempt_status: 207
+        second_attempt_results:
+          - {host_id: 11111111-1111-4111-8111-111111111111, outcome: queued,
+             scan_id: aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa, status: queued,
+             queued_at: '2026-12-09T09:00:00Z'}
+          - {host_id: 33333333-3333-4333-8333-333333333333, outcome: queued,
+             scan_id: cccccccc-cccc-4ccc-8ccc-cccccccccccc, status: queued,
+             queued_at: '2026-12-09T09:00:00Z'}
+          - {host_id: 44444444-4444-4444-8444-444444444444, outcome: queued,
+             scan_id: dddddddd-dddd-4ddd-8ddd-dddddddddddd, status: queued,
+             queued_at: '2026-12-09T09:00:00Z'}
+        then_new_submit_ticks: [web-02]
+      expected_output:
+        failure_text: The scan request did not complete. Retry sends the same request.
+        retry_post_count: 2
+        same_key_on_retry: true
+        same_body_on_retry: true
+        rows_after_retry: 3
+        each_host_listed_once: true
+        new_submit_key_differs: true
+      priority: critical
+      references_constraints: [C-02]
+    - id: AC-04
+      description: >-
+        A caller without host:write sees every host, in both the table and
+        the cards view, with no card or row checkbox, no select-all
+        checkbox and no selection bar, and the page makes no POST.
+      inputs:
+        hosts:
+          - {id: 11111111-1111-4111-8111-111111111111, hostname: web-01}
+          - {id: 22222222-2222-4222-8222-222222222222, hostname: web-02}
+          - {id: 33333333-3333-4333-8333-333333333333, hostname: db-01}
+          - {id: 44444444-4444-4444-8444-444444444444, hostname: db-02}
+        can_write: false
+        views: [table, cards]
+      expected_output:
+        hosts_rendered_per_view: 4
+        host_checkboxes: 0
+        select_all_checkboxes: 0
+        scan_selected_controls: 0
+        post_count: 0
+      priority: critical
+      references_constraints: [C-03]
+    - id: AC-05
+      description: >-
+        With 101 hosts, select-all ticks all 101; Scan selected is
+        disabled, the bar states the limit, and pressing it sends nothing.
+        Unticking one host enables it.
+      inputs:
+        host_count: 101
+        action: select_all
+      expected_output:
+        bar_count_text: 101 selected
+        limit_text: Select at most 100 hosts to scan. 101 are selected.
+        scan_selected_disabled: true
+        post_count: 0
+        enabled_after_unticking_one: true
+      priority: high
+      references_constraints: [C-04]
+    - id: AC-06
+      description: >-
+        A whole-request 403 shows a permission message, lists no host rows
+        and offers no Retry.
+      inputs:
+        hosts:
+          - {id: 11111111-1111-4111-8111-111111111111, hostname: web-01}
+          - {id: 22222222-2222-4222-8222-222222222222, hostname: web-02}
+        tick: [web-01]
+        response_status: 403
+      expected_output:
+        message: You do not have permission to start scans.
+        result_rows: 0
+        retry_offered: false
+      priority: high
+      references_constraints: [C-03]
