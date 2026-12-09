@@ -24,6 +24,7 @@ import (
 	"os/exec"
 	"os/user"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -126,6 +127,32 @@ func runOut(t *testing.T, name string, args ...string) string {
 		t.Fatalf("%s %s: %v\n%s", name, firstArg(args), err, redact(string(tail(out))))
 	}
 	return strings.TrimSpace(string(out))
+}
+
+// containerIDPattern is the full container ID docker run -d prints.
+var containerIDPattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
+
+// dockerRunDetached runs docker run -d with args and returns the new
+// container's ID, read from stdout alone. docker writes image pull progress
+// and warnings to stderr, so on a host without the image cached runOut's
+// combined output puts that text before the ID. Anything but a full ID on
+// stdout fails at once with docker's redacted stderr. Arguments are not
+// echoed.
+func dockerRunDetached(t *testing.T, args ...string) string {
+	t.Helper()
+	var stderr bytes.Buffer
+	cmd := exec.Command("docker", append([]string{"run", "-d"}, args...)...)
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("docker run: %v\n%s", err, redact(string(tail(stderr.Bytes()))))
+	}
+	id := strings.TrimSpace(string(out))
+	if !containerIDPattern.MatchString(id) {
+		t.Fatalf("docker run printed %q on stdout, not a container ID\n--- stderr\n%s",
+			redact(string(tail([]byte(id)))), redact(string(tail(stderr.Bytes()))))
+	}
+	return id
 }
 
 func firstArg(args []string) string {
@@ -329,7 +356,7 @@ func keyIDOf(t *testing.T, path string) string {
 func (l *lab) startSSHFixture() {
 	t := l.t
 	runOut(t, "docker", "build", "-q", "-t", labSSHImage, filepath.Join(l.app, "internal", "ssh", "testdata", "sshd-faillock"))
-	l.sshID = runOut(t, "docker", "run", "-d", "--rm", "-p", "127.0.0.1::22", labSSHImage)
+	l.sshID = dockerRunDetached(t, "--rm", "-p", "127.0.0.1::22", labSSHImage)
 	t.Cleanup(func() { _ = exec.Command("docker", "rm", "-f", l.sshID).Run() })
 	port := runOut(t, "docker", "port", l.sshID, "22/tcp")
 	p, err := strconv.Atoi(port[strings.LastIndex(port, ":")+1:])

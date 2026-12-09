@@ -45,7 +45,7 @@ T_TRAIL=value   # not a comment
 // use.
 func systemdBox(t *testing.T, app, bin string) string {
 	t.Helper()
-	id := runOut(t, "docker", "run", "-d", "--privileged", "--cgroupns=host",
+	id := dockerRunDetached(t, "--privileged", "--cgroupns=host",
 		"-v", "/sys/fs/cgroup:/sys/fs/cgroup:rw",
 		"-v", filepath.Join(app, "packaging", "tests", "boot-systemd.sh")+":/boot.sh:ro",
 		"-v", filepath.Join(app, "packaging", "common")+":/src:ro",

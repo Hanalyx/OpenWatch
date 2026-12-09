@@ -157,7 +157,7 @@ func newPkgBox(t *testing.T, kind, pkgDir string) *pkgBox {
 	l.client = &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{TLSClientConfig: insecureTLS()}}
 
 	image := pkgBoxImage(t, kind)
-	id := runOut(t, "docker", "run", "-d", "--network", "host",
+	id := dockerRunDetached(t, "--network", "host",
 		"-v", pkgDir+":/pkgs:ro", "-v", l.rulesDir+":/rules:ro",
 		"-v", filepath.Join(app, "packaging", "tests", "kensa-evidence-key-upgrade-container.sh")+":/t/up.sh:ro",
 		image, "sleep", "infinity")
