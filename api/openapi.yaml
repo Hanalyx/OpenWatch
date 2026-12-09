@@ -3743,10 +3743,31 @@ paths:
             application/json:
               schema: {$ref: '#/components/schemas/ErrorEnvelope'}
         '409':
-          description: A scan for this host is already queued or running
+          description: |
+            A scan for this host is already queued or running
+            (conflict.scan_active), or the Idempotency-Key was reused with
+            other request bytes (idempotency.key_reused, which carries no
+            detail). On conflict.scan_active, error.detail names the run
+            that makes the host busy, the same run postHostsScan reports
+            as already_active: the running run when there is one, else the
+            queued run with the latest queued_at.
           content:
             application/json:
-              schema: {$ref: '#/components/schemas/ErrorEnvelope'}
+              schema:
+                allOf:
+                  - {$ref: '#/components/schemas/ErrorEnvelope'}
+                  - type: object
+                    properties:
+                      error:
+                        type: object
+                        properties:
+                          detail:
+                            type: object
+                            required: [scan_id, status, queued_at]
+                            properties:
+                              scan_id: {type: string, format: uuid}
+                              status: {type: string, enum: [queued, running]}
+                              queued_at: {type: string, format: date-time}
 
   /api/v1/hosts:scan:
     post:

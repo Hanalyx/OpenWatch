@@ -56,9 +56,12 @@ type ActiveRun struct {
 }
 
 // ActiveRunsForHosts returns, per host, the run that makes it busy: a
-// running run when there is one, else the latest queued. Hosts with no
-// queued or running run are absent. Run it inside the enqueue
-// transaction, after LockHostsForEnqueue.
+// running run when there is one, even beside a newer queued run, else the
+// queued run with the latest queued_at. postHostScan's 409 detail and
+// postHostsScan's already_active entry both name this run, so the order
+// below is a contract (api-host-scan C-02, api-host-selection-scan C-05).
+// Hosts with no queued or running run are absent. Run it inside the
+// enqueue transaction, after LockHostsForEnqueue.
 func ActiveRunsForHosts(ctx context.Context, tx pgx.Tx, ids []uuid.UUID) (map[uuid.UUID]ActiveRun, error) {
 	out := map[uuid.UUID]ActiveRun{}
 	if len(ids) == 0 {

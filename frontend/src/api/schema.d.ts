@@ -9942,13 +9942,32 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description A scan for this host is already queued or running */
+            /**
+             * @description A scan for this host is already queued or running
+             *     (conflict.scan_active), or the Idempotency-Key was reused with
+             *     other request bytes (idempotency.key_reused, which carries no
+             *     detail). On conflict.scan_active, error.detail names the run
+             *     that makes the host busy, the same run postHostsScan reports
+             *     as already_active: the running run when there is one, else the
+             *     queued run with the latest queued_at.
+             */
             409: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["ErrorEnvelope"];
+                    "application/json": components["schemas"]["ErrorEnvelope"] & {
+                        error?: {
+                            detail?: {
+                                /** Format: uuid */
+                                scan_id: string;
+                                /** @enum {string} */
+                                status: "queued" | "running";
+                                /** Format: date-time */
+                                queued_at: string;
+                            };
+                        };
+                    };
                 };
             };
         };

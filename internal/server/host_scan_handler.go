@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"time"
 
 	"github.com/google/uuid"
 	openapitypes "github.com/oapi-codegen/runtime/types"
@@ -80,9 +81,17 @@ func (h *handlers) PostHostScan(
 			"host not found", false)
 		return
 	case enqueueAlreadyActive:
-		// One active run per host: 409 with the existing scan id.
-		writeError(w, http.StatusConflict, "conflict.scan_active", "client",
-			fmt.Sprintf("a scan for this host is already %s (scan_id %s)", res.Status, res.ScanID), true)
+		// One active run per host: 409 naming the run that makes the host
+		// busy, the run postHostsScan reports as already_active. detail
+		// is additive; code and message are unchanged. Spec api-host-scan
+		// C-02, AC-06.
+		writeErrorWithDetail(w, http.StatusConflict, "conflict.scan_active", "client",
+			fmt.Sprintf("a scan for this host is already %s (scan_id %s)", res.Status, res.ScanID), true,
+			map[string]any{
+				"scan_id":   res.ScanID.String(),
+				"status":    string(res.Status),
+				"queued_at": res.QueuedAt.UTC().Format(time.RFC3339Nano),
+			})
 		return
 	}
 

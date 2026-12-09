@@ -1745,6 +1745,24 @@ func (e GetComplianceExceptionsParamsStatus) Valid() bool {
 	}
 }
 
+// Defines values for PostHostScan409JSONResponseBodyErrorDetailStatus.
+const (
+	Queued  PostHostScan409JSONResponseBodyErrorDetailStatus = "queued"
+	Running PostHostScan409JSONResponseBodyErrorDetailStatus = "running"
+)
+
+// Valid indicates whether the value is a known member of the PostHostScan409JSONResponseBodyErrorDetailStatus enum.
+func (e PostHostScan409JSONResponseBodyErrorDetailStatus) Valid() bool {
+	switch e {
+	case Queued:
+		return true
+	case Running:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for GetIntelligenceEventsParamsSeverity.
 const (
 	Critical GetIntelligenceEventsParamsSeverity = "critical"
@@ -4598,6 +4616,9 @@ type GetHostExceptionsParams struct {
 type PostHostScanParams struct {
 	IdempotencyKey string `json:"Idempotency-Key"`
 }
+
+// PostHostScan409JSONResponseBodyErrorDetailStatus defines parameters for PostHostScan.
+type PostHostScan409JSONResponseBodyErrorDetailStatus string
 
 // PostHostsScanParams defines parameters for PostHostsScan.
 type PostHostsScanParams struct {
