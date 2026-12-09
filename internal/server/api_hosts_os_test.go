@@ -25,7 +25,6 @@ import (
 	"github.com/Hanalyx/openwatch/internal/db/dbtest"
 
 	"github.com/Hanalyx/openwatch/internal/auth"
-	"github.com/google/uuid"
 )
 
 // @ac AC-20
