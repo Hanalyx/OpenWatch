@@ -11,13 +11,23 @@ fine by inspection:
     that failed while printing a zeroed summary passed.
   * Its .tsx title scan was a raw regex, so a commented-out decoy carrying the
     token kept the gate green while the real test had lost it.
+
+A third false-green path was a spec file whose id specter.yaml never listed.
+Specter counts the files, so such a spec passed every stage while its criteria
+went ungated (OW-OW-189). The registry guards below run against a COPY of the
+manifest and specs/, never the real tree, so a planted file cannot race another
+test reading the tree (OW-OW-188).
 """
 
+import contextlib
 import importlib.util
+import io
 import json
 import os
+import shutil
 import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -164,7 +174,7 @@ class EveryStageIsWiredIntoMain(unittest.TestCase):
     def dispatch(self, argv):
         calls = []
         originals = {}
-        names = ("check_version", "check_annotations",
+        names = ("check_version", "check_registry", "check_annotations",
                  "check_tsx_reachability", "check_structural_coverage")
         for n in names:
             originals[n] = getattr(gate, n)
@@ -178,7 +188,7 @@ class EveryStageIsWiredIntoMain(unittest.TestCase):
 
     def test_a_full_run_calls_every_stage_exactly_once(self):
         calls = self.dispatch([])
-        for stage in ("check_version", "check_annotations",
+        for stage in ("check_version", "check_registry", "check_annotations",
                       "check_tsx_reachability", "check_structural_coverage"):
             self.assertEqual(calls.count(stage), 1,
                              f"main() called {stage} {calls.count(stage)} times; "
@@ -191,6 +201,7 @@ class EveryStageIsWiredIntoMain(unittest.TestCase):
     def test_each_named_stage_dispatches_to_itself(self):
         for stage, fn in (
             ("version", "check_version"),
+            ("registry", "check_registry"),
             ("annotations", "check_annotations"),
             ("tsx", "check_tsx_reachability"),
             ("coverage", "check_structural_coverage"),
@@ -233,6 +244,134 @@ class CollectedTitlesDoNotCrossFiles(unittest.TestCase):
                          'test("whatever", () => {});\n')
             titles = {str(a.resolve()): [f"{self.TOKEN} — real"]}
             gate.check_tsx_reachability(root=root, titles_by_file=titles)
+
+
+class RegistryMatchesSpecFiles(unittest.TestCase):
+    """Every spec file's id is listed in specter.yaml, and every listed id has a file.
+
+    Each case copies specter.yaml and specs/ into a temporary root and changes
+    only the copy. The real tree is read, never written.
+    """
+
+    DEMO_ID = "release-registry-demo"
+    DEMO_PATH = "specs/release/registry-demo.spec.yaml"
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self._tmp.name)
+        shutil.copy2(REPO / "specter.yaml", self.root / "specter.yaml")
+        shutil.copytree(REPO / "specs", self.root / "specs")
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def gate(self):
+        """Run the real stage over the copy. Return (passed, combined output)."""
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            try:
+                gate.check_registry(root=self.root)
+                passed = True
+            except SystemExit:
+                passed = False
+        return passed, out.getvalue() + err.getvalue()
+
+    def plant_spec(self, spec_id=DEMO_ID, rel=DEMO_PATH, body=None):
+        f = self.root / rel
+        f.parent.mkdir(parents=True, exist_ok=True)
+        if body is None:
+            body = f"spec:\n  id: {spec_id}\n  version: \"1.0.0\"\n"
+        f.write_text(body)
+
+    def register(self, spec_id=DEMO_ID):
+        """List an id first in the copy's default domain."""
+        m = self.root / "specter.yaml"
+        text = m.read_text()
+        anchor = "    default:\n"
+        i = text.index(anchor)
+        j = text.index("        specs:\n", i) + len("        specs:\n")
+        m.write_text(text[:j] + f"            - {spec_id}\n" + text[j:])
+
+    def test_the_copied_tree_passes(self):
+        passed, out = self.gate()
+        self.assertTrue(passed, out)
+        self.assertIn("registry matches", out)
+
+    def test_an_unregistered_spec_fails_and_is_named(self):
+        self.plant_spec()
+        passed, out = self.gate()
+        self.assertFalse(passed, "an unregistered spec file must fail the gate")
+        self.assertIn(self.DEMO_ID, out)
+        self.assertIn(self.DEMO_PATH, out)
+        self.assertIn("not registered", out)
+
+    def test_the_same_spec_passes_once_registered(self):
+        self.plant_spec()
+        self.register()
+        passed, out = self.gate()
+        self.assertTrue(passed, out)
+
+    def test_a_listed_id_with_no_file_fails_and_is_named(self):
+        self.register("release-registry-gone")
+        passed, out = self.gate()
+        self.assertFalse(passed, "a dangling registry entry must fail the gate")
+        self.assertIn("release-registry-gone", out)
+        self.assertIn("no spec file", out)
+
+    def test_every_finding_is_named_not_only_the_first(self):
+        self.plant_spec()
+        self.plant_spec("release-registry-demo-two", "specs/release/registry-demo-two.spec.yaml")
+        self.register("release-registry-gone")
+        passed, out = self.gate()
+        self.assertFalse(passed)
+        for name in (self.DEMO_ID, "release-registry-demo-two", "release-registry-gone"):
+            self.assertIn(name, out)
+
+    def test_an_id_in_a_second_domain_counts(self):
+        self.plant_spec()
+        text = (self.root / "specter.yaml").read_text()
+        i = text.index("\nsettings:")
+        extra = (f"\n    second:\n        description: a second domain\n"
+                 f"        specs:\n            - {self.DEMO_ID}")
+        (self.root / "specter.yaml").write_text(text[:i] + extra + text[i:])
+        passed, out = self.gate()
+        self.assertTrue(passed, out)
+
+    def test_a_list_outside_domains_does_not_register(self):
+        # settings.exclude is a list too. An id there is not a registration.
+        self.plant_spec()
+        m = self.root / "specter.yaml"
+        text = m.read_text()
+        anchor = "    exclude:\n"
+        self.assertIn(anchor, text)
+        m.write_text(text.replace(anchor, anchor + f"        - {self.DEMO_ID}\n", 1))
+        passed, out = self.gate()
+        self.assertFalse(passed, "an id listed outside domains must not count as registered")
+        self.assertIn(self.DEMO_ID, out)
+
+    def test_a_spec_file_without_a_readable_id_fails(self):
+        self.plant_spec(body="spec:\n  title: no id here\n")
+        passed, out = self.gate()
+        self.assertFalse(passed, "a spec file whose id cannot be read must not be skipped")
+        self.assertIn(self.DEMO_PATH, out)
+
+    def test_a_registry_read_as_empty_fails(self):
+        # A format change that leaves the parser reading nothing must fail,
+        # not report every file unregistered or, worse, nothing at all.
+        (self.root / "specter.yaml").write_text("schema_version: 1\ndomains:\n    default:\n        description: x\n")
+        shutil.rmtree(self.root / "specs")
+        (self.root / "specs").mkdir()
+        passed, out = self.gate()
+        self.assertFalse(passed)
+        self.assertIn("0 registered", out)
+
+    def test_an_inline_specs_list_is_refused(self):
+        m = self.root / "specter.yaml"
+        text = m.read_text()
+        m.write_text(text.replace("        specs:\n", f"        specs: [{self.DEMO_ID}]\n        other:\n", 1))
+        passed, out = self.gate()
+        self.assertFalse(passed)
+        self.assertIn("one `- <id>` per line", out)
 
 
 class GateIsStandardLibraryOnly(unittest.TestCase):
