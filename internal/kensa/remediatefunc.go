@@ -293,13 +293,23 @@ func makeRemediate(deps RemediateFuncDeps, corpus *corpusCache, svc remediateSer
 			}
 			return nil, classifyScanError(err), err
 		}
-		return &RemediationRunResult{
-			HostID:       hostID,
-			RuleID:       ruleID,
-			Transactions: mapTxns(res.Transactions),
-			StartedAt:    started,
-			CompletedAt:  time.Now().UTC(),
-		}, "", nil
+		return NewRemediationRunResult(hostID, ruleID, started, time.Now().UTC(), res), "", nil
+	}
+}
+
+// NewRemediationRunResult converts one Kensa remediation result into the
+// OpenWatch run shape, through the same mapTxns the production closure uses.
+// It is exported so a caller outside this package, the worker's tests above
+// all, can drive a real kensaapi result down the production path instead of
+// hand-building the already-mapped shape and skipping the mapping under test.
+func NewRemediationRunResult(hostID uuid.UUID, ruleID string, started, completed time.Time,
+	res *kensaapi.RemediationResult) *RemediationRunResult {
+	return &RemediationRunResult{
+		HostID:       hostID,
+		RuleID:       ruleID,
+		Transactions: mapTxns(res.Transactions),
+		StartedAt:    started,
+		CompletedAt:  completed,
 	}
 }
 

@@ -360,6 +360,10 @@ func rollUpOutcome(ctx context.Context, txns []ExecTxn) (Status, string) {
 
 	seen := make(map[Status]bool, len(txns))
 	reason := ""
+	// unconfirmed: an errored transaction Kensa could not prove left the host
+	// unchanged. Its error text alone would read as a plain failure, so the
+	// reason leads with the instruction to inspect the host (AC-22).
+	unconfirmed := false
 	// Already-compliant needs its own sentence. It maps to not_applied, which
 	// otherwise reads as "the engine declined" -- true but unhelpful when the
 	// actual news is that the host already satisfied the rule. Without this an
@@ -384,6 +388,9 @@ func rollUpOutcome(ctx context.Context, txns []ExecTxn) (Status, string) {
 		if reason == "" && t.Err != "" {
 			reason = t.Err
 		}
+		if t.Status == kensaErrored && !t.HostUnchanged {
+			unconfirmed = true
+		}
 	}
 
 	final := StatusFailed
@@ -401,6 +408,9 @@ func rollUpOutcome(ctx context.Context, txns []ExecTxn) (Status, string) {
 		final = StatusPartiallyApplied
 	}
 
+	if final == StatusPartiallyApplied && unconfirmed {
+		return final, withKensaNotice(unconfirmedHostReason, reason)
+	}
 	if reason == "" {
 		if final == StatusNotApplied && allAlreadyCompliant {
 			reason = "The host already satisfied this rule. Nothing was changed, " +
@@ -410,6 +420,20 @@ func rollUpOutcome(ctx context.Context, txns []ExecTxn) (Status, string) {
 		}
 	}
 	return final, reason
+}
+
+// unconfirmedHostReason leads the reason when Kensa reported an errored
+// transaction without proving the host unchanged (api-remediation AC-22).
+const unconfirmedHostReason = "Remediation did not complete, and Kensa could not confirm the host was left unchanged. Inspect this host."
+
+// withKensaNotice appends Kensa's own text to an OpenWatch sentence, so the
+// operator gets both what to do and the engine's account of why. Kensa's text
+// is presented, never parsed.
+func withKensaNotice(lead, kensaText string) string {
+	if kensaText == "" {
+		return lead
+	}
+	return lead + " Kensa reported: " + kensaText
 }
 
 // outcomeReason is the operator-facing sentence for a terminal status when the

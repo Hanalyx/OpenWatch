@@ -130,16 +130,22 @@ spec:
         changed. Every Kensa TransactionStatus maps to exactly one request
         status: committed->executed, staged->staged, rolled_back->reverted,
         recovered->reverted, partially_applied->partially_applied,
-        rollback_failed->partially_applied, errored->failed. v1.9.0 - refused
-        (Kensa v0.14.0 on, KN-OW-014: the engine declined at its first step,
-        e.g. the audit-rule duplicate-action guard) maps to not_applied when
-        HostUnchanged is true and to partially_applied when it is false.
-        HostUnchanged drives severity for refused alone: OpenWatch never
-        synthesizes a refused transaction, and Kensa's contract requires
-        HostUnchanged=true on one, so false is a contradiction from the engine
-        and escalates. For every other status HostUnchanged is evidence only,
-        because OpenWatch synthesizes errored transactions with it unset.
-        not_applied is never rollback-eligible. staged means the persist
+        rollback_failed->partially_applied. v1.9.0 - refused (Kensa v0.14.0
+        on, KN-OW-014: the engine declined at its first step, e.g. the
+        audit-rule duplicate-action guard) maps to not_applied when
+        HostUnchanged is true and to partially_applied when it is false;
+        Kensa's contract requires HostUnchanged=true on refused, so false is a
+        contradiction from the engine and escalates. v1.10.0 - errored maps to
+        failed when HostUnchanged is true and to partially_applied when it is
+        false, with a reason that tells the operator to inspect the host and
+        carries Kensa's error text. Kensa defines false as "not provably
+        unchanged" and sets true on every errored path it can prove harmless
+        (KN-359, Kensa 4623e651; also v0.12.0), and OpenWatch never
+        synthesizes an errored or refused transaction, so the value is always
+        Kensa's own. The earlier rule that HostUnchanged was evidence only for
+        errored rested on errored transactions arriving with it unset, which
+        does not happen. For every other status HostUnchanged is evidence
+        only. not_applied is never rollback-eligible. staged means the persist
         layer was written but the runtime has NOT converged: the host IS
         mutated, so the rule MUST NOT be flipped to pass in host_rule_state,
         and rollback MUST remain reachable. reverted means Kensa auto-restored
@@ -432,10 +438,11 @@ spec:
         status, marks it recognized, reports HostMutated as listed, and
         phaseResult journals the matching phase_result rather than the
         skipped catch-all. rolled_back and recovered (Kensa restored pre-state,
-        host untouched) are reverted, never failed. errored is failed whatever
-        HostUnchanged says. rollback_failed is partially_applied. v1.9.0 - the
-        refusal case moved to AC-19 and AC-20, because Kensa now reports it as
-        its own status.
+        host untouched) are reverted, never failed. errored with
+        HostUnchanged=true is failed. rollback_failed is partially_applied.
+        v1.9.0 - the refusal case moved to AC-19 and AC-20, because Kensa now
+        reports it as its own status. v1.10.0 - errored with
+        HostUnchanged=false is no longer failed and moved to AC-22.
       priority: critical
       references_constraints: [C-09]
       inputs:
@@ -447,7 +454,6 @@ spec:
           recovered: {status: recovered, host_unchanged: true, expected_status: reverted, expected_phase_result: reverted, expected_host_mutated: false}
           partially_applied: {status: partially_applied, host_unchanged: false, expected_status: partially_applied, expected_phase_result: partially_applied, expected_host_mutated: true}
           errored_host_unchanged: {status: errored, host_unchanged: true, expected_status: failed, expected_phase_result: skipped, expected_host_mutated: false}
-          errored_host_unchanged_unset: {status: errored, host_unchanged: false, expected_status: failed, expected_phase_result: skipped, expected_host_mutated: false}
           rollback_failed: {status: rollback_failed, host_unchanged: false, expected_status: partially_applied, expected_phase_result: partially_applied, expected_host_mutated: true}
       expected_output:
         recognized: true
@@ -886,3 +892,56 @@ spec:
             fault: server
             retryable: true
             human_message: planning timed out reaching the host, so its current state is unknown
+    - id: AC-22
+      description: >
+        v1.10.0 - errored with HostUnchanged=false is partially_applied. Kensa
+        defines false as "not provably unchanged" and reports it on errored
+        when the engine may have changed the host before failing, for example
+        a signing failure after apply. OutcomeOf marks it recognized and maps
+        it to partially_applied, a possible host mutation that is not
+        rollback-eligible; phaseResult journals partially_applied; and the
+        roll-up leads with the instruction to inspect the host, then appends
+        Kensa's error text when there is one. Through the worker, a real Kensa
+        result of that shape passes the production mapping (mapTxns, then
+        mapExecTxns), RecordExecution and finishExecute: the request ends
+        partially_applied with that reason as its review note, exactly one
+        remediation-failure notification is raised, no rule is flipped, and no
+        reversible transaction is offered for rollback.
+      priority: critical
+      references_constraints: [C-09]
+      inputs:
+        inspect_copy: "Remediation did not complete, and Kensa could not confirm the host was left unchanged. Inspect this host."
+        kensa_text: "audit-sudo-log: signer: key unavailable"
+        cases:
+          no_steps_with_error:
+            function: remediation.OutcomeOf, Status.HostMutated, Status.RollbackEligible, remediation.phaseResult and remediation.rollUpOutcome
+            transaction: {status: errored, host_unchanged: false, err: $kensa_text, steps: none}
+            expected_reason: "$inspect_copy Kensa reported: $kensa_text"
+          steps_with_error:
+            function: the same five
+            transaction: {status: errored, host_unchanged: false, err: $kensa_text, mechanism: file_content, steps: [{index: 0, mechanism: file_content, success: true}]}
+            expected_reason: "$inspect_copy Kensa reported: $kensa_text"
+          no_error_text:
+            function: the same five
+            transaction: {status: errored, host_unchanged: false, err: ""}
+            expected_reason: $inspect_copy
+          worker:
+            function: RemediationWorker.ProcessJob on one HMAC-signed execute job for an approved request on rule audit-sudo-log
+            executor: Kensa remediate stubbed to return kensa.NewRemediationRunResult over one kensaapi.TransactionResult with Status errored, HostUnchanged false, no steps and Error $kensa_text
+            governance_notifier: a recorder of RemediationFailed calls
+            expected_reason: "$inspect_copy Kensa reported: $kensa_text"
+      expected_output:
+        recognized: true
+        request_status: partially_applied
+        host_mutated: true
+        rollback_eligible: false
+        phase_result: partially_applied
+        roll_up_status: partially_applied
+        roll_up_reason: $expected_reason
+        worker:
+          request_status: partially_applied
+          review_note: $expected_reason
+          failure_notifications: [{action: execute, final_status: failed, host: the request's host, rule: audit-sudo-log}]
+          host_rule_state_row_for_rule: absent
+          first_reversible_txn: none
+          job_status: completed

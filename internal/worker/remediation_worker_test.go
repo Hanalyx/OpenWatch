@@ -6,17 +6,20 @@
 //	AC-07  TestRemediationWorker_Execute_Errored_Failed_NoFlip
 //	AC-07  TestRemediationWorker_HMACMismatch_DeadLettered_NoExecutorCall
 //	AC-21  TestRemediationWorker_HeldHostIsAFailureThatNotifies
+//	AC-22  TestRemediationWorker_ErroredHostNotProvenUnchangedEscalates
 
 package worker
 
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	kensaapi "github.com/Hanalyx/kensa/api"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -133,6 +136,10 @@ func fakeRemediate(status string, calls *atomic.Int64) kensa.RemediateFunc {
 				TxnID:    txnID,
 				Status:   status,
 				Evidence: ev,
+				// An errored fixture stands for a plain failure, which Kensa
+				// reports with HostUnchanged=true. Unset, it would read as
+				// "not provably unchanged" and escalate (api-remediation AC-22).
+				HostUnchanged: status == "errored",
 			}},
 		}, "", nil
 	}
@@ -576,6 +583,96 @@ func TestRemediationWorker_HeldHostIsAFailureThatNotifies(t *testing.T) {
 		}
 		if _, ok := ruleStateStatus(t, pool, hostID, ruleID); ok {
 			t.Error("host_rule_state row exists for the rule; a held host must flip nothing")
+		}
+		if js := jobStatus(t, pool, jobID); js != queue.StatusCompleted {
+			t.Errorf("job status = %q, want completed", js)
+		}
+	})
+}
+
+// @ac AC-22
+// AC-22, through the worker: a real Kensa result, errored with
+// HostUnchanged=false and no steps, goes through the production mapping
+// (mapTxns, then mapExecTxns), RecordExecution and finishExecute. The request
+// ends partially_applied with the inspect copy and Kensa's text as its review
+// note, one failure notification is raised, no rule is flipped, and no
+// rollback is offered.
+func TestRemediationWorker_ErroredHostNotProvenUnchangedEscalates(t *testing.T) {
+	t.Run("api-remediation/AC-22", func(t *testing.T) {
+		pool := freshPool(t)
+		user := seedUser(t, pool)
+		hostID := seedHost(t, pool, user)
+		const ruleID = "audit-sudo-log"
+		const kensaText = "audit-sudo-log: signer: key unavailable"
+
+		rec := &emitRecorder{}
+		svc := recordingSvc(pool, rec)
+		reqID := seedApprovedRequest(t, pool, svc, hostID, ruleID)
+
+		var calls atomic.Int64
+		unproven := func(ctx context.Context, h uuid.UUID, r string) (*kensa.RemediationRunResult, kensa.FailureReason, error) {
+			calls.Add(1)
+			now := time.Now().UTC()
+			res := &kensaapi.RemediationResult{Transactions: []kensaapi.TransactionResult{{
+				TransactionID: uuid.Must(uuid.NewV7()),
+				Status:        kensaapi.StatusErrored,
+				HostUnchanged: false,
+				StartedAt:     now,
+				FinishedAt:    now,
+				Error:         errors.New(kensaText),
+			}}}
+			return kensa.NewRemediationRunResult(h, r, now, now, res), "", nil
+		}
+		exec := kensa.NewExecutor(stubBridge{plain: []byte("x")}, rec.executorEmit()).
+			WithRemediateFunc(unproven, noopRollback())
+		key := remediationKey(t)
+		gov := &govRecorder{}
+		rw := NewRemediationWorker(RemediationConfig{
+			Pool: pool, Executor: exec, Service: svc,
+			Writer:   transactionlog.NewWriter(pool, rec.writerEmit()),
+			QueueKey: key, Emit: rec.Emit(), Governance: gov,
+		})
+
+		jobID := enqueueRemediationJob(t, pool, key, reqID, hostID, ruleID)
+		job, jobCtx, err := queue.Dequeue(context.Background(), pool)
+		if err != nil {
+			t.Fatalf("dequeue: %v", err)
+		}
+		rw.ProcessJob(jobCtx, job)
+
+		if calls.Load() != 1 {
+			t.Fatalf("remediate calls = %d, want 1", calls.Load())
+		}
+		if st := requestStatus(t, pool, reqID); st != "partially_applied" {
+			t.Errorf("request status = %q, want partially_applied", st)
+		}
+		var note string
+		if err := pool.QueryRow(context.Background(),
+			`SELECT coalesce(review_note, '') FROM remediation_requests WHERE id = $1`, reqID).Scan(&note); err != nil {
+			t.Fatalf("read review_note: %v", err)
+		}
+		const wantNote = "Remediation did not complete, and Kensa could not confirm the host was left unchanged. " +
+			"Inspect this host. Kensa reported: " + kensaText
+		if note != wantNote {
+			t.Errorf("review_note = %q, want %q", note, wantNote)
+		}
+		if len(gov.calls) != 1 || gov.calls[0] != RemediationActionExecute+"/failed" {
+			t.Errorf("failure notifications = %v, want exactly one %s/failed", gov.calls, RemediationActionExecute)
+		} else if gov.hosts[0] != hostID || gov.rules[0] != ruleID {
+			t.Error("the failure notification names a different host or rule")
+		}
+		if _, ok := ruleStateStatus(t, pool, hostID, ruleID); ok {
+			t.Error("host_rule_state row exists for the rule; an unconfirmed host must flip nothing")
+		}
+		rq, err := svc.Get(context.Background(), reqID)
+		if err != nil {
+			t.Fatalf("get request: %v", err)
+		}
+		if rq.Status.RollbackEligible() {
+			t.Error("the request offers a rollback; nothing reversible was committed")
+		}
+		if _, ok, err := svc.FirstReversibleTxn(context.Background(), reqID); err != nil || ok {
+			t.Errorf("FirstReversibleTxn = (ok %v, err %v), want no reversible transaction", ok, err)
 		}
 		if js := jobStatus(t, pool, jobID); js != queue.StatusCompleted {
 			t.Errorf("job status = %q, want completed", js)

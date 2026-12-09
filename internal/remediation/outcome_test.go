@@ -9,6 +9,7 @@
 //	AC-19  TestOutcome_KensaRefusedIsNotApplied
 //	AC-20  TestOutcome_RefusedWithHostChangedEscalates
 //	AC-21  TestOutcome_HeldHostErroredStaysFailed
+//	AC-22  TestOutcome_ErroredHostNotProvenUnchangedEscalates
 package remediation
 
 import (
@@ -98,14 +99,10 @@ func TestOutcome_RemainingKensaStatusesMapOneToOne(t *testing.T) {
 			{"recovered", true, StatusReverted, "reverted", false},
 			{"partially_applied", false, StatusPartiallyApplied, "partially_applied", true},
 
-			// errored maps the same either way. HostUnchanged is carried for
-			// evidence but does NOT drive severity: it is a bool, so false is
-			// ambiguous between "proved mutated" and "field never set", and an
-			// errored transaction synthesised for an unreachable host arrives
-			// with it unset. Escalating on that would send an operator to
-			// inspect a host nothing touched.
+			// errored that Kensa proved left the host unchanged is a plain
+			// failure. v1.10.0 - errored with HostUnchanged=false is no longer
+			// failed; it escalates, and AC-22 owns that case.
 			{"errored", true, StatusFailed, "skipped", false},
-			{"errored", false, StatusFailed, "skipped", false},
 
 			// rollback_failed: applied, then the reversal could not be
 			// machine-verified. Kensa calls this "an unconfirmed state", which
@@ -426,6 +423,65 @@ func TestOutcome_HeldHostErroredStaysFailed(t *testing.T) {
 		}
 		if reason != heldHostRoute {
 			t.Error("roll-up reason is not Kensa's route text; the operator loses the command that unblocks the host")
+		}
+	})
+}
+
+// unconfirmedHostCopy is the sentence the roll-up leads with when Kensa could
+// not prove an errored transaction left the host unchanged.
+const unconfirmedHostCopy = "Remediation did not complete, and Kensa could not confirm the host was left unchanged. Inspect this host."
+
+// @ac AC-22
+// AC-22: errored with HostUnchanged=false is partially_applied. Kensa sets
+// HostUnchanged=true on every errored path it can prove left the host alone
+// (Kensa 4623e651), and defines false as "not provably unchanged"
+// (api/transaction.go). OpenWatch never synthesizes an errored transaction, so
+// false is Kensa's own claim and it decides severity: the operator is sent to
+// inspect the host, offered no rollback, and still given Kensa's reason.
+func TestOutcome_ErroredHostNotProvenUnchangedEscalates(t *testing.T) {
+	t.Run("api-remediation/AC-22", func(t *testing.T) {
+		const kensaText = "audit-sudo-log: signer: key unavailable"
+		cases := []struct {
+			name       string
+			txn        ExecTxn
+			wantReason string
+		}{
+			{"no_steps_with_error",
+				ExecTxn{TxnID: uuid.New(), Status: "errored", HostUnchanged: false, Err: kensaText},
+				unconfirmedHostCopy + " Kensa reported: " + kensaText},
+			{"steps_with_error",
+				ExecTxn{TxnID: uuid.New(), Status: "errored", HostUnchanged: false, Err: kensaText,
+					Mechanism: "file_content",
+					Steps:     []byte(`[{"index":0,"mechanism":"file_content","success":true}]`)},
+				unconfirmedHostCopy + " Kensa reported: " + kensaText},
+			{"no_error_text",
+				ExecTxn{TxnID: uuid.New(), Status: "errored", HostUnchanged: false},
+				unconfirmedHostCopy},
+		}
+		for _, c := range cases {
+			got, known := OutcomeOf(c.txn)
+			if !known {
+				t.Errorf("%s: errored must be a recognized Kensa status", c.name)
+			}
+			if got != StatusPartiallyApplied {
+				t.Errorf("%s: mapped to %q, want %q", c.name, got, StatusPartiallyApplied)
+			}
+			if !got.HostMutated() {
+				t.Errorf("%s: a host Kensa cannot prove unchanged must count as possibly mutated", c.name)
+			}
+			if got.RollbackEligible() {
+				t.Errorf("%s: must not offer a rollback; nothing reversible was committed", c.name)
+			}
+			if p := phaseResult(c.txn); p != "partially_applied" {
+				t.Errorf("%s: phase_result = %q, want %q", c.name, p, "partially_applied")
+			}
+			final, reason := rollUpOutcome(context.Background(), []ExecTxn{c.txn})
+			if final != StatusPartiallyApplied {
+				t.Errorf("%s: roll-up = %q, want %q", c.name, final, StatusPartiallyApplied)
+			}
+			if reason != c.wantReason {
+				t.Errorf("%s: roll-up reason = %q, want %q", c.name, reason, c.wantReason)
+			}
 		}
 	})
 }
