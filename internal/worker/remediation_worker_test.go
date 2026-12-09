@@ -8,6 +8,7 @@
 //	AC-21  TestRemediationWorker_HeldHostIsAFailureThatNotifies
 //	AC-22  TestRemediationWorker_ErroredHostNotProvenUnchangedEscalates
 //	AC-23  TestRemediationWorker_CommittedWithNoticeIsASuccess
+//	AC-24  TestRemediationWorker_FailureNotificationCarriesReason
 
 package worker
 
@@ -499,15 +500,17 @@ func requestHostAndRule(t *testing.T, pool *pgxpool.Pool, id uuid.UUID) (uuid.UU
 
 // govRecorder records RemediationFailed calls.
 type govRecorder struct {
-	calls []string // "action/finalStatus"
-	hosts []uuid.UUID
-	rules []string
+	calls   []string // "action/finalStatus"
+	hosts   []uuid.UUID
+	rules   []string
+	reasons []string
 }
 
-func (g *govRecorder) RemediationFailed(_ context.Context, hostID uuid.UUID, ruleID, action, finalStatus string) error {
+func (g *govRecorder) RemediationFailed(_ context.Context, hostID uuid.UUID, ruleID, action, finalStatus, reason string) error {
 	g.calls = append(g.calls, action+"/"+finalStatus)
 	g.hosts = append(g.hosts, hostID)
 	g.rules = append(g.rules, ruleID)
+	g.reasons = append(g.reasons, reason)
 	return nil
 }
 
@@ -744,6 +747,109 @@ func TestRemediationWorker_CommittedWithNoticeIsASuccess(t *testing.T) {
 		}
 		if len(gov.calls) != 0 {
 			t.Errorf("failure notifications = %v, want none for a success", gov.calls)
+		}
+	})
+}
+
+// @ac AC-24
+// AC-24: the failure notification carries the reason the request records.
+// For an execute it is the request's review note, so a held host's
+// notification names Kensa's route, and an unconfirmed host's names the
+// instruction to inspect it. For a rollback that did not restore it is the
+// rollback's own account, including Kensa's detail.
+func TestRemediationWorker_FailureNotificationCarriesReason(t *testing.T) {
+	t.Run("api-remediation/AC-24", func(t *testing.T) {
+		execCase := func(t *testing.T, txn kensaapi.TransactionResult) (*govRecorder, string) {
+			t.Helper()
+			pool := freshPool(t)
+			hostID := seedHost(t, pool, seedUser(t, pool))
+			const ruleID = "audit-sudo-log"
+			rec := &emitRecorder{}
+			svc := recordingSvc(pool, rec)
+			reqID := seedApprovedRequest(t, pool, svc, hostID, ruleID)
+			fn := func(ctx context.Context, h uuid.UUID, r string) (*kensa.RemediationRunResult, kensa.FailureReason, error) {
+				now := time.Now().UTC()
+				txn.TransactionID = uuid.Must(uuid.NewV7())
+				txn.StartedAt, txn.FinishedAt = now, now
+				return kensa.NewRemediationRunResult(h, r, now, now,
+					&kensaapi.RemediationResult{Transactions: []kensaapi.TransactionResult{txn}}), "", nil
+			}
+			key := remediationKey(t)
+			gov := &govRecorder{}
+			rw := NewRemediationWorker(RemediationConfig{
+				Pool: pool, Service: svc, QueueKey: key, Emit: rec.Emit(), Governance: gov,
+				Executor: kensa.NewExecutor(stubBridge{plain: []byte("x")}, rec.executorEmit()).
+					WithRemediateFunc(fn, noopRollback()),
+				Writer: transactionlog.NewWriter(pool, rec.writerEmit()),
+			})
+			enqueueRemediationJob(t, pool, key, reqID, hostID, ruleID)
+			job, jobCtx, err := queue.Dequeue(context.Background(), pool)
+			if err != nil {
+				t.Fatalf("dequeue: %v", err)
+			}
+			rw.ProcessJob(jobCtx, job)
+			var note string
+			if err := pool.QueryRow(context.Background(),
+				`SELECT coalesce(review_note, '') FROM remediation_requests WHERE id = $1`, reqID).Scan(&note); err != nil {
+				t.Fatalf("read review_note: %v", err)
+			}
+			return gov, note
+		}
+
+		// Held host: Kensa's route reaches the notification verbatim.
+		gov, note := execCase(t, kensaapi.TransactionResult{
+			Status: kensaapi.StatusErrored, HostUnchanged: true, Error: errors.New(workerHeldHostRoute),
+		})
+		if len(gov.reasons) != 1 || gov.reasons[0] != workerHeldHostRoute {
+			t.Errorf("held host: notification reasons = %q, want [%q]", gov.reasons, workerHeldHostRoute)
+		}
+		if len(gov.reasons) == 1 && gov.reasons[0] != note {
+			t.Error("held host: the notification reason differs from the request's review note")
+		}
+
+		// Unconfirmed host: the inspect instruction and Kensa's text.
+		const kensaText = "audit-sudo-log: signer: key unavailable"
+		gov, _ = execCase(t, kensaapi.TransactionResult{
+			Status: kensaapi.StatusErrored, HostUnchanged: false, Error: errors.New(kensaText),
+		})
+		wantUnconfirmed := "Remediation did not complete, and Kensa could not confirm the host was left unchanged. " +
+			"Inspect this host. Kensa reported: " + kensaText
+		if len(gov.reasons) != 1 || gov.reasons[0] != wantUnconfirmed {
+			t.Errorf("unconfirmed host: notification reasons = %q, want [%q]", gov.reasons, wantUnconfirmed)
+		}
+
+		// Rollback that did not restore: its status and Kensa's detail.
+		actor := uuid.New()
+		rec, reqID, pool := runExecute(t, "committed", actor)
+		hostID, ruleID := requestHostAndRule(t, pool, reqID)
+		const restoreDetail = "restore of /etc/audit/rules.d/50-sudo.rules failed: permission denied"
+		failedRollback := func(ctx context.Context, h uuid.UUID, txnID uuid.UUID) (*kensa.RollbackRunResult, kensa.FailureReason, error) {
+			return &kensa.RollbackRunResult{Status: "failed", Err: restoreDetail}, "", nil
+		}
+		key := remediationKey(t)
+		rgov := &govRecorder{}
+		rw := NewRemediationWorker(RemediationConfig{
+			Pool: pool, Service: recordingSvc(pool, rec), QueueKey: key, Emit: rec.Emit(), Governance: rgov,
+			Executor: kensa.NewExecutor(stubBridge{plain: []byte("x")}, rec.executorEmit()).
+				WithRemediateFunc(fakeRemediate("committed", new(atomic.Int64)), failedRollback),
+			Writer: transactionlog.NewWriter(pool, rec.writerEmit()),
+		})
+		body := MarshalRemediationJob(key, RemediationPayload{
+			RequestID: reqID, HostID: hostID, RuleID: ruleID,
+			Action: RemediationActionRollback, ActorID: actor,
+		})
+		ctx := correlation.Set(context.Background(), correlation.Generate("test"))
+		if _, err := queue.Enqueue(ctx, pool, RemediationJobType, body); err != nil {
+			t.Fatalf("enqueue rollback: %v", err)
+		}
+		job, jobCtx, err := queue.Dequeue(context.Background(), pool)
+		if err != nil {
+			t.Fatalf("dequeue rollback: %v", err)
+		}
+		rw.ProcessJob(jobCtx, job)
+		wantRollback := "rollback did not restore: failed: " + restoreDetail
+		if len(rgov.reasons) != 1 || rgov.reasons[0] != wantRollback {
+			t.Errorf("rollback: notification reasons = %q, want [%q]", rgov.reasons, wantRollback)
 		}
 	})
 }

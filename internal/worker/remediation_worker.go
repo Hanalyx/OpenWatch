@@ -65,7 +65,7 @@ type RemediationWorker struct {
 // the interface to avoid importing the feed package. Best-effort at the call
 // site — a notify error never fails the job. Spec system-notifications (Slice 3).
 type GovernanceNotifier interface {
-	RemediationFailed(ctx context.Context, hostID uuid.UUID, ruleID, action, finalStatus string) error
+	RemediationFailed(ctx context.Context, hostID uuid.UUID, ruleID, action, finalStatus, reason string) error
 }
 
 // RemediationConfig is the constructor bundle. All fields except Bus/Clock/Emit
@@ -110,12 +110,15 @@ func NewRemediationWorker(cfg RemediationConfig) *RemediationWorker {
 
 // notifyRemediationFailed fans a terminal-failure notification to the operators
 // who can act (remediation:execute holders). Best-effort + nil-safe: a notify
-// error is logged, never propagated.
-func (w *RemediationWorker) notifyRemediationFailed(ctx context.Context, hostID uuid.UUID, ruleID, action string) {
+// error is logged, never propagated. reason is what the request records about
+// the failure (the review note for an execute, the rollback's own account for
+// a rollback), so the notification names why without the operator opening the
+// request; it is presented, never parsed (api-remediation AC-24).
+func (w *RemediationWorker) notifyRemediationFailed(ctx context.Context, hostID uuid.UUID, ruleID, action, reason string) {
 	if w.gov == nil {
 		return
 	}
-	if err := w.gov.RemediationFailed(ctx, hostID, ruleID, action, "failed"); err != nil {
+	if err := w.gov.RemediationFailed(ctx, hostID, ruleID, action, "failed", reason); err != nil {
 		slog.WarnContext(ctx, "remediation failure notification failed",
 			slog.String("host_id", hostID.String()),
 			slog.String("rule_id", ruleID),
@@ -329,7 +332,7 @@ func (w *RemediationWorker) finishExecuteWith(ctx context.Context, j *queue.Job,
 	// not an alert either: it succeeded, it just needs a reboot.
 	// api-remediation AC-10.
 	if final.Status == remediation.StatusFailed || final.Status == remediation.StatusPartiallyApplied {
-		w.notifyRemediationFailed(ctx, final.HostID, final.RuleID, RemediationActionExecute)
+		w.notifyRemediationFailed(ctx, final.HostID, final.RuleID, RemediationActionExecute, final.ReviewNote)
 	}
 
 	if err := queue.Complete(ctx, w.pool, j.ID); err != nil {
@@ -443,9 +446,11 @@ func (w *RemediationWorker) processRollback(ctx context.Context, j *queue.Job, p
 	detail := status
 	if rbErr != nil {
 		detail = rbErr.Error()
+	} else if res != nil && res.Err != "" {
+		detail = status + ": " + res.Err
 	}
 	_ = queue.Fail(ctx, w.pool, j.ID, "rollback did not restore: "+detail)
-	w.notifyRemediationFailed(ctx, p.HostID, p.RuleID, RemediationActionRollback)
+	w.notifyRemediationFailed(ctx, p.HostID, p.RuleID, RemediationActionRollback, "rollback did not restore: "+detail)
 }
 
 // flipRuleToPass writes a single-rule transaction-log batch marking p.RuleID

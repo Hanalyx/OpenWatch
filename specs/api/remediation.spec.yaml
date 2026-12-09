@@ -989,3 +989,37 @@ spec:
           review_note: $expected_reason
           host_rule_state_for_rule: pass
           failure_notifications: []
+    - id: AC-24
+      description: >
+        v1.10.0 - the remediation-failure notification carries the reason the
+        request records. For an execute that ends failed or
+        partially_applied it is the request's review note, so a held host's
+        notification names Kensa's route and an unconfirmed host's names the
+        instruction to inspect it. For a rollback that did not restore it is
+        "rollback did not restore: " and the rollback status, followed by
+        ": " and Kensa's detail when Kensa gave one. One notification per
+        attempt; repeats are not suppressed (Kensa A1 or A2 first).
+      priority: high
+      references_constraints: [C-08, C-09]
+      inputs:
+        function: RemediationWorker.ProcessJob with a recorder of GovernanceNotifier.RemediationFailed calls
+        route_text: "host web-07 holds unfinished transaction 0193a5c2-0000-7000-8000-000000000359: run `kensa recover --host web-07` to finish it before new work"
+        kensa_text: "audit-sudo-log: signer: key unavailable"
+        restore_detail: "restore of /etc/audit/rules.d/50-sudo.rules failed: permission denied"
+        cases:
+          held_host:
+            job: execute
+            kensa_result: {status: errored, host_unchanged: true, error: $route_text}
+            expected_reason: $route_text
+          unconfirmed_host:
+            job: execute
+            kensa_result: {status: errored, host_unchanged: false, error: $kensa_text}
+            expected_reason: "Remediation did not complete, and Kensa could not confirm the host was left unchanged. Inspect this host. Kensa reported: $kensa_text"
+          rollback_not_restored:
+            job: rollback of an executed request
+            rollback_result: {status: failed, err: $restore_detail}
+            expected_reason: "rollback did not restore: failed: $restore_detail"
+      expected_output:
+        notifications: 1
+        notification_reason: $expected_reason
+        execute_reason_equals_review_note: true
