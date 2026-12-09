@@ -28,8 +28,8 @@ const pkgPubDir = "/etc/openwatch/keys/kensa-evidence-public"
 // The published v0.8.6 packages, pinned by SHA-256 as well as checked
 // against the release's SHA256SUMS.
 var gaPackages = map[string]struct{ name, sha256 string }{
-	"rpm": {"openwatch-0.8.6-1.x86_64.rpm", "38e878a4c701ff75b1223b53ceb3a4502ecde5165118bcb4f7e6a80b70567388"},
-	"deb": {"openwatch_0.8.6_amd64.deb", "7b351b1fb7b3c94a112a545551bbf358528952ec3378bba262899ce45dfa9c06"},
+	"rpm": {"openwatch-0.8.6-1.x86_64.rpm", "38e878a4c701ff75b1223b53ceb3a4502ecde5165118bcb4f7e6a80b70567388"}, // pragma: allowlist secret (published package hash)
+	"deb": {"openwatch_0.8.6_amd64.deb", "7b351b1fb7b3c94a112a545551bbf358528952ec3378bba262899ce45dfa9c06"},    // pragma: allowlist secret (published package hash)
 }
 
 // pkgBox is one distribution container running the packaged product.

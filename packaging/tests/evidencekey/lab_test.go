@@ -70,7 +70,7 @@ func randHex(n int) string {
 // redact removes every secret the harness knows from text bound for a
 // failure message: the fixture and admin passwords and any DSN password.
 func redact(s string, extra ...string) string {
-	for _, secret := range append([]string{labSSHPass, labAdminPass}, extra...) {
+	for _, secret := range append([]string{labSSHPass, labAdminPass}, extra...) { // pragma: allowlist secret (the redaction list, no value)
 		if secret != "" {
 			s = strings.ReplaceAll(s, secret, "[redacted]")
 		}

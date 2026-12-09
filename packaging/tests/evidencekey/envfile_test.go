@@ -252,7 +252,7 @@ func TestKensaEvidenceKey_EnvFileReadAsData(t *testing.T) {
 			boxExec(t, id, "bash", "-c", "command -v openssl >/dev/null || dnf -y -q install openssl >/dev/null 2>&1; getent group openwatch >/dev/null || groupadd -r openwatch; id openwatch >/dev/null 2>&1 || useradd -r -g openwatch openwatch; mkdir -p /var/lib/openwatch")
 			boxWrite(t, id, "/etc/openwatch-secrets.env", "KENSA_SIGNING_KEY=/srv/op/k$(touch /tmp/ow106-provision-pwned).key\n")
 			cmd := exec.Command("docker", "exec", "-e", "OPENWATCH_SECRETS_ENV=/etc/openwatch-secrets.env",
-				"-e", "OPENWATCH_KEYS_DIR=/srv/keys", id, "bash", "/src/provision-identity-keys.sh")
+				"-e", "OPENWATCH_KEYS_DIR=/srv/keys", id, "bash", "/src/provision-identity-keys.sh") // pragma: allowlist secret (a path, not a secret)
 			out, _ := cmd.CombinedOutput()
 			if boxExec(t, id, "bash", "-c", "test -e /tmp/ow106-provision-pwned && echo yes || echo no") != "no" {
 				t.Error("provisioning executed a command substitution from secrets.env")
@@ -296,7 +296,7 @@ func TestKensaEvidenceKey_ProvisioningRefusesUnsupportedPath(t *testing.T) {
 				"-e", "SECRETS="+secrets,
 				"-e", "INJECT="+inject,
 				"-e", "OPENWATCH_SECRETS_ENV=/etc/ow-secrets.env",
-				"-e", "OPENWATCH_KEYS_DIR=/srv/keys")
+				"-e", "OPENWATCH_KEYS_DIR=/srv/keys") // pragma: allowlist secret (a path, not a secret)
 			for _, e := range env {
 				cmd.Args = append(cmd.Args, "-e", e)
 			}
