@@ -2093,6 +2093,48 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/hosts:scan": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Enqueue one on-demand compliance scan per selected host
+         * @description Starts one ordinary on-demand scan for each selected host, the
+         *     same run postHostScan creates: a scan_runs row with
+         *     trigger_source on_demand and the caller as requester, and one
+         *     signed scan job. The response is 207 with one result per
+         *     requested host id, in request order, whether every host was
+         *     queued, some were, or none was. A host with a queued or running
+         *     run from any trigger answers already_active with that run's
+         *     id, and gets no second job. An unknown or deleted host answers
+         *     not_found. The scans are asynchronous.
+         *
+         *     Not collapsed into postHostScan (principles section 17): that
+         *     operation names one host in its path and answers 409 for an
+         *     active run, while this one reconciles many hosts in one body.
+         *     Scanning is not a tier axis, so no license feature is required.
+         *
+         *     At most 100 host ids, each a UUID, no duplicates. A list that is
+         *     empty, longer than 100 or holds a duplicate is refused whole
+         *     with 400, before any host is read. Idempotency-Key required: a
+         *     replay by the same caller with the same key and identical
+         *     request bytes returns the stored 207 and enqueues nothing; the
+         *     same key with different bytes answers 409
+         *     idempotency.key_reused. Requires host:write. Spec
+         *     api-host-selection-scan.
+         */
+        post: operations["postHostsScan"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/hosts/{id}/compliance": {
         parameters: {
             query?: never;
@@ -4690,6 +4732,42 @@ export interface components {
             status: "queued";
             /** Format: date-time */
             queued_at: string;
+        };
+        HostSelectionScanRequest: {
+            /** @description Hosts to scan, at most 100 and no duplicates. The results follow this order. */
+            host_ids: string[];
+        };
+        HostSelectionScanResult: {
+            /** @description Exactly one entry per requested host id, in request order. */
+            results: components["schemas"]["HostSelectionScanOutcome"][];
+        };
+        /**
+         * @description queued: this request created the run. already_active: a run from
+         *     any trigger was already queued or running, and no job was added.
+         *     scan_id, status and queued_at are present for queued and
+         *     already_active, and absent for not_found. not_found carries no
+         *     other field, so an unknown id and a deleted host look the same.
+         */
+        HostSelectionScanOutcome: {
+            /** Format: uuid */
+            host_id: string;
+            /** @enum {string} */
+            outcome: "queued" | "already_active" | "not_found";
+            /**
+             * Format: uuid
+             * @description scan_runs.id of the run this host is reconciled to
+             */
+            scan_id?: string;
+            /**
+             * @description That run's status when the request was answered
+             * @enum {string}
+             */
+            status?: "queued" | "running";
+            /**
+             * Format: date-time
+             * @description That run's queued_at
+             */
+            queued_at?: string;
         };
         IntelligenceEvent: {
             /** Format: uuid */
@@ -9865,6 +9943,60 @@ export interface operations {
                 };
             };
             /** @description A scan for this host is already queued or running */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    postHostsScan: {
+        parameters: {
+            query?: never;
+            header: {
+                "Idempotency-Key": string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["HostSelectionScanRequest"];
+            };
+        };
+        responses: {
+            /** @description One result per requested host id, in request order */
+            207: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HostSelectionScanResult"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            /** @description Caller is not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Caller lacks host:write permission */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Idempotency-Key reused with a different request (idempotency.key_reused) */
             409: {
                 headers: {
                     [name: string]: unknown;

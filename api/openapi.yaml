@@ -3748,6 +3748,69 @@ paths:
             application/json:
               schema: {$ref: '#/components/schemas/ErrorEnvelope'}
 
+  /api/v1/hosts:scan:
+    post:
+      operationId: postHostsScan
+      x-required-permission: host:write
+      x-audit-events: [scan.queued]
+      summary: Enqueue one on-demand compliance scan per selected host
+      description: |
+        Starts one ordinary on-demand scan for each selected host, the
+        same run postHostScan creates: a scan_runs row with
+        trigger_source on_demand and the caller as requester, and one
+        signed scan job. The response is 207 with one result per
+        requested host id, in request order, whether every host was
+        queued, some were, or none was. A host with a queued or running
+        run from any trigger answers already_active with that run's
+        id, and gets no second job. An unknown or deleted host answers
+        not_found. The scans are asynchronous.
+
+        Not collapsed into postHostScan (principles section 17): that
+        operation names one host in its path and answers 409 for an
+        active run, while this one reconciles many hosts in one body.
+        Scanning is not a tier axis, so no license feature is required.
+
+        At most 100 host ids, each a UUID, no duplicates. A list that is
+        empty, longer than 100 or holds a duplicate is refused whole
+        with 400, before any host is read. Idempotency-Key required: a
+        replay by the same caller with the same key and identical
+        request bytes returns the stored 207 and enqueues nothing; the
+        same key with different bytes answers 409
+        idempotency.key_reused. Requires host:write. Spec
+        api-host-selection-scan.
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: true
+          schema: {type: string, minLength: 1, maxLength: 128}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/HostSelectionScanRequest'}
+      responses:
+        '207':
+          description: One result per requested host id, in request order
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/HostSelectionScanResult'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401':
+          description: Caller is not authenticated
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ErrorEnvelope'}
+        '403':
+          description: Caller lacks host:write permission
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ErrorEnvelope'}
+        '409':
+          description: Idempotency-Key reused with a different request (idempotency.key_reused)
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ErrorEnvelope'}
+
   /api/v1/hosts/{id}/compliance:
     get:
       operationId: getHostCompliance
@@ -7499,6 +7562,44 @@ components:
         scan_id:   {type: string, format: uuid, description: scan_runs.id == queue job id == transactions.scan_id}
         status:    {type: string, enum: [queued]}
         queued_at: {type: string, format: date-time}
+
+    HostSelectionScanRequest:
+      type: object
+      required: [host_ids]
+      additionalProperties: false
+      properties:
+        host_ids:
+          type: array
+          minItems: 1
+          maxItems: 100
+          uniqueItems: true
+          description: Hosts to scan, at most 100 and no duplicates. The results follow this order.
+          items: {type: string, format: uuid}
+
+    HostSelectionScanResult:
+      type: object
+      required: [results]
+      properties:
+        results:
+          type: array
+          description: Exactly one entry per requested host id, in request order.
+          items: {$ref: '#/components/schemas/HostSelectionScanOutcome'}
+
+    HostSelectionScanOutcome:
+      type: object
+      required: [host_id, outcome]
+      description: |
+        queued: this request created the run. already_active: a run from
+        any trigger was already queued or running, and no job was added.
+        scan_id, status and queued_at are present for queued and
+        already_active, and absent for not_found. not_found carries no
+        other field, so an unknown id and a deleted host look the same.
+      properties:
+        host_id:   {type: string, format: uuid}
+        outcome:   {type: string, enum: [queued, already_active, not_found]}
+        scan_id:   {type: string, format: uuid, description: scan_runs.id of the run this host is reconciled to}
+        status:    {type: string, enum: [queued, running], description: That run's status when the request was answered}
+        queued_at: {type: string, format: date-time, description: That run's queued_at}
 
     IntelligenceEvent:
       type: object
