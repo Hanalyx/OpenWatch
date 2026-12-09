@@ -437,3 +437,87 @@ func cookieHeader(h http.Header, c *http.Cookie) http.Header {
 	h.Add("Cookie", c.String())
 	return h
 }
+
+// @ac AC-26
+// AC-26: every operation with a requestBody declares 413 as a $ref to
+// components.responses.BodyTooLarge, whose application/json schema is
+// ErrorEnvelope, and no operation without a body declares 413.
+func TestHTTPServer_BodyLimit_ContractDeclares413(t *testing.T) {
+	t.Run("system-http-server/AC-26", func(t *testing.T) {
+		_, here, _, _ := runtime.Caller(0)
+		raw, err := os.ReadFile(filepath.Join(filepath.Dir(here), "..", "..", "api", "openapi.yaml"))
+		if err != nil {
+			t.Fatalf("read api/openapi.yaml: %v", err)
+		}
+		missing, extra, withBody, schemaRef := contract413(t, raw)
+		if withBody < 1 {
+			t.Fatalf("found %d operations with a requestBody, want at least 1: the walk read nothing", withBody)
+		}
+		if len(missing) != 0 {
+			t.Errorf("operations with a body and no 413 $ref to BodyTooLarge: %s", strings.Join(missing, ", "))
+		}
+		if len(extra) != 0 {
+			t.Errorf("operations without a body that declare 413: %s", strings.Join(extra, ", "))
+		}
+		if schemaRef != "#/components/schemas/ErrorEnvelope" {
+			t.Errorf("components.responses.BodyTooLarge application/json schema is %q, want ErrorEnvelope", schemaRef)
+		}
+	})
+}
+
+// contract413 returns the operations with a body that lack the 413 $ref,
+// the operations without a body that declare 413, the number of operations
+// with a body, and the $ref of BodyTooLarge's application/json schema
+// ("" when the component or its schema is missing).
+func contract413(t *testing.T, raw []byte) (missing, extra []string, withBody int, schemaRef string) {
+	t.Helper()
+	const want = "#/components/responses/BodyTooLarge"
+	type ref struct {
+		Ref string `yaml:"$ref"`
+	}
+	type op struct {
+		OperationID string         `yaml:"operationId"`
+		RequestBody any            `yaml:"requestBody"`
+		Responses   map[string]ref `yaml:"responses"`
+	}
+	var doc struct {
+		Paths      map[string]map[string]yaml.Node `yaml:"paths"`
+		Components struct {
+			Responses map[string]struct {
+				Content map[string]struct {
+					Schema ref `yaml:"schema"`
+				} `yaml:"content"`
+			} `yaml:"responses"`
+		} `yaml:"components"`
+	}
+	if err := yaml.Unmarshal(raw, &doc); err != nil {
+		t.Fatalf("parse api/openapi.yaml: %v", err)
+	}
+	methods := map[string]bool{"get": true, "put": true, "post": true, "delete": true, "options": true, "head": true, "patch": true, "trace": true}
+	for path, item := range doc.Paths {
+		for method, node := range item {
+			if !methods[method] {
+				continue
+			}
+			var o op
+			if err := node.Decode(&o); err != nil {
+				t.Fatalf("decode %s %s: %v", method, path, err)
+			}
+			r413, has := o.Responses["413"]
+			if o.RequestBody != nil {
+				withBody++
+				if !has || r413.Ref != want {
+					missing = append(missing, o.OperationID)
+				}
+			} else if has {
+				extra = append(extra, o.OperationID)
+			}
+		}
+	}
+	sort.Strings(missing)
+	sort.Strings(extra)
+	if c, ok := doc.Components.Responses["BodyTooLarge"]; ok {
+		schemaRef = c.Content["application/json"].Schema.Ref
+	}
+	return missing, extra, withBody, schemaRef
+}

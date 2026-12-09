@@ -118,6 +118,7 @@ paths:
           content:
             application/json:
               schema: {$ref: '#/components/schemas/ErrorEnvelope'}
+        '413': {$ref: '#/components/responses/BodyTooLarge'}
         '503':
           description: >-
             server.error. retryable true: sign-in did not complete and nothing was
@@ -188,6 +189,7 @@ paths:
           content:
             application/json:
               schema: {$ref: '#/components/schemas/ErrorEnvelope'}
+        '413': {$ref: '#/components/responses/BodyTooLarge'}
         '503':
           description: >-
             server.error. retryable true: nothing was rotated, including when the
@@ -298,6 +300,7 @@ paths:
           content:
             application/json:
               schema: {$ref: '#/components/schemas/ErrorEnvelope'}
+        '413': {$ref: '#/components/responses/BodyTooLarge'}
 
   /api/v1/users/me/preferences:
     get:
@@ -365,6 +368,7 @@ paths:
           content:
             application/json:
               schema: {$ref: '#/components/schemas/ErrorEnvelope'}
+        '413': {$ref: '#/components/responses/BodyTooLarge'}
 
   /api/v1/auth/mfa:enroll:
     post:
@@ -412,6 +416,7 @@ paths:
           content:
             application/json:
               schema: {$ref: '#/components/schemas/ErrorEnvelope'}
+        '413': {$ref: '#/components/responses/BodyTooLarge'}
 
   /api/v1/auth/password:change:
     post:
@@ -444,6 +449,7 @@ paths:
           content:
             application/json:
               schema: {$ref: '#/components/schemas/ErrorEnvelope'}
+        '413': {$ref: '#/components/responses/BodyTooLarge'}
 
   /api/v1/health:
     get:
@@ -523,6 +529,7 @@ paths:
           content:
             application/json:
               schema: {$ref: '#/components/schemas/ErrorEnvelope'}
+        '413': {$ref: '#/components/responses/BodyTooLarge'}
 
   /api/v1/capabilities:
     get:
@@ -575,6 +582,7 @@ paths:
           content:
             application/json:
               schema: {$ref: '#/components/schemas/LicenseVerifyResponse'}
+        '413': {$ref: '#/components/responses/BodyTooLarge'}
 
   /api/v1/diagnostics:premium-echo:
     post:
@@ -616,6 +624,7 @@ paths:
           content:
             application/json:
               schema: {$ref: '#/components/schemas/ErrorEnvelope'}
+        '413': {$ref: '#/components/responses/BodyTooLarge'}
 
   /api/v1/diagnostics:require-host-read:
     post:
@@ -643,6 +652,7 @@ paths:
           content:
             application/json:
               schema: {$ref: '#/components/schemas/ErrorEnvelope'}
+        '413': {$ref: '#/components/responses/BodyTooLarge'}
 
   /api/v1/diagnostics:require-host-write:
     post:
@@ -670,6 +680,7 @@ paths:
           content:
             application/json:
               schema: {$ref: '#/components/schemas/ErrorEnvelope'}
+        '413': {$ref: '#/components/responses/BodyTooLarge'}
 
   /api/v1/diagnostics:evaluate-alert:
     post:
@@ -702,6 +713,7 @@ paths:
           content:
             application/json:
               schema: {$ref: '#/components/schemas/ErrorEnvelope'}
+        '413': {$ref: '#/components/responses/BodyTooLarge'}
 
   /api/v1/diagnostics:enqueue-test-job:
     post:
@@ -764,6 +776,7 @@ paths:
           content:
             application/json:
               schema: {$ref: '#/components/schemas/ErrorEnvelope'}
+        '413': {$ref: '#/components/responses/BodyTooLarge'}
 
   /api/v1/auth/me/permissions:
     get:
@@ -828,6 +841,7 @@ paths:
           content:
             application/json:
               schema: {$ref: '#/components/schemas/ErrorEnvelope'}
+        '413': {$ref: '#/components/responses/BodyTooLarge'}
 
   /api/v1/users/{id}:
     get:
@@ -891,6 +905,7 @@ paths:
           content:
             application/json:
               schema: {$ref: '#/components/schemas/ErrorEnvelope'}
+        '413': {$ref: '#/components/responses/BodyTooLarge'}
 
   /api/v1/users/{id}/roles:unassign:
     post:
@@ -907,6 +922,7 @@ paths:
       responses:
         '204':
           description: Role removed (idempotent)
+        '413': {$ref: '#/components/responses/BodyTooLarge'}
 
   /api/v1/users/{id}:reset-password:
     post:
@@ -944,6 +960,7 @@ paths:
           content:
             application/json:
               schema: {$ref: '#/components/schemas/ErrorEnvelope'}
+        '413': {$ref: '#/components/responses/BodyTooLarge'}
         '503':
           description: >-
             server.error. retryable true: a lock wait exceeded its limit and the
@@ -1065,6 +1082,7 @@ paths:
           content:
             application/json:
               schema: {$ref: '#/components/schemas/ErrorEnvelope'}
+        '413': {$ref: '#/components/responses/BodyTooLarge'}
 
   /api/v1/roles:
     get:
@@ -1124,6 +1142,7 @@ paths:
           content:
             application/json:
               schema: {$ref: '#/components/schemas/ErrorEnvelope'}
+        '413': {$ref: '#/components/responses/BodyTooLarge'}
 
   /api/v1/credentials/{id}:
     get:
@@ -1184,6 +1203,7 @@ paths:
           content:
             application/json:
               schema: {$ref: '#/components/schemas/ErrorEnvelope'}
+        '413': {$ref: '#/components/responses/BodyTooLarge'}
     delete:
       operationId: deleteCredentialByID
       summary: Soft-delete a credential
@@ -1237,6 +1257,7 @@ paths:
           content:
             application/json:
               schema: {$ref: '#/components/schemas/ErrorEnvelope'}
+        '413': {$ref: '#/components/responses/BodyTooLarge'}
 
   /api/v1/hosts:
     get:
@@ -1283,6 +1304,7 @@ paths:
           content:
             application/json:
               schema: {$ref: '#/components/schemas/ErrorEnvelope'}
+        '413': {$ref: '#/components/responses/BodyTooLarge'}
 
   /api/v1/hosts/{id}:
     get:
@@ -1333,6 +1355,7 @@ paths:
           content:
             application/json:
               schema: {$ref: '#/components/schemas/ErrorEnvelope'}
+        '413': {$ref: '#/components/responses/BodyTooLarge'}
     delete:
       operationId: deleteHostByID
       summary: Soft-delete a host
@@ -1395,6 +1418,7 @@ paths:
           content:
             application/json:
               schema: {$ref: '#/components/schemas/ErrorEnvelope'}
+        '413': {$ref: '#/components/responses/BodyTooLarge'}
 
   /api/v1/hosts/{host_id}/monitoring/history:
     get:
@@ -1747,6 +1771,7 @@ paths:
           content:
             application/json:
               schema: {$ref: '#/components/schemas/ErrorEnvelope'}
+        '413': {$ref: '#/components/responses/BodyTooLarge'}
 
   /api/v1/system/intelligence/config:
     get:
@@ -1798,6 +1823,7 @@ paths:
           content:
             application/json:
               schema: {$ref: '#/components/schemas/ErrorEnvelope'}
+        '413': {$ref: '#/components/responses/BodyTooLarge'}
 
   /api/v1/system/discovery/config:
     get:
@@ -1849,6 +1875,7 @@ paths:
           content:
             application/json:
               schema: {$ref: '#/components/schemas/ErrorEnvelope'}
+        '413': {$ref: '#/components/responses/BodyTooLarge'}
 
   /api/v1/system/discovery/sweep:
     post:
@@ -1949,6 +1976,7 @@ paths:
           content:
             application/json:
               schema: {$ref: '#/components/schemas/ErrorEnvelope'}
+        '413': {$ref: '#/components/responses/BodyTooLarge'}
 
   /api/v1/system/scan/config:
     get:
@@ -2001,6 +2029,7 @@ paths:
           content:
             application/json:
               schema: {$ref: '#/components/schemas/ErrorEnvelope'}
+        '413': {$ref: '#/components/responses/BodyTooLarge'}
 
   /api/v1/system/scan/schedule-preview:
     get:
@@ -2104,6 +2133,7 @@ paths:
           content:
             application/json:
               schema: {$ref: '#/components/schemas/ErrorEnvelope'}
+        '413': {$ref: '#/components/responses/BodyTooLarge'}
 
   /api/v1/hosts/{id}:target:
     post:
@@ -2149,6 +2179,7 @@ paths:
           content:
             application/json:
               schema: {$ref: '#/components/schemas/ErrorEnvelope'}
+        '413': {$ref: '#/components/responses/BodyTooLarge'}
 
   /api/v1/hosts/{id}/exceptions:
     get:
@@ -2226,6 +2257,7 @@ paths:
           content:
             application/json:
               schema: {$ref: '#/components/schemas/ErrorEnvelope'}
+        '413': {$ref: '#/components/responses/BodyTooLarge'}
 
   /api/v1/compliance/exceptions:
     get:
@@ -2296,6 +2328,7 @@ paths:
           content:
             application/json:
               schema: {$ref: '#/components/schemas/ErrorEnvelope'}
+        '413': {$ref: '#/components/responses/BodyTooLarge'}
 
   /api/v1/exceptions/{xid}:reject:
     post:
@@ -2336,6 +2369,7 @@ paths:
           content:
             application/json:
               schema: {$ref: '#/components/schemas/ErrorEnvelope'}
+        '413': {$ref: '#/components/responses/BodyTooLarge'}
 
   /api/v1/exceptions/{xid}:revoke:
     post:
@@ -2375,6 +2409,7 @@ paths:
           content:
             application/json:
               schema: {$ref: '#/components/schemas/ErrorEnvelope'}
+        '413': {$ref: '#/components/responses/BodyTooLarge'}
 
   # ===========================================================================
   # Remediation (Phase 7). Free core: request -> approve | reject + projected
@@ -2459,6 +2494,7 @@ paths:
           content:
             application/json:
               schema: {$ref: '#/components/schemas/ErrorEnvelope'}
+        '413': {$ref: '#/components/responses/BodyTooLarge'}
 
   /api/v1/remediation/requests/{rid}:
     get:
@@ -2611,6 +2647,7 @@ paths:
           content:
             application/json:
               schema: {$ref: '#/components/schemas/ErrorEnvelope'}
+        '413': {$ref: '#/components/responses/BodyTooLarge'}
 
   /api/v1/remediation/requests/{rid}:reject:
     post:
@@ -2651,6 +2688,7 @@ paths:
           content:
             application/json:
               schema: {$ref: '#/components/schemas/ErrorEnvelope'}
+        '413': {$ref: '#/components/responses/BodyTooLarge'}
 
   /api/v1/remediation/requests/{rid}:dry-run:
     post:
@@ -2812,6 +2850,7 @@ paths:
           content:
             application/json:
               schema: {$ref: '#/components/schemas/ErrorEnvelope'}
+        '413': {$ref: '#/components/responses/BodyTooLarge'}
 
   /api/v1/groups/{id}:
     patch:
@@ -2857,6 +2896,7 @@ paths:
           content:
             application/json:
               schema: {$ref: '#/components/schemas/ErrorEnvelope'}
+        '413': {$ref: '#/components/responses/BodyTooLarge'}
     delete:
       operationId: deleteGroup
       x-required-permission: host:write
@@ -2927,6 +2967,7 @@ paths:
           content:
             application/json:
               schema: {$ref: '#/components/schemas/ErrorEnvelope'}
+        '413': {$ref: '#/components/responses/BodyTooLarge'}
 
   /api/v1/groups/{id}:target:
     post:
@@ -2974,6 +3015,7 @@ paths:
           content:
             application/json:
               schema: {$ref: '#/components/schemas/ErrorEnvelope'}
+        '413': {$ref: '#/components/responses/BodyTooLarge'}
 
   /api/v1/groups/{id}/members:
     post:
@@ -3017,6 +3059,7 @@ paths:
           content:
             application/json:
               schema: {$ref: '#/components/schemas/ErrorEnvelope'}
+        '413': {$ref: '#/components/responses/BodyTooLarge'}
 
   /api/v1/groups/{id}/members/{host_id}:
     delete:
@@ -3116,6 +3159,7 @@ paths:
           content:
             application/json:
               schema: {$ref: '#/components/schemas/ErrorEnvelope'}
+        '413': {$ref: '#/components/responses/BodyTooLarge'}
 
   /api/v1/reports/frameworks:
     get:
@@ -3207,6 +3251,7 @@ paths:
           content:
             application/json:
               schema: {$ref: '#/components/schemas/ErrorEnvelope'}
+        '413': {$ref: '#/components/responses/BodyTooLarge'}
 
   /api/v1/reports/schedules/{id}:
     patch:
@@ -3247,6 +3292,7 @@ paths:
           content:
             application/json:
               schema: {$ref: '#/components/schemas/ErrorEnvelope'}
+        '413': {$ref: '#/components/responses/BodyTooLarge'}
     delete:
       operationId: deleteReportSchedule
       x-required-permission: host:write
@@ -4283,6 +4329,7 @@ paths:
           content:
             application/json:
               schema: {$ref: '#/components/schemas/ErrorEnvelope'}
+        '413': {$ref: '#/components/responses/BodyTooLarge'}
 
   /api/v1/alerts/{id}:silence:
     post:
@@ -4324,6 +4371,7 @@ paths:
           content:
             application/json:
               schema: {$ref: '#/components/schemas/ErrorEnvelope'}
+        '413': {$ref: '#/components/responses/BodyTooLarge'}
 
   /api/v1/alerts/{id}:resolve:
     post:
@@ -4361,6 +4409,7 @@ paths:
           content:
             application/json:
               schema: {$ref: '#/components/schemas/ErrorEnvelope'}
+        '413': {$ref: '#/components/responses/BodyTooLarge'}
 
   /api/v1/alerts/{id}:dismiss:
     post:
@@ -4398,6 +4447,7 @@ paths:
           content:
             application/json:
               schema: {$ref: '#/components/schemas/ErrorEnvelope'}
+        '413': {$ref: '#/components/responses/BodyTooLarge'}
 
   /api/v1/activity:
     get:
@@ -4647,6 +4697,7 @@ paths:
               schema: {$ref: '#/components/schemas/NotificationChannel'}
         '400': {$ref: '#/components/responses/BadRequest'}
         '403': {$ref: '#/components/responses/Forbidden'}
+        '413': {$ref: '#/components/responses/BodyTooLarge'}
         '503': {$ref: '#/components/responses/ServiceUnavailable'}
   /api/v1/notifications/channels/{id}:
     get:
@@ -4684,6 +4735,7 @@ paths:
         '400': {$ref: '#/components/responses/BadRequest'}
         '403': {$ref: '#/components/responses/Forbidden'}
         '404': {$ref: '#/components/responses/NotFound'}
+        '413': {$ref: '#/components/responses/BodyTooLarge'}
         '503': {$ref: '#/components/responses/ServiceUnavailable'}
     delete:
       operationId: deleteNotificationChannel
@@ -4741,6 +4793,7 @@ paths:
               schema: {$ref: '#/components/schemas/ApiTokenCreated'}
         '400': {$ref: '#/components/responses/BadRequest'}
         '403': {$ref: '#/components/responses/Forbidden'}
+        '413': {$ref: '#/components/responses/BodyTooLarge'}
   /api/v1/tokens/{id}:
     delete:
       operationId: deleteAPIToken
@@ -4783,6 +4836,7 @@ paths:
               schema: {$ref: '#/components/schemas/AuthPolicy'}
         '400': {$ref: '#/components/responses/BadRequest'}
         '403': {$ref: '#/components/responses/Forbidden'}
+        '413': {$ref: '#/components/responses/BodyTooLarge'}
 
   # Spec: api-sso — SSO (OIDC) provider configuration + sign-in flow.
   /api/v1/sso/providers:
@@ -4814,6 +4868,7 @@ paths:
               schema: {$ref: '#/components/schemas/SSOProvider'}
         '400': {$ref: '#/components/responses/BadRequest'}
         '403': {$ref: '#/components/responses/Forbidden'}
+        '413': {$ref: '#/components/responses/BodyTooLarge'}
   /api/v1/sso/providers/enabled:
     get:
       operationId: getSSOProvidersEnabled
@@ -4859,6 +4914,7 @@ paths:
         '400': {$ref: '#/components/responses/BadRequest'}
         '403': {$ref: '#/components/responses/Forbidden'}
         '404': {$ref: '#/components/responses/NotFound'}
+        '413': {$ref: '#/components/responses/BodyTooLarge'}
     delete:
       operationId: deleteSSOProvider
       summary: Delete an SSO provider (cascades its identities + states)
@@ -4921,6 +4977,14 @@ components:
           schema: {$ref: '#/components/schemas/ErrorEnvelope'}
     ServiceUnavailable:
       description: Backing service not wired on the server
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/ErrorEnvelope'}
+    BodyTooLarge:
+      description: >-
+        The request body exceeds the 1048576-byte limit (system-http-server
+        C-17): validation.body_too_large, with error.detail.max_bytes 1048576.
+        The request reached no handler.
       content:
         application/json:
           schema: {$ref: '#/components/schemas/ErrorEnvelope'}

@@ -5090,6 +5090,15 @@ export interface components {
                 "application/json": components["schemas"]["ErrorEnvelope"];
             };
         };
+        /** @description The request body exceeds the 1048576-byte limit (system-http-server C-17): validation.body_too_large, with error.detail.max_bytes 1048576. The request reached no handler. */
+        BodyTooLarge: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/json": components["schemas"]["ErrorEnvelope"];
+            };
+        };
     };
     parameters: never;
     requestBodies: never;
@@ -5129,6 +5138,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
+            413: components["responses"]["BodyTooLarge"];
             /** @description server.error. retryable true: sign-in did not complete and nothing was issued, including when the per-user lock was not acquired in time. retryable false: the outcome is unknown; sign in again rather than assuming either result. */
             503: {
                 headers: {
@@ -5216,6 +5226,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
+            413: components["responses"]["BodyTooLarge"];
             /** @description server.error. retryable true: nothing was rotated, including when the per-user lock was not acquired in time. retryable false: the rotation outcome is unknown; sign in again rather than presenting the same token. */
             503: {
                 headers: {
@@ -5361,6 +5372,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
+            413: components["responses"]["BodyTooLarge"];
         };
     };
     getUsersMePreferences: {
@@ -5450,6 +5462,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
+            413: components["responses"]["BodyTooLarge"];
         };
     };
     postAuthMFAEnroll: {
@@ -5519,6 +5532,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
+            413: components["responses"]["BodyTooLarge"];
         };
     };
     postAuthPasswordChange: {
@@ -5568,6 +5582,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
+            413: components["responses"]["BodyTooLarge"];
         };
     };
     getHealth: {
@@ -5673,6 +5688,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
+            413: components["responses"]["BodyTooLarge"];
         };
     };
     getCapabilities: {
@@ -5737,6 +5753,7 @@ export interface operations {
                     "application/json": components["schemas"]["LicenseVerifyResponse"];
                 };
             };
+            413: components["responses"]["BodyTooLarge"];
         };
     };
     postDiagnosticsPremiumEcho: {
@@ -5790,6 +5807,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
+            413: components["responses"]["BodyTooLarge"];
         };
     };
     postDiagnosticsRequireHostRead: {
@@ -5825,6 +5843,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
+            413: components["responses"]["BodyTooLarge"];
         };
     };
     postDiagnosticsRequireHostWrite: {
@@ -5860,6 +5879,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
+            413: components["responses"]["BodyTooLarge"];
         };
     };
     postDiagnosticsEvaluateAlert: {
@@ -5902,6 +5922,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
+            413: components["responses"]["BodyTooLarge"];
         };
     };
     postDiagnosticsEnqueueTestJob: {
@@ -5995,6 +6016,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
+            413: components["responses"]["BodyTooLarge"];
         };
     };
     getAuthMePermissions: {
@@ -6106,6 +6128,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
+            413: components["responses"]["BodyTooLarge"];
         };
     };
     getUserByID: {
@@ -6208,6 +6231,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
+            413: components["responses"]["BodyTooLarge"];
         };
     };
     postUserRolesUnassign: {
@@ -6232,6 +6256,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            413: components["responses"]["BodyTooLarge"];
         };
     };
     postUserResetPassword: {
@@ -6283,6 +6308,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
+            413: components["responses"]["BodyTooLarge"];
             /** @description server.error. retryable true: a lock wait exceeded its limit and the transaction rolled back, so the change was not applied. retryable false: the commit outcome is unknown, and the change may or may not have been applied. */
             503: {
                 headers: {
@@ -6441,6 +6467,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
+            413: components["responses"]["BodyTooLarge"];
         };
     };
     getRoles: {
@@ -6541,6 +6568,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
+            413: components["responses"]["BodyTooLarge"];
         };
     };
     getCredentialByID: {
@@ -6654,6 +6682,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
+            413: components["responses"]["BodyTooLarge"];
         };
     };
     postCredentialClone: {
@@ -6707,6 +6736,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
+            413: components["responses"]["BodyTooLarge"];
         };
     };
     getHosts: {
@@ -6783,6 +6813,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
+            413: components["responses"]["BodyTooLarge"];
         };
     };
     getHostByID: {
@@ -6890,6 +6921,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
+            413: components["responses"]["BodyTooLarge"];
         };
     };
     postHostCredentialsResolve: {
@@ -6956,6 +6988,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
+            413: components["responses"]["BodyTooLarge"];
         };
     };
     getHostMonitoringHistory: {
@@ -7382,6 +7415,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
+            413: components["responses"]["BodyTooLarge"];
         };
     };
     getSystemIntelligenceConfig: {
@@ -7445,6 +7479,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
+            413: components["responses"]["BodyTooLarge"];
         };
     };
     getSystemDiscoveryConfig: {
@@ -7508,6 +7543,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
+            413: components["responses"]["BodyTooLarge"];
         };
     };
     postSystemDiscoverySweep: {
@@ -7640,6 +7676,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
+            413: components["responses"]["BodyTooLarge"];
         };
     };
     getSystemScanConfig: {
@@ -7703,6 +7740,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
+            413: components["responses"]["BodyTooLarge"];
         };
     };
     getSystemScanSchedulePreview: {
@@ -7824,6 +7862,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
+            413: components["responses"]["BodyTooLarge"];
         };
     };
     postHostTarget: {
@@ -7886,6 +7925,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
+            413: components["responses"]["BodyTooLarge"];
         };
     };
     getHostExceptions: {
@@ -7982,6 +8022,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
+            413: components["responses"]["BodyTooLarge"];
         };
     };
     getComplianceExceptions: {
@@ -8067,6 +8108,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
+            413: components["responses"]["BodyTooLarge"];
         };
     };
     postExceptionReject: {
@@ -8120,6 +8162,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
+            413: components["responses"]["BodyTooLarge"];
         };
     };
     postExceptionRevoke: {
@@ -8173,6 +8216,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
+            413: components["responses"]["BodyTooLarge"];
         };
     };
     listRemediationRequests: {
@@ -8259,6 +8303,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
+            413: components["responses"]["BodyTooLarge"];
         };
     };
     getRemediationRequest: {
@@ -8453,6 +8498,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
+            413: components["responses"]["BodyTooLarge"];
         };
     };
     rejectRemediation: {
@@ -8506,6 +8552,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
+            413: components["responses"]["BodyTooLarge"];
         };
     };
     dryRunRemediation: {
@@ -8729,6 +8776,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
+            413: components["responses"]["BodyTooLarge"];
         };
     };
     deleteGroup: {
@@ -8838,6 +8886,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
+            413: components["responses"]["BodyTooLarge"];
         };
     };
     postGroupMaintenance: {
@@ -8891,6 +8940,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
+            413: components["responses"]["BodyTooLarge"];
         };
     };
     postGroupTarget: {
@@ -8953,6 +9003,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
+            413: components["responses"]["BodyTooLarge"];
         };
     };
     postGroupMember: {
@@ -9013,6 +9064,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
+            413: components["responses"]["BodyTooLarge"];
         };
     };
     deleteGroupMember: {
@@ -9141,6 +9193,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
+            413: components["responses"]["BodyTooLarge"];
         };
     };
     getReportFrameworks: {
@@ -9268,6 +9321,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
+            413: components["responses"]["BodyTooLarge"];
         };
     };
     deleteReportSchedule: {
@@ -9368,6 +9422,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
+            413: components["responses"]["BodyTooLarge"];
         };
     };
     getReportSigningKey: {
@@ -10505,6 +10560,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
+            413: components["responses"]["BodyTooLarge"];
         };
     };
     postAlertSilence: {
@@ -10559,6 +10615,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
+            413: components["responses"]["BodyTooLarge"];
         };
     };
     postAlertResolve: {
@@ -10612,6 +10669,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
+            413: components["responses"]["BodyTooLarge"];
         };
     };
     postAlertDismiss: {
@@ -10665,6 +10723,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
+            413: components["responses"]["BodyTooLarge"];
         };
     };
     getActivity: {
@@ -10957,6 +11016,7 @@ export interface operations {
             };
             400: components["responses"]["BadRequest"];
             403: components["responses"]["Forbidden"];
+            413: components["responses"]["BodyTooLarge"];
             503: components["responses"]["ServiceUnavailable"];
         };
     };
@@ -11034,6 +11094,7 @@ export interface operations {
             400: components["responses"]["BadRequest"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
+            413: components["responses"]["BodyTooLarge"];
             503: components["responses"]["ServiceUnavailable"];
         };
     };
@@ -11106,6 +11167,7 @@ export interface operations {
             };
             400: components["responses"]["BadRequest"];
             403: components["responses"]["Forbidden"];
+            413: components["responses"]["BodyTooLarge"];
         };
     };
     deleteAPIToken: {
@@ -11174,6 +11236,7 @@ export interface operations {
             };
             400: components["responses"]["BadRequest"];
             403: components["responses"]["Forbidden"];
+            413: components["responses"]["BodyTooLarge"];
         };
     };
     getSSOProviders: {
@@ -11221,6 +11284,7 @@ export interface operations {
             };
             400: components["responses"]["BadRequest"];
             403: components["responses"]["Forbidden"];
+            413: components["responses"]["BodyTooLarge"];
         };
     };
     getSSOProvidersEnabled: {
@@ -11294,6 +11358,7 @@ export interface operations {
             400: components["responses"]["BadRequest"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
+            413: components["responses"]["BodyTooLarge"];
         };
     };
     deleteSSOProvider: {
