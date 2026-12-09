@@ -56,3 +56,31 @@ func TestAPI_AuditEvents_GetOnly(t *testing.T) {
 		}
 	})
 }
+
+// @ac AC-22
+// api-audit-events-query/AC-22 (v1.6.0, split from AC-12): resource_type
+// and resource_id each narrow the list, and together they are ANDed (C-07).
+func TestAPI_AuditEvents_ListResourceFilters(t *testing.T) {
+	t.Run("api-audit-events-query/AC-22", func(t *testing.T) {
+		url, pool := freshAPIServer(t)
+		clearAuditEvents(t, pool)
+		seedAuditRows(t, pool,
+			storedAuditEvent{ID: fixtureID(2201), Action: "fixture.resource", ResourceType: "host", ResourceID: "res-a", OccurredAt: fixtureTime(t, "2026-05-06T00:01:00Z")},
+			storedAuditEvent{ID: fixtureID(2202), Action: "fixture.resource", ResourceType: "host", ResourceID: "res-b", OccurredAt: fixtureTime(t, "2026-05-06T00:02:00Z")},
+			storedAuditEvent{ID: fixtureID(2203), Action: "fixture.resource", ResourceType: "credential", ResourceID: "res-a", OccurredAt: fixtureTime(t, "2026-05-06T00:03:00Z")},
+		)
+		for _, tc := range []struct {
+			name, query string
+			want        []string
+		}{
+			{"type_and_id", "resource_type=host&resource_id=res-a", []string{fixtureID(2201)}},
+			{"id_only", "resource_id=res-a", []string{fixtureID(2203), fixtureID(2201)}},
+			{"type_only", "resource_type=host", []string{fixtureID(2202), fixtureID(2201)}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				items, _ := auditPage(t, url, auth.RoleAuditor, tc.query)
+				wantIDsInOrder(t, tc.name, itemIDs(t, tc.name, items), tc.want)
+			})
+		}
+	})
+}
