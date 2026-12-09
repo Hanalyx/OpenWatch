@@ -308,12 +308,62 @@ spec:
         error: non-nil
         certificate: nil
     - id: AC-08
-      description: chi router has correlation.HTTPMiddleware mounted as first middleware before any handler.
+      description: >-
+        v1.7.0 concrete form. correlation.HTTPMiddleware is the first entry
+        in the chi router's middleware stack that New builds, and a handler
+        on that router finds on its request context the same correlation id
+        the response carries in X-Correlation-Id.
       priority: critical
       references_constraints: [C-02]
+      inputs:
+        config: config.Defaults()
+        construct: server.New(config, nil)
+        route: GET /probe, which reads correlation.From(ctx) and answers 204
+        request:
+          method: GET
+          path: /probe
+          credentials: none
+      expected_output:
+        router_middlewares:
+          first: correlation.HTTPMiddleware
+        status: 204
+        handler_context_correlation_id: $response.headers.X-Correlation-Id
     - id: AC-09
-      description: GET to any path returns a response carrying an X-Correlation-Id header (req- prefix when no client header).
+      description: >-
+        v1.7.0 concrete form. A GET to any path returns a response carrying
+        X-Correlation-Id: a generated id, req- and 16 lowercase hex digits,
+        when the request sent none, and the client's own id when it sent a
+        valid one. Four named cases: a registered route with and without a
+        client id, an unmatched /api/ path without one, and an SPA client
+        route with one.
       priority: critical
+      references_constraints: [C-02]
+      inputs:
+        config: config.Defaults()
+        construct: server.New(config, nil)
+        route: GET /probe, which answers 204
+        cases:
+          route_without_header:
+            request: {method: GET, path: /probe, credentials: none}
+            status: 204
+            correlation_id: {generated: correlation.Generate}
+          route_with_client_header:
+            request: {method: GET, path: /probe, credentials: none, headers: {X-Correlation-Id: my-client-001}}
+            status: 204
+            correlation_id: my-client-001
+          unmatched_api_path_without_header:
+            request: {method: GET, path: /api/v1/definitely-not-a-route, credentials: none}
+            status: 404
+            correlation_id: {generated: correlation.Generate}
+          spa_path_with_client_header:
+            request: {method: GET, path: /hosts, credentials: none, headers: {X-Correlation-Id: my-client-002}}
+            status: 200
+            correlation_id: my-client-002
+      expected_output:
+        status: $case.status
+        headers:
+          X-Correlation-Id: $case.correlation_id
+        generated_id_pattern: ^req-[0-9a-f]{16}$
     - id: AC-10
       description: >-
         v1.7.0 concrete form. A GET in flight when Run's context is canceled

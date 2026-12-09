@@ -21,7 +21,8 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"strings"
+	"reflect"
+	"regexp"
 	"sync"
 	"syscall"
 	"testing"
@@ -143,18 +144,30 @@ func TestServer_TLSMinVersion(t *testing.T) {
 }
 
 // @ac AC-08
-// AC-08: chi router has correlation middleware mounted first;
-// every response carries X-Correlation-Id.
+// AC-08: correlation.HTTPMiddleware is the first middleware on the chi
+// router, and the handler sees on its context the same correlation id the
+// response carries.
 func TestServer_CorrelationHeaderEchoed(t *testing.T) {
 	t.Run("system-http-server/AC-08", func(t *testing.T) {
 
 		cfg := config.Defaults()
 		s := New(cfg, nil)
+
+		mws := s.router.Middlewares()
+		if len(mws) == 0 {
+			t.Fatal("the router has no middleware")
+		}
+		if reflect.ValueOf(mws[0]).Pointer() != reflect.ValueOf(correlation.HTTPMiddleware).Pointer() {
+			t.Error("the first middleware is not correlation.HTTPMiddleware")
+		}
+
+		var seen string
 		s.Routes().Get("/probe", func(w http.ResponseWriter, r *http.Request) {
-			// Handler depends on correlation being in ctx — proves middleware ran.
-			if _, ok := correlation.From(r.Context()); !ok {
+			id, ok := correlation.From(r.Context())
+			if !ok {
 				t.Error("correlation middleware did not run before handler")
 			}
+			seen = id
 			w.WriteHeader(http.StatusNoContent)
 		})
 
@@ -166,8 +179,8 @@ func TestServer_CorrelationHeaderEchoed(t *testing.T) {
 		if got == "" {
 			t.Fatal("response missing X-Correlation-Id")
 		}
-		if !strings.HasPrefix(got, "req-") {
-			t.Errorf("response X-Correlation-Id = %q, want req- prefix", got)
+		if seen != got {
+			t.Error("the handler's context id is not the response's X-Correlation-Id")
 		}
 	})
 }
@@ -508,7 +521,10 @@ func TestServer_RunReturnsListenerError(t *testing.T) {
 }
 
 // @ac AC-09
-// AC-09: (companion): valid client header is echoed unchanged through chi.
+// AC-09: a response to any path carries X-Correlation-Id: a fresh req- id
+// when the request sent none, and the client's own id when it sent a valid
+// one. Four named cases, on a registered route, an unmatched /api/ path and
+// an SPA path.
 func TestServer_CorrelationClientEcho(t *testing.T) {
 	t.Run("system-http-server/AC-09", func(t *testing.T) {
 
@@ -517,14 +533,36 @@ func TestServer_CorrelationClientEcho(t *testing.T) {
 		s.Routes().Get("/probe", func(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusNoContent)
 		})
+		generated := regexp.MustCompile(`^req-[0-9a-f]{16}$`)
 
-		req := httptest.NewRequest(http.MethodGet, "/probe", nil)
-		req.Header.Set(correlation.HeaderName, "my-client-001")
-		rec := httptest.NewRecorder()
-		s.router.ServeHTTP(rec, req)
-
-		if got := rec.Header().Get(correlation.HeaderName); got != "my-client-001" {
-			t.Errorf("response X-Correlation-Id = %q, want my-client-001", got)
+		cases := []struct {
+			name, path, client string
+			status             int
+		}{
+			{"route_without_header", "/probe", "", http.StatusNoContent},
+			{"route_with_client_header", "/probe", "my-client-001", http.StatusNoContent},
+			{"unmatched_api_path_without_header", "/api/v1/definitely-not-a-route", "", http.StatusNotFound},
+			{"spa_path_with_client_header", "/hosts", "my-client-002", http.StatusOK},
+		}
+		for _, c := range cases {
+			t.Run(c.name, func(t *testing.T) {
+				req := httptest.NewRequest(http.MethodGet, c.path, nil)
+				if c.client != "" {
+					req.Header.Set(correlation.HeaderName, c.client)
+				}
+				rec := httptest.NewRecorder()
+				s.router.ServeHTTP(rec, req)
+				if rec.Code != c.status {
+					t.Fatalf("status = %d, want %d", rec.Code, c.status)
+				}
+				got := rec.Header().Get(correlation.HeaderName)
+				switch {
+				case c.client != "" && got != c.client:
+					t.Error("X-Correlation-Id is not the client's id")
+				case c.client == "" && !generated.MatchString(got):
+					t.Error("X-Correlation-Id is not a generated req- id (req- and 16 hex digits)")
+				}
+			})
 		}
 	})
 }
