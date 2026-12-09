@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/Hanalyx/openwatch/internal/credprotect"
+	"github.com/google/uuid"
 )
 
 // @spec api-remediation
@@ -55,4 +56,34 @@ func TestPreviewLegacyMessageDoesNotLeakRawError(t *testing.T) {
 	if strings.Contains(w.Body.String(), "fixture-secret") {
 		t.Fatal("raw engine error leaked")
 	}
+}
+
+// @spec api-remediation
+// @ac AC-23
+// Recovery detail on a refusal names blocking submissions and a native-owner
+// notice. The preview answers with the same closed status and reason as
+// without it, and its body carries neither the blocking IDs nor the notice.
+func TestProtectedPreviewFailureHidesRecoveryDetail(t *testing.T) {
+	t.Run("api-remediation/AC-23", func(t *testing.T) {
+		blocking := []uuid.UUID{uuid.New(), uuid.New()}
+		notice := "fixture native owner pid 4242 on machine fixture-host-9f3c holds the slot"
+		for _, reason := range []credprotect.FailureReason{credprotect.FailureBlocked, credprotect.FailureSlotBusy, credprotect.FailureRecoveryRequired, credprotect.FailureNotRecorded, credprotect.FailureTransport} {
+			plain := httptest.NewRecorder()
+			writePlanFailure(plain, credprotect.NewAttemptFailure(reason, nil, nil))
+			detailed := httptest.NewRecorder()
+			writePlanFailure(detailed, credprotect.NewAttemptFailure(reason, nil, &credprotect.OperationRecovery{State: credprotect.RecoveryRequired, Blocking: blocking, MayBePermanent: true, Notice: notice}))
+			if detailed.Code != plain.Code || detailed.Body.String() != plain.Body.String() {
+				t.Fatalf("%s: recovery detail changed the answer: %d %s, without it %d %s", reason, detailed.Code, detailed.Body.String(), plain.Code, plain.Body.String())
+			}
+			body := detailed.Body.String()
+			for _, id := range blocking {
+				if strings.Contains(body, id.String()) {
+					t.Fatalf("%s: body names blocking submission %s", reason, id)
+				}
+			}
+			if strings.Contains(body, "4242") || strings.Contains(body, "fixture-host-9f3c") {
+				t.Fatalf("%s: body carries the native-owner notice", reason)
+			}
+		}
+	})
 }
