@@ -4,8 +4,8 @@
       "kind": "openwatch",
       "version": "",
       "module_h1": "",
-      "commit": "617bf64201429890158b6c5adb53f0997aef3adc",
-      "pin": "openwatch:617bf64201429890158b6c5adb53f0997aef3adc:commands-sha256:f09180bc2894edece958a6f6c92fe3a74faee3997f1b90b1e5e273c6e9c5e4e4",
+      "commit": "58d10f4b94faba7f975bdf919c24e5eccdf8ffff",
+      "pin": "openwatch:58d10f4b94faba7f975bdf919c24e5eccdf8ffff:commands-sha256:c747af1cf6561c86713295f161aa68061429314ae9f572f3fc3db48a632207eb",
       "files": [
         {
           "path": "api/openapi.yaml",
@@ -189,7 +189,7 @@
         },
         {
           "path": "internal/kensa/doc.go",
-          "sha256": "a6c0e64f018d271edf32bf5196408872bb6ddb3b8fce1888bd306f384f37e04f"
+          "sha256": "6bb2bad6dc067c7990aec523cf1d1fe65f8941b860a3b150d29f3954ee409bd9"
         },
         {
           "path": "internal/kensa/executor.go",
@@ -237,7 +237,7 @@
         },
         {
           "path": "internal/kensa/remediatefunc.go",
-          "sha256": "9e03ad1d03c6587e09766be46a42890b6aef61891ce995039a316654a5bde521"
+          "sha256": "89fd941a616b99a11c458d77c502d86ecf9edbf6c4490fbd2905e321a0bebcf6"
         },
         {
           "path": "internal/kensa/scanfunc.go",
@@ -249,7 +249,7 @@
         },
         {
           "path": "internal/kensa/types.go",
-          "sha256": "57042617d47498c64c659bf28594f23607dacf9c677b5303468fba75e485c0b3"
+          "sha256": "cbabcff21fac0fbb854d93751322ba71b1721cb9bce8d07d0118954500fe695c"
         },
         {
           "path": "internal/kensa/variables.go",
@@ -269,7 +269,7 @@
         },
         {
           "path": "internal/mutationresult/types.go",
-          "sha256": "55ec93003a2e603e02aaa7544e9bac18347678e700ce69a4569ac5a4612d0879"
+          "sha256": "18162741dee15cd244627d135e4a70b4c6d9eae33faf4594182b8184abe13734"
         },
         {
           "path": "internal/notifyfeed/mutation.go",
@@ -349,7 +349,7 @@
         },
         {
           "path": "internal/remediation/execution.go",
-          "sha256": "d7adeafb6fbb6c67653c28478be3239a0c82c274529f38026e08eff74830280d"
+          "sha256": "abcbb9267d2e2ce0f06a54062b0b206e3e32765fd92020a5c112389ea856baa4"
         },
         {
           "path": "internal/remediation/mutation.go",
@@ -365,7 +365,7 @@
         },
         {
           "path": "internal/remediation/types.go",
-          "sha256": "d07c4f0b90a1927cb642749bb35ffd3f9fe5c504fa78c4b9ab4c96257331ae8e"
+          "sha256": "730bbc3355b32be9d1b71bddafce8e2e47637b5c78231cd4bdc572b16017c487"
         },
         {
           "path": "internal/retention/policy.go",
@@ -377,7 +377,7 @@
         },
         {
           "path": "internal/server/handlers.go",
-          "sha256": "7ebac92a90095d571aa100aa378d7a36574c7480a31901021c2188926e3dde35"
+          "sha256": "26a0a9beafff732e5a5f341e264a6847b90ed436262da25e7220ffbd96ae5c7c"
         },
         {
           "path": "internal/server/remediation_handlers.go",
@@ -385,7 +385,7 @@
         },
         {
           "path": "internal/server/server.go",
-          "sha256": "1c2bd64cc9494296f56433550adaa6873cdb07a5fe0640955007fd2da2081e78"
+          "sha256": "dd757a1af11027cf4e7253a40048daa66ba93b8fabcf5b3481435dd04c1c6294"
         },
         {
           "path": "internal/ssh/authorder.go",
@@ -553,7 +553,7 @@
         },
         {
           "path": "internal/worker/remediation_worker.go",
-          "sha256": "4e3427a5e6bc888e4d5a42589f58524f7647c1bae5e7d09368546429aed69434"
+          "sha256": "9b044fedd0bd39cbf8037a06edcdbce9e188694f97ebe90b464f80183e80090b"
         },
         {
           "path": "internal/worker/scan_signals.go",
