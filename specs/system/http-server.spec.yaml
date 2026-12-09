@@ -418,25 +418,122 @@ spec:
           wraps: $case.wraps
         returned_before_context_ended: true
     - id: AC-12
-      description: GET / returns the embedded SPA index.html with a 200 status and a text/html content type.
+      description: >-
+        v1.7.0 concrete form. GET / returns 200 with a text/html content
+        type, and the body is the embedded spa/index.html, byte for byte.
       priority: high
       references_constraints: [C-10]
+      inputs:
+        handler: newSPAHandler(), over the embedded spa/ tree
+        request:
+          method: GET
+          path: /
+          credentials: none
+      expected_output:
+        status: 200
+        headers:
+          Content-Type: text/html, with any parameters
+        body: the embedded spa/index.html
     - id: AC-13
-      description: GET a non-API, unmatched path (a client-side route such as /hosts) returns the SPA index.html (200) so deep links and reloads resolve.
+      description: >-
+        v1.7.0 concrete form. GET of a non-API path that names no file, a
+        client-side route, returns 200 with a text/html content type and
+        the embedded spa/index.html, so deep links and reloads resolve. Two
+        named cases: /hosts and /hosts/deep/link.
       priority: high
       references_constraints: [C-10]
+      inputs:
+        handler: newSPAHandler(), over the embedded spa/ tree
+        cases:
+          hosts:
+            request: {method: GET, path: /hosts, credentials: none}
+          hosts_deep_link:
+            request: {method: GET, path: /hosts/deep/link, credentials: none}
+      expected_output:
+        status: 200
+        headers:
+          Content-Type: text/html, with any parameters
+        body: the embedded spa/index.html
     - id: AC-14
-      description: GET an unmatched /api/ path returns 404 and does NOT serve the SPA index.html.
+      description: >-
+        v1.7.0 concrete form. GET of an unmatched /api/ path returns 404
+        and does not serve the SPA: the content type is not text/html and
+        the body is not index.html. Three named cases.
       priority: critical
       references_constraints: [C-10]
+      inputs:
+        handler: newSPAHandler(), over the embedded spa/ tree
+        cases:
+          unknown_v1_route:
+            request: {method: GET, path: /api/v1/definitely-not-a-route, credentials: none}
+          unknown_api_version:
+            request: {method: GET, path: /api/v2/hosts, credentials: none}
+          api_root:
+            request: {method: GET, path: /api/, credentials: none}
+      expected_output:
+        status: 404
+        headers:
+          Content-Type: anything but text/html
+        body: anything but the embedded spa/index.html
     - id: AC-15
-      description: A compressible static asset is gzip-encoded (Content-Encoding gzip, Vary Accept-Encoding, body decodes to the original) when and only when the request sends Accept-Encoding gzip; without it the response is identity-encoded.
+      description: >-
+        v1.7.0 concrete form. A compressible static asset is gzip-encoded
+        when and only when the request accepts gzip. With gzip accepted the
+        response has Content-Encoding gzip, Vary naming Accept-Encoding, and
+        a body that decodes to the original asset exactly. Without it, the
+        response has no Content-Encoding and the body is the original
+        asset. Three named cases.
       priority: high
       references_constraints: [C-11]
+      inputs:
+        handler: newSPAHandlerFS over a fixture tree
+        asset:
+          path: assets/app.js
+          content: {generated: test.spa_fixture_app_js}
+        request:
+          method: GET
+          path: /assets/app.js
+          credentials: none
+        cases:
+          accepts_gzip:
+            accept_encoding: gzip, deflate, br
+            content_encoding: gzip
+          no_accept_encoding:
+            accept_encoding: none sent
+            content_encoding: none
+          accepts_br_only:
+            accept_encoding: br
+            content_encoding: none
+      expected_output:
+        status: 200
+        headers:
+          Content-Encoding: $case.content_encoding
+          Vary_when_gzip: names Accept-Encoding
+        decoded_body: $asset.content
     - id: AC-16
-      description: A content-hashed asset under assets/ is served with Cache-Control immutable + max-age=31536000 and an ETag; a matching If-None-Match returns 304; index.html is served Cache-Control no-cache so a new deploy is picked up.
+      description: >-
+        v1.7.0 concrete form. A content-hashed asset under assets/ is served
+        with Cache-Control carrying immutable and max-age=31536000, and a
+        quoted strong ETag; index.html is served with Cache-Control
+        no-cache, so a new deploy is picked up. Through 1.6.0 this criterion
+        also held the 304 revalidation, now AC-27. Two named cases.
       priority: high
       references_constraints: [C-11]
+      inputs:
+        handler: newSPAHandlerFS over a fixture tree
+        cases:
+          hashed_asset:
+            request: {method: GET, path: /assets/app.js, credentials: none}
+            headers:
+              Cache-Control: directives include immutable and max-age=31536000
+              ETag: a quoted strong tag
+          index_html:
+            request: {method: GET, path: /, credentials: none}
+            headers:
+              Cache-Control: no-cache
+      expected_output:
+        status: 200
+        headers: $case.headers
     - id: AC-17
       description: Every response carries Strict-Transport-Security (max-age >= 1 year, includeSubDomains), Content-Security-Policy (with frame-ancestors 'none' and default-src 'self'), X-Content-Type-Options nosniff, X-Frame-Options DENY, and Referrer-Policy no-referrer. A request under /docs gets a CSP that relaxes script/style to 'unsafe-inline' (for Swagger UI) but still denies framing.
       priority: high
@@ -693,3 +790,27 @@ spec:
           content_type: application/json
           schema_ref: '#/components/schemas/ErrorEnvelope'
         operations_with_a_request_body_minimum: 1
+    - id: AC-27
+      description: >-
+        v1.7.0, split from AC-16. A GET whose If-None-Match matches the
+        resource's ETag returns 304 with no body, both for a hashed asset
+        and for index.html, which is not immutable and so must revalidate
+        (C-11). Two named cases.
+      priority: high
+      references_constraints: [C-11]
+      inputs:
+        handler: newSPAHandlerFS over a fixture tree
+        cases:
+          hashed_asset:
+            path: /assets/app.js
+          index_html:
+            path: /
+        request:
+          method: GET
+          path: $case.path
+          credentials: none
+          headers:
+            If-None-Match: the ETag of an earlier GET of the same path
+      expected_output:
+        status: 304
+        body_bytes: 0
