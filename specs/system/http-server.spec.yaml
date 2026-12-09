@@ -1,7 +1,7 @@
 spec:
   id: system-http-server
   title: HTTPS server with TLS hot-reload
-  version: "1.6.0"
+  version: "1.7.0"
   status: approved
   tier: 2
 
@@ -23,6 +23,7 @@ spec:
         - chi router with correlation + idempotency middleware
         - http.Server with locked timeouts
         - TLS GetCertificate with mtime cache
+        - One request body size limit for every route
       excludes:
         - Graceful shutdown verification under load
         - HTTP/3, QUIC
@@ -143,6 +144,24 @@ spec:
         not shortened. CP bugs/OW-OW-131.
       type: technical
       enforcement: error
+    - id: C-17
+      description: >-
+        Every request body MUST be limited to 1 MiB (1048576 bytes) before
+        any other middleware or any handler reads it. A request whose
+        Content-Length exceeds the limit, or whose body exceeds it while it
+        is read (a chunked body has no Content-Length), gets 413 with the
+        canonical error envelope: error.code validation.body_too_large,
+        error.fault client, error.retryable false and error.detail.max_bytes
+        1048576. Such a request reaches no handler and no idempotency
+        lookup or store, so it records no audit event and no
+        idempotency_keys row. A body at or under the limit reaches the
+        handler whole and unchanged. The limit is the same on every route:
+        every request body api/openapi.yaml declares is application/json,
+        and none needs more than 1 MiB (route inventory, OW-109). A route
+        that needs a larger body MUST be declared in this constraint, with
+        its limit, before it is added. CP bugs/OW-OW-178.
+      type: security
+      enforcement: error
   acceptance_criteria:
     - id: AC-01
       description: Server.Run() binds to cfg.Server.Listen and accepts HTTPS connections using TLSCert and TLSKey via GetCertificate.
@@ -235,3 +254,181 @@ spec:
         the same moment is still served to completion with 200.
       priority: high
       references_constraints: [C-16]
+    - id: AC-22
+      description: >-
+        v1.7.0 - An anonymous POST /api/v1/auth/login (postAuthLogin) whose
+        body exceeds 1048576 bytes returns 413 with the canonical error
+        envelope (error.code validation.body_too_large, error.fault client,
+        error.retryable false, error.detail.max_bytes 1048576), the
+        request's X-Correlation-Id and C-12's X-Content-Type-Options nosniff,
+        and the login handler never runs: the
+        body carries the correct password of an existing account, yet no
+        auth.login.success or auth.login.failure event is recorded for the
+        request. Two named cases: a declared Content-Length one byte over
+        the limit, and a chunked body with no Content-Length.
+      priority: critical
+      references_constraints: [C-17, C-12]
+      inputs:
+        operation: postAuthLogin
+        caller: anonymous
+        account:
+          username: ac22-signin
+          password: {generated: users.password}
+        request:
+          method: POST
+          path: /api/v1/auth/login
+          credentials: none
+          content_type: application/json
+          body: >-
+            {"username":"ac22-signin","password":"<account password>","padding":"aaa..."},
+            with padding filled to body_bytes
+        cases:
+          declared_length:
+            content_length: 1048577
+            body_bytes: 1048577
+            correlation_id: ac22-declared-length
+          chunked:
+            transfer_encoding: chunked
+            body_bytes: 2097152
+            correlation_id: ac22-chunked
+      expected_output:
+        status: 413
+        schema: ErrorEnvelope
+        headers:
+          X-Correlation-Id: $case.correlation_id
+          X-Content-Type-Options: nosniff
+        body:
+          error:
+            code: validation.body_too_large
+            fault: client
+            retryable: false
+            detail:
+              max_bytes: 1048576
+        audit:
+          - action: auth.login.success
+            count: 0
+          - action: auth.login.failure
+            count: 0
+    - id: AC-23
+      description: >-
+        v1.7.0 - A signed-in viewer's POST /api/v1/diagnostics:echo
+        (postDiagnosticsEcho) with an Idempotency-Key and a body over
+        1048576 bytes returns 413 with the canonical error envelope
+        (error.code validation.body_too_large, error.fault client,
+        error.retryable false, error.detail.max_bytes 1048576), stores no
+        idempotency_keys row for the caller and key, and records no
+        integration.plugin.executed event for the request. The body is a
+        valid echo request after leading JSON white space, so a server
+        without the limit answers 200 and stores a row. Two named cases: a
+        declared Content-Length one byte over the limit, and a chunked body
+        with no Content-Length.
+      priority: critical
+      references_constraints: [C-17]
+      inputs:
+        operation: postDiagnosticsEcho
+        caller:
+          role: viewer
+          id: {generated: users.id}
+        request:
+          method: POST
+          path: /api/v1/diagnostics:echo
+          credentials: session cookie with a matching X-CSRF-Token
+          content_type: application/json
+          headers:
+            Idempotency-Key: $case.idempotency_key
+          body: >-
+            body_bytes minus the object's length of spaces, then
+            {"message":"<case message>"}
+        cases:
+          declared_length:
+            content_length: 1048577
+            body_bytes: 1048577
+            idempotency_key: ac23-declared-length
+            message: ac23 declared length
+            correlation_id: ac23-declared-length
+          chunked:
+            transfer_encoding: chunked
+            body_bytes: 2097152
+            idempotency_key: ac23-chunked
+            message: ac23 chunked
+            correlation_id: ac23-chunked
+      expected_output:
+        status: 413
+        schema: ErrorEnvelope
+        body:
+          error:
+            code: validation.body_too_large
+            fault: client
+            retryable: false
+            detail:
+              max_bytes: 1048576
+        state:
+          idempotency_keys:
+            row: {actor_id: $caller.id, key: $case.idempotency_key}
+            count: 0
+        audit:
+          - action: integration.plugin.executed
+            count: 0
+    - id: AC-24
+      description: >-
+        v1.7.0 - A signed-in viewer's POST /api/v1/diagnostics:echo
+        (postDiagnosticsEcho) with an Idempotency-Key and a body of exactly
+        1048576 bytes, the limit, returns 200 with an EchoResponse whose
+        echoed field is the message at the very end of the body, and stores
+        one idempotency_keys row for the caller and key with
+        response_status 200. The message follows the white space, so a body
+        cut short anywhere fails to decode. Two named cases: a declared
+        Content-Length and a chunked body.
+      priority: critical
+      references_constraints: [C-17]
+      inputs:
+        operation: postDiagnosticsEcho
+        caller:
+          role: viewer
+          id: {generated: users.id}
+        request:
+          method: POST
+          path: /api/v1/diagnostics:echo
+          credentials: session cookie with a matching X-CSRF-Token
+          content_type: application/json
+          headers:
+            Idempotency-Key: $case.idempotency_key
+          body: >-
+            body_bytes minus the object's length of spaces, then
+            {"message":"<case message>"}
+        cases:
+          declared_length:
+            content_length: 1048576
+            body_bytes: 1048576
+            idempotency_key: ac24-declared-length
+            message: ac24 at the limit, declared
+          chunked:
+            transfer_encoding: chunked
+            body_bytes: 1048576
+            idempotency_key: ac24-chunked
+            message: ac24 at the limit, chunked
+      expected_output:
+        status: 200
+        schema: EchoResponse
+        body:
+          echoed: $case.message
+        state:
+          idempotency_keys:
+            row: {actor_id: $caller.id, key: $case.idempotency_key}
+            count: 1
+            response_status: 200
+    - id: AC-25
+      description: >-
+        v1.7.0 - Every operation in api/openapi.yaml that declares a
+        requestBody declares application/json as its only content type, so
+        no route takes an upload or another body form that C-17's single 1
+        MiB limit was not sized for. An operation that declares any other
+        content type is named in the failure.
+      priority: high
+      references_constraints: [C-17]
+      inputs:
+        contract: api/openapi.yaml
+        read: the content types of every operation's requestBody, following $ref into components.requestBodies
+      expected_output:
+        operations_with_a_body_type_other_than_application_json: []
+        operations_with_a_request_body_minimum: 1
