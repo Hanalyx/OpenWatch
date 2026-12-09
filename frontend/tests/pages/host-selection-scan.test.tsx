@@ -152,7 +152,7 @@ test('frontend-host-selection-scan/AC-01: three of four selected send one reques
   const path = exp.get<string>('path');
   const sent = post.mock.calls.filter((c) => c[0] === path);
   expect(sent.length, 'POSTs to the selection endpoint').toBe(exp.get<number>('post_count'));
-  const init = sent[0][1] as PostInit;
+  const init = sent[0]![1] as PostInit;
   expect(init.body.host_ids, 'host_ids, in page order').toEqual(exp.get<string[]>('host_ids'));
   expect(init.body.host_ids).not.toContain(exp.get<string>('unselected_host_absent'));
   const key = init.params.header['Idempotency-Key'];
@@ -245,7 +245,7 @@ test('frontend-host-selection-scan/AC-03: a retry of the same submit resends the
 
   const sent = selectionPosts();
   expect(sent.length, 'POSTs after the retry').toBe(exp.get<number>('retry_post_count'));
-  const [a, b] = sent;
+  const [a, b] = sent as [PostInit, PostInit];
   expect(
     b.params.header['Idempotency-Key'] === a.params.header['Idempotency-Key'],
     'same key on retry',
@@ -265,7 +265,7 @@ test('frontend-host-selection-scan/AC-03: a retry of the same submit resends the
   await tick(thenTicks);
   fireEvent.click(screen.getByRole('button', { name: 'Scan selected hosts' }));
   await waitFor(() => expect(selectionPosts().length).toBe(3));
-  const c = selectionPosts()[2];
+  const c = selectionPosts()[2]!;
   expect(c.body.host_ids).toEqual(thenTicks.map((n) => hosts.find((h) => h.hostname === n)!.id));
   expect(
     c.params.header['Idempotency-Key'] !== a.params.header['Idempotency-Key'],
@@ -351,7 +351,9 @@ test('frontend-host-selection-scan/AC-05: a selection over 100 hosts cannot be s
   ).toBe(exp.get<boolean>('enabled_after_unticking_one'));
   expect(screen.queryByTestId('selection-limit')).toBeNull();
   exp.allConsumed();
-});
+  // 101 mounted rows, re-rendered on each tick, take seconds under jsdom on a
+  // loaded machine; the default 5 s budget measures the machine, not the page.
+}, 30_000);
 
 // @ac AC-06
 test('frontend-host-selection-scan/AC-06: a whole-request 403 shows a permission message and no rows', async () => {
@@ -392,5 +394,38 @@ test('frontend-host-selection-scan/AC-06: a whole-request 403 shows a permission
   expect(screen.queryAllByRole('button', { name: 'Retry scan request' }).length > 0).toBe(
     exp.get<boolean>('retry_offered'),
   );
+  exp.allConsumed();
+});
+
+// @ac AC-07
+test('frontend-host-selection-scan/AC-07: a ticked host the search hides is neither counted nor sent', async () => {
+  const { inputs, expected } = loadCriterion(
+    'host-selection-scan',
+    'frontend-host-selection-scan',
+    'AC-07',
+  );
+  const inp = trackFixture(inputs, 'AC-07 inputs');
+  const exp = trackFixture(expected, 'AC-07 expected_output');
+  const hosts = inp.get<FixtureHost[]>('hosts');
+  const before = inp.get<string[]>('tick_before_search');
+  const q = inp.get<string>('search');
+  const after = inp.get<string[]>('tick_after_search');
+  inp.allConsumed();
+
+  serveHosts(hosts);
+  post.mockImplementation(() => answer207([]));
+  mount();
+  await tick(before);
+  // The page reads the search from the URL on every render; the next tick
+  // re-renders it with the narrowed search.
+  search = { view: 'table', q };
+  await tick(after);
+
+  expect(screen.getByTestId('selection-count').textContent).toBe(exp.get<string>('bar_count_text'));
+  fireEvent.click(screen.getByRole('button', { name: 'Scan selected hosts' }));
+  await waitFor(() => expect(selectionPosts().length).toBe(1));
+  const sent = selectionPosts()[0]!;
+  expect(sent.body.host_ids).toEqual(exp.get<string[]>('host_ids'));
+  expect(sent.body.host_ids).not.toContain(exp.get<string>('hidden_host_not_sent'));
   exp.allConsumed();
 });

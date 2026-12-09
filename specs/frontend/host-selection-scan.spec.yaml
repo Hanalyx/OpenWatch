@@ -26,8 +26,9 @@ spec:
       A request that did not complete (no response, or a 5xx) offers a
       Retry that resends the identical body with the identical key, so the
       server replays its stored answer and no host is queued twice. Only
-      hosts the current search and filters show are sent; a ticked host
-      that a filter hides is dropped from the selection. Scanning is
+      hosts the current search and filters show are counted and sent; a
+      ticked host that a filter hides is neither counted nor sent while it
+      is hidden. Scanning is
       not a tier axis, so no license or entitlement check is made.
     related_specs:
       - api-host-selection-scan
@@ -123,7 +124,8 @@ spec:
           - {id: 22222222-2222-4222-8222-222222222222, hostname: web-02}
           - {id: 33333333-3333-4333-8333-333333333333, hostname: db-01}
           - {id: 44444444-4444-4444-8444-444444444444, hostname: db-02}
-        tick: [web-01, db-01, db-02]
+        # Ticked out of page order, so a request built in click order fails.
+        tick: [db-02, web-01, db-01]
         can_write: true
       expected_output:
         post_count: 1
@@ -151,11 +153,15 @@ spec:
           - {id: 22222222-2222-4222-8222-222222222222, hostname: web-02}
           - {id: 33333333-3333-4333-8333-333333333333, hostname: db-01}
           - {id: 44444444-4444-4444-8444-444444444444, hostname: db-02}
-        tick: [web-01, db-01, db-02]
+        # Two queued, so a summary that counts the wrong outcome is visible.
+        tick: [web-01, web-02, db-01, db-02]
         response_status: 207
         response_results:
           - {host_id: 11111111-1111-4111-8111-111111111111, outcome: queued,
              scan_id: aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa, status: queued,
+             queued_at: '2026-12-09T09:00:00Z'}
+          - {host_id: 22222222-2222-4222-8222-222222222222, outcome: queued,
+             scan_id: ffffffff-ffff-4fff-8fff-ffffffffffff, status: queued,
              queued_at: '2026-12-09T09:00:00Z'}
           - {host_id: 33333333-3333-4333-8333-333333333333, outcome: already_active,
              scan_id: bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb, status: running,
@@ -164,9 +170,10 @@ spec:
       expected_output:
         rows:
           - {host: web-01, text: 'Queued as scan aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'}
+          - {host: web-02, text: 'Queued as scan ffffffff-ffff-4fff-8fff-ffffffffffff'}
           - {host: db-01, text: 'Already running as scan bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'}
           - {host: db-02, text: 'Not available: the host was not found or has been removed.'}
-        summary: 1 queued, 1 already active, 1 not available
+        summary: 2 queued, 1 already active, 1 not available
         selection_cleared: true
       priority: critical
       references_constraints: [C-05]
@@ -260,3 +267,26 @@ spec:
         retry_offered: false
       priority: high
       references_constraints: [C-03]
+    - id: AC-07
+      description: >-
+        A ticked host that the search hides is neither counted nor sent.
+        With web-01 and db-01 ticked, a search for "web" leaves only the
+        web hosts shown; ticking web-02 then shows 2 selected and Scan
+        selected sends only web-01 and web-02, in page order.
+      inputs:
+        hosts:
+          - {id: 11111111-1111-4111-8111-111111111111, hostname: web-01}
+          - {id: 22222222-2222-4222-8222-222222222222, hostname: web-02}
+          - {id: 33333333-3333-4333-8333-333333333333, hostname: db-01}
+          - {id: 44444444-4444-4444-8444-444444444444, hostname: db-02}
+        tick_before_search: [web-01, db-01]
+        search: web
+        tick_after_search: [web-02]
+      expected_output:
+        bar_count_text: 2 selected
+        host_ids:
+          - 11111111-1111-4111-8111-111111111111
+          - 22222222-2222-4222-8222-222222222222
+        hidden_host_not_sent: 33333333-3333-4333-8333-333333333333
+      priority: high
+      references_constraints: [C-01]
