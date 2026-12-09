@@ -22,6 +22,15 @@ spec:
   # split; each new outcome takes a new id from AC-20 on, and no id is
   # renumbered. C-02's last clause now states the behavior the handler has
   # always had for a cursor that is not the compound form.
+  #
+  # The backfill exposed four gaps, all fixed under the same unpublished
+  # 1.6.0. C-04 states the lower bound: limit=0 panicked the handler (CP
+  # bugs/OW-OW-180, AC-32). C-05 says detail is present only when the
+  # event recorded one, as the contract always had it (AC-33), and that
+  # redactions is [] rather than null when nothing was scrubbed (CP
+  # bugs/OW-OW-181, AC-34). C-02 says next_cursor is null when no more
+  # events follow, including on an exactly full last page (CP
+  # bugs/OW-OW-182, AC-08 case exactly_full, AC-35).
   version: "1.6.0"
   status: approved
   tier: 2
