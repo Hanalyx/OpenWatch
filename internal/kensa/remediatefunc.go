@@ -348,18 +348,14 @@ func findRule(rules []*kensaapi.Rule, ruleID string) *kensaapi.Rule {
 // loudly rejected) at a single site rather than absorbed by whichever switch
 // happens to see it first.
 //
-// NOT DETECTED HERE: the "engine refused without mutating the host" case, e.g.
-// Kensa v0.8.0's duplicate-audit-action guard declining to write a second
-// drop-in for an already-audited action. Kensa surfaces that as StepResult
-// Success=false plus a human-readable Detail, with no distinguishable
-// TransactionStatus, so telling it apart from a genuine failure would mean
-// pattern-matching step text. That is not a dependency worth taking on a path
-// that mutates hosts as root: a text change upstream would silently reclassify
-// real failures. Until Kensa exposes an explicit signal, a refusal maps by its
-// status like anything else, which lands on "reverted" (host untouched). That
-// is truthful, just less specific than it could be. Tracked as a Kensa request;
-// remediation.StatusNotApplied and the DB enum already accept the value so
-// wiring it later is a one-line change here.
+// That includes a refusal. From v0.14.0 Kensa reports "declined at the first
+// step without touching the host" (e.g. its duplicate-audit-action guard) as
+// the explicit TransactionStatus `refused` (KN-OW-014), with the reason in
+// Steps[0].Detail, and OutcomeOf maps it to not_applied. Nothing here inspects step text to
+// detect one: on a path that mutates hosts as root, a wording change upstream
+// would silently reclassify real failures. A refusal at a later step is not
+// `refused`; Kensa reports it as rollback_failed, which maps to
+// partially_applied.
 func mapTxns(in []kensaapi.TransactionResult) []RemediationTxn {
 	out := make([]RemediationTxn, 0, len(in))
 	for _, t := range in {

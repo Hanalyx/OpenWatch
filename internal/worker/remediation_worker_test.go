@@ -5,6 +5,7 @@
 //	AC-07  TestRemediationWorker_Execute_Committed_FlipsRuleToPass
 //	AC-07  TestRemediationWorker_Execute_Errored_Failed_NoFlip
 //	AC-07  TestRemediationWorker_HMACMismatch_DeadLettered_NoExecutorCall
+//	AC-21  TestRemediationWorker_HeldHostIsAFailureThatNotifies
 
 package worker
 
@@ -486,4 +487,98 @@ func requestHostAndRule(t *testing.T, pool *pgxpool.Pool, id uuid.UUID) (uuid.UU
 		t.Fatalf("request lookup: %v", err)
 	}
 	return hostID, ruleID
+}
+
+// govRecorder records RemediationFailed calls.
+type govRecorder struct {
+	calls []string // "action/finalStatus"
+	hosts []uuid.UUID
+	rules []string
+}
+
+func (g *govRecorder) RemediationFailed(_ context.Context, hostID uuid.UUID, ruleID, action, finalStatus string) error {
+	g.calls = append(g.calls, action+"/"+finalStatus)
+	g.hosts = append(g.hosts, hostID)
+	g.rules = append(g.rules, ruleID)
+	return nil
+}
+
+// workerHeldHostRoute is a fixture for Kensa's held-host route text (KN-359).
+const workerHeldHostRoute = "host web-07 holds unfinished transaction 0193a5c2-0000-7000-8000-000000000359: " +
+	"run `kensa recover --host web-07` to finish it before new work"
+
+// @ac AC-21
+// AC-21, through the worker: Kensa's held-host refusal (errored,
+// HostUnchanged=true, the route in Error, no steps, no pre-states) drives the
+// request to failed with the route as its review note, raises exactly one
+// failure notification, and flips no rule. HostUnchanged=true is what
+// `refused` carries too; this is the case the refused mapping must never
+// absorb.
+func TestRemediationWorker_HeldHostIsAFailureThatNotifies(t *testing.T) {
+	t.Run("api-remediation/AC-21", func(t *testing.T) {
+		pool := freshPool(t)
+		user := seedUser(t, pool)
+		hostID := seedHost(t, pool, user)
+		const ruleID = "audit-sudo-log"
+
+		rec := &emitRecorder{}
+		svc := recordingSvc(pool, rec)
+		reqID := seedApprovedRequest(t, pool, svc, hostID, ruleID)
+
+		var calls atomic.Int64
+		held := func(ctx context.Context, h uuid.UUID, r string) (*kensa.RemediationRunResult, kensa.FailureReason, error) {
+			calls.Add(1)
+			return &kensa.RemediationRunResult{
+				HostID: h, RuleID: r, StartedAt: time.Now().UTC(), CompletedAt: time.Now().UTC(),
+				Transactions: []kensa.RemediationTxn{{
+					TxnID:         uuid.Must(uuid.NewV7()),
+					Status:        "errored",
+					HostUnchanged: true,
+					Err:           workerHeldHostRoute,
+				}},
+			}, "", nil
+		}
+		exec := kensa.NewExecutor(stubBridge{plain: []byte("x")}, rec.executorEmit()).
+			WithRemediateFunc(held, noopRollback())
+		key := remediationKey(t)
+		gov := &govRecorder{}
+		rw := NewRemediationWorker(RemediationConfig{
+			Pool: pool, Executor: exec, Service: svc,
+			Writer:   transactionlog.NewWriter(pool, rec.writerEmit()),
+			QueueKey: key, Emit: rec.Emit(), Governance: gov,
+		})
+
+		jobID := enqueueRemediationJob(t, pool, key, reqID, hostID, ruleID)
+		job, jobCtx, err := queue.Dequeue(context.Background(), pool)
+		if err != nil {
+			t.Fatalf("dequeue: %v", err)
+		}
+		rw.ProcessJob(jobCtx, job)
+
+		if calls.Load() != 1 {
+			t.Fatalf("remediate calls = %d, want 1", calls.Load())
+		}
+		if st := requestStatus(t, pool, reqID); st != "failed" {
+			t.Errorf("request status = %q, want failed", st)
+		}
+		var note string
+		if err := pool.QueryRow(context.Background(),
+			`SELECT coalesce(review_note, '') FROM remediation_requests WHERE id = $1`, reqID).Scan(&note); err != nil {
+			t.Fatalf("read review_note: %v", err)
+		}
+		if note != workerHeldHostRoute {
+			t.Error("review_note is not Kensa's route text; the operator loses the command that unblocks the host")
+		}
+		if len(gov.calls) != 1 || gov.calls[0] != RemediationActionExecute+"/failed" {
+			t.Errorf("failure notifications = %v, want exactly one %s/failed", gov.calls, RemediationActionExecute)
+		} else if gov.hosts[0] != hostID || gov.rules[0] != ruleID {
+			t.Error("the failure notification names a different host or rule")
+		}
+		if _, ok := ruleStateStatus(t, pool, hostID, ruleID); ok {
+			t.Error("host_rule_state row exists for the rule; a held host must flip nothing")
+		}
+		if js := jobStatus(t, pool, jobID); js != queue.StatusCompleted {
+			t.Errorf("job status = %q, want completed", js)
+		}
+	})
 }

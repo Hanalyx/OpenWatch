@@ -204,10 +204,10 @@ func TestAPI_RemediationPlan_Live(t *testing.T) {
 	})
 }
 
-// @ac AC-19
+// @ac AC-22
 // Without the rule corpus, getRemediationPlan returns 503 naming the corpus.
 func TestAPI_RemediationPlan_CorpusNotLoaded(t *testing.T) {
-	t.Run("api-remediation/AC-19", func(t *testing.T) {
+	t.Run("api-remediation/AC-22", func(t *testing.T) {
 		url, id, srv := planFixture(t)
 		srv.WithRemediationPlan(nil).WithRemediationPlanUnavailable(kensa.RuleCorpusUnavailable)
 		wantError(t, getPlanAs(t, url, id), http.StatusServiceUnavailable,
@@ -216,11 +216,11 @@ func TestAPI_RemediationPlan_CorpusNotLoaded(t *testing.T) {
 	})
 }
 
-// @ac AC-20
+// @ac AC-23
 // When the Kensa engine did not start, getRemediationPlan returns 503 naming
 // the engine, not the corpus.
 func TestAPI_RemediationPlan_EngineNotStarted(t *testing.T) {
-	t.Run("api-remediation/AC-20", func(t *testing.T) {
+	t.Run("api-remediation/AC-23", func(t *testing.T) {
 		url, id, srv := planFixture(t)
 		srv.WithRemediationPlan(nil).WithRemediationPlanUnavailable(kensa.EngineUnavailable)
 		wantError(t, getPlanAs(t, url, id), http.StatusServiceUnavailable,
@@ -229,11 +229,11 @@ func TestAPI_RemediationPlan_EngineNotStarted(t *testing.T) {
 	})
 }
 
-// @ac AC-21
+// @ac AC-24
 // When planning times out reaching the host, getRemediationPlan returns 502
 // and says so.
 func TestAPI_RemediationPlan_HostTimeout(t *testing.T) {
-	t.Run("api-remediation/AC-21", func(t *testing.T) {
+	t.Run("api-remediation/AC-24", func(t *testing.T) {
 		url, id, srv := planFixture(t)
 		srv.WithRemediationPlan(func(ctx context.Context, h uuid.UUID, r string) (*kensa.RemediationPlan, kensa.FailureReason, error) {
 			return nil, kensa.ReasonTimeout, errors.New("dial tcp 192.0.2.10:22: i/o timeout")

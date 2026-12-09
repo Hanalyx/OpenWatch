@@ -61,6 +61,7 @@ domains:
             - api-fleet-connectivity-breakdown
             - api-host-connectivity-check
             - api-host-scan
+            - api-host-selection-scan
             - system-alerts
             - api-alerts
             - system-activity
@@ -142,6 +143,7 @@ domains:
             - frontend-activity
             - frontend-add-host
             - frontend-hosts-list
+            - frontend-host-selection-scan
             - frontend-scans
             - frontend-settings
             - frontend-settings-scan-config

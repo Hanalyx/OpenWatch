@@ -18,6 +18,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -171,36 +172,21 @@ func TestFIPS_TLSHandshakeAndHealth(t *testing.T) {
 			"OPENWATCH_IDENTITY_CREDENTIAL_KEY_FILE="+dek,
 			"OPENWATCH_LOGGING_LEVEL=warn",
 		)
-		stderr := &bytes.Buffer{}
-		cmd.Stderr = stderr
-		if err := cmd.Start(); err != nil {
-			t.Fatalf("start FIPS binary: %v", err)
-		}
-		t.Cleanup(func() {
-			_ = cmd.Process.Signal(os.Interrupt)
-			_, _ = cmd.Process.Wait()
-		})
+		stderr, exited := startLogged(t, cmd)
 
-		// Poll for the listener; up to 5s.
+		// Poll for the listener, bounded by fipsStartupTimeout.
 		client := &http.Client{
 			Timeout: 2 * time.Second,
 			Transport: &http.Transport{
 				TLSClientConfig: &tls.Config{InsecureSkipVerify: true}, //nolint:gosec // test cert
 			},
 		}
-		var resp *http.Response
-		deadline := time.Now().Add(5 * time.Second)
-		for time.Now().Before(deadline) {
-			r, err := client.Get("https://127.0.0.1:" + port + "/api/v1/health")
-			if err == nil {
-				resp = r
-				break
-			}
-			time.Sleep(50 * time.Millisecond)
-		}
+		started := time.Now()
+		resp, why := waitForHealth(client, "https://127.0.0.1:"+port+"/api/v1/health", exited, fipsStartupTimeout)
 		if resp == nil {
-			t.Fatalf("FIPS binary did not serve /health within 5s\nstderr: %s", stderr.String())
+			t.Fatalf("FIPS binary did not serve /health (%s)\nstderr: %s", why, stderr.String())
 		}
+		t.Logf("FIPS binary served /health after %s", time.Since(started).Round(time.Millisecond))
 		defer resp.Body.Close()
 		if resp.StatusCode != http.StatusOK {
 			t.Errorf("status = %d, want 200", resp.StatusCode)
@@ -219,6 +205,58 @@ func TestFIPS_TLSHandshakeAndHealth(t *testing.T) {
 		}
 		if !got.DbConnected {
 			t.Error("db_connected = false")
+		}
+	})
+}
+
+// TestFIPSHarness_StderrDuringStartupFailure guards AC-05's launch harness,
+// not a criterion of its own, so it carries no @ac. It needs no build or
+// database, so CI's -race documentation path runs it. A plain bytes.Buffer in
+// startLogged makes the keeps_writing case a data race, which is what the
+// race detector reported on AC-05's timeout path (CP bugs/OW-OW-186).
+func TestFIPSHarness_StderrDuringStartupFailure(t *testing.T) {
+	haveTool(t, "sh")
+	// Nothing listens on this port: it was free when probed and is closed.
+	url := "https://127.0.0.1:" + pickFreePortStr(t) + "/api/v1/health"
+	client := &http.Client{Timeout: 200 * time.Millisecond}
+
+	t.Run("keeps_writing", func(t *testing.T) {
+		// A process that never listens and keeps logging, like the FIPS
+		// binary still starting when the deadline passes.
+		cmd := exec.Command("sh", "-c", "while :; do echo still-starting >&2; sleep 0.02; done")
+		stderr, exited := startLogged(t, cmd)
+		resp, why := waitForHealth(client, url, exited, 500*time.Millisecond)
+		if resp != nil {
+			resp.Body.Close()
+			t.Fatal("got a response from a port nothing listens on")
+		}
+		if want := "no response within 500ms"; why != want {
+			t.Errorf("reason = %q, want %q", why, want)
+		}
+		if !strings.Contains(stderr.String(), "still-starting") {
+			t.Error("stderr read on the timeout path lacks the child's output")
+		}
+	})
+
+	t.Run("exits_early", func(t *testing.T) {
+		// A process that fails before listening must end the wait at once,
+		// with all of its stderr in hand, not after the full timeout.
+		cmd := exec.Command("sh", "-c", "echo invalid-config >&2; exit 3")
+		stderr, exited := startLogged(t, cmd)
+		began := time.Now()
+		resp, why := waitForHealth(client, url, exited, 10*time.Second)
+		if resp != nil {
+			resp.Body.Close()
+			t.Fatal("got a response from a port nothing listens on")
+		}
+		if want := "the process exited before serving"; why != want {
+			t.Errorf("reason = %q, want %q", why, want)
+		}
+		if waited := time.Since(began); waited > 5*time.Second {
+			t.Errorf("waited %s after the process exited; want the wait to end at exit", waited.Round(time.Millisecond))
+		}
+		if got := stderr.String(); got != "invalid-config\n" {
+			t.Errorf("stderr = %q, want the child's whole output %q", got, "invalid-config\n")
 		}
 	})
 }
@@ -306,6 +344,78 @@ func extractField(s, needle string) string {
 		}
 	}
 	return ""
+}
+
+// fipsStartupTimeout bounds how long AC-05 waits for the FIPS binary to
+// serve /health. Idle, it serves in about 0.1 s (108 ms measured on a 16-core
+// machine, 2026-12-09). The old 5 s budget still failed a strict run at a
+// 5-minute load average of 20 to 24 on 16 cores (CP bugs/OW-OW-186), so the
+// slowdown under contention is large and was not measured. 30 s is six times
+// the budget that failed and stays far inside go test's 900 s per-package
+// timeout. It costs nothing when the binary is healthy, and a binary that
+// exits early still fails at once, because waitForHealth stops when the
+// process exits.
+const fipsStartupTimeout = 30 * time.Second
+
+// lockedBuffer collects a child process's stderr. os/exec copies the output
+// into the writer from its own goroutine, so a plain bytes.Buffer read before
+// Wait returns is a data race. The race detector reported exactly that on
+// AC-05's timeout path (CP bugs/OW-OW-186).
+type lockedBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *lockedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *lockedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+// startLogged starts cmd with its stderr captured, and returns the capture
+// and a channel that closes once the process has exited and os/exec has
+// copied all of its stderr. Cleanup interrupts the process and waits for
+// that.
+func startLogged(t *testing.T, cmd *exec.Cmd) (*lockedBuffer, <-chan struct{}) {
+	t.Helper()
+	stderr := &lockedBuffer{}
+	cmd.Stderr = stderr
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("start %s: %v", filepath.Base(cmd.Path), err)
+	}
+	exited := make(chan struct{})
+	go func() {
+		_ = cmd.Wait()
+		close(exited)
+	}()
+	t.Cleanup(func() {
+		_ = cmd.Process.Signal(os.Interrupt)
+		<-exited
+	})
+	return stderr, exited
+}
+
+// waitForHealth polls url every 50 ms until it answers, the process exits,
+// or timeout passes. It returns the response, or nil and the reason.
+func waitForHealth(client *http.Client, url string, exited <-chan struct{}, timeout time.Duration) (*http.Response, string) {
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		if r, err := client.Get(url); err == nil {
+			return r, ""
+		}
+		select {
+		case <-exited:
+			return nil, "the process exited before serving"
+		case <-time.After(50 * time.Millisecond):
+		}
+	}
+	return nil, "no response within " + timeout.String()
 }
 
 // pickFreePortStr probes a free TCP port and returns it as a string.
