@@ -14,10 +14,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"sort"
 	"strings"
 	"testing"
 
@@ -154,7 +154,7 @@ func TestRemediation_AlreadyCompliantIsReadOnTheRemediationPathOnly(t *testing.T
 			"internal/kensa/remediatefunc.go":       true, // mapTxns, the remediation adapter
 			"internal/worker/remediation_worker.go": true, // mapExecTxns
 		}
-		var readers []string
+		var readers, sites []string
 		for _, dir := range []string{"internal", "cmd"} {
 			err := filepath.WalkDir(filepath.Join(root, dir), func(p string, d os.DirEntry, err error) error {
 				if err != nil {
@@ -167,9 +167,13 @@ func TestRemediation_AlreadyCompliantIsReadOnTheRemediationPathOnly(t *testing.T
 				if err != nil {
 					return err
 				}
-				if strings.Contains(string(b), "AlreadyCompliant") {
-					rel, _ := filepath.Rel(root, p)
-					readers = append(readers, filepath.ToSlash(rel))
+				rel, _ := filepath.Rel(root, p)
+				rel = filepath.ToSlash(rel)
+				for i, line := range strings.Split(string(b), "\n") {
+					if strings.Contains(line, "AlreadyCompliant") {
+						readers = append(readers, rel)
+						sites = append(sites, fmt.Sprintf("%s:%d", rel, i+1))
+					}
 				}
 				return nil
 			})
@@ -177,23 +181,24 @@ func TestRemediation_AlreadyCompliantIsReadOnTheRemediationPathOnly(t *testing.T
 				t.Fatalf("walk %s: %v", dir, err)
 			}
 		}
-		sort.Strings(readers)
 		var outside []string
-		for _, r := range readers {
+		for i, r := range readers {
 			if !allowed[r] && !strings.HasPrefix(r, "internal/remediation/") {
-				outside = append(outside, r)
+				outside = append(outside, sites[i])
 			}
 		}
-		if len(outside) > 0 {
-			t.Errorf("AlreadyCompliant is read outside the remediation path: %v", outside)
+		for _, site := range outside {
+			t.Errorf("AlreadyCompliant is read outside the remediation path at %s", site)
 		}
-		for f := range allowed {
+		// Positive control: the scan must still find the remediation-path
+		// reads, or it is passing because it reads nothing.
+		for _, f := range []string{"internal/kensa/remediatefunc.go", "internal/worker/remediation_worker.go"} {
 			found := false
 			for _, r := range readers {
 				found = found || r == f
 			}
 			if !found {
-				t.Errorf("%s no longer reads AlreadyCompliant; this check is stale", f)
+				t.Errorf("%s no longer reads AlreadyCompliant; the scan has lost its positive control", f)
 			}
 		}
 	})

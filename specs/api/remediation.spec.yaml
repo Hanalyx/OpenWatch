@@ -27,6 +27,11 @@ spec:
       Reject are pure state transitions over remediation_requests, and
       ProjectLift is a read-only projection over host_rule_state.
 
+      v1.9.1 - scope no longer lists an audit-events endpoint. It was never
+      served: GET /api/v1/remediation/requests/{id}/audit-events is absent
+      from api/openapi.yaml and has no handler. It appears only in the
+      skeleton api/remediation.yaml.
+
       OPEN-CORE BOUNDARY: read (remediation:read), request
       (remediation:request), approve/reject (remediation:approve), and the act
       verbs execute (remediation:execute) and rollback (remediation:rollback)
@@ -77,7 +82,7 @@ spec:
         - remediation_requests + remediation_transactions tables (migration 0037)
         - The free lifecycle service - Request / Approve / Reject / Get / ListRequests / ListSteps / ProjectLift
         - The execution service methods - MarkExecuting / RecordExecution / MarkRolledBack + the remediation_transactions journal
-        - The free HTTP endpoints (list, get, request, approve, reject, steps, audit-events)
+        - The free HTTP endpoints (list, get, request, approve, reject, steps)
         - The queued single-rule execute/rollback (Tier A free core) - HMAC-signed remediation job, worker dispatch by job_type, host_rule_state flip-to-pass on a committed run
       excludes:
         - :dry-run (returns 501, not yet built; no longer license-gated)
@@ -296,7 +301,7 @@ spec:
         response: $expected
         status_402_returned: never
     - id: AC-07
-      description: 'Worker execution path: a queued remediation job with a valid HMAC drives an approved request approved -> executing -> executed when the executor returns a committed transaction, writes a remediation_transactions journal row (kensa_txn_id, phase_result=committed), and flips the rule to pass in host_rule_state (the compliance score moves). A committed run that the executor reports as errored, or a host-side failure, transitions the request to failed and writes no flip. A job whose payload HMAC does not verify is dead-lettered (queue.Fail) with scheduler.job.hmac_rejected and no executor invocation.'
+      description: 'Worker execution path: a queued remediation job with a valid HMAC drives an approved request approved -> executing -> executed when the executor returns a committed transaction, writes a remediation_transactions journal row (kensa_txn_id, phase_result=committed), and flips the rule to pass in host_rule_state (the compliance score moves). An errored transaction, or an executor error that is not a lost race for the host (a host-side failure), transitions the request to failed and writes no flip. A job whose payload HMAC does not verify is dead-lettered (queue.Fail) with scheduler.job.hmac_rejected and no executor invocation.'
       priority: critical
       references_constraints: [C-08]
       inputs:
@@ -536,9 +541,9 @@ spec:
         describing no change. The reason names the actual news, that the host
         already satisfied the rule, because "not applied" alone reads as an
         engine refusal. The field is consulted on the remediation path only:
-        Kensa leaves it false on the check-only transactions inside a scan
-        result, where every passing rule would otherwise look like a real
-        remediation.
+        OpenWatch reads AlreadyCompliant nowhere on the scan path, because on
+        a check-only transaction inside a scan result every passing rule
+        would otherwise look like a real remediation.
       priority: critical
       references_constraints: [C-09]
       inputs:
