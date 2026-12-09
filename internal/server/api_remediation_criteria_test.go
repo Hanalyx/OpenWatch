@@ -52,7 +52,7 @@ func anonymousDo(t *testing.T, method, url string) int {
 	return resp.StatusCode
 }
 
-func countRows(t *testing.T, pool *pgxpool.Pool, query string, args ...any) int {
+func countRemediationRows(t *testing.T, pool *pgxpool.Pool, query string, args ...any) int {
 	t.Helper()
 	var n int
 	if err := pool.QueryRow(context.Background(), query, args...).Scan(&n); err != nil {
@@ -116,7 +116,7 @@ func TestAPI_Remediation_AnonymousAndReviewRBAC(t *testing.T) {
 		}
 
 		// Unknown host: 404 hosts.not_found and no remediation row.
-		before := countRows(t, pool, `SELECT count(*) FROM remediation_requests`)
+		before := countRemediationRows(t, pool, `SELECT count(*) FROM remediation_requests`)
 		gr := doReq(t, asRole(t, "POST", base, auth.RoleOpsLead,
 			map[string]any{"host_id": uuid.Must(uuid.NewV7()).String(), "rule_id": "r"}))
 		if gr.StatusCode != http.StatusNotFound {
@@ -125,7 +125,7 @@ func TestAPI_Remediation_AnonymousAndReviewRBAC(t *testing.T) {
 			t.Errorf("unknown-host code = %q, want hosts.not_found", code)
 		}
 		gr.Body.Close()
-		if after := countRows(t, pool, `SELECT count(*) FROM remediation_requests`); after != before {
+		if after := countRemediationRows(t, pool, `SELECT count(*) FROM remediation_requests`); after != before {
 			t.Errorf("unknown-host request wrote %d remediation rows, want 0", after-before)
 		}
 	})
@@ -390,7 +390,7 @@ func TestAPI_Remediation_PlanSummariesAreNeverStored(t *testing.T) {
 		stub := &stubPlan{plans: []*kensa.RemediationPlan{samplePlan("sshd-permit-root-no", "set PermitRootLogin no")}}
 		srv.WithRemediationPlan(stub.fn)
 
-		before := countRows(t, pool, `SELECT count(*) FROM remediation_transactions`)
+		before := countRemediationRows(t, pool, `SELECT count(*) FROM remediation_transactions`)
 		resp, p := getPlan(t, url, id)
 		resp.Body.Close()
 		if resp.StatusCode != http.StatusOK {
@@ -399,7 +399,7 @@ func TestAPI_Remediation_PlanSummariesAreNeverStored(t *testing.T) {
 		if len(p.Before) != 1 || p.Before[0].Summary != "PermitRootLogin was yes" {
 			t.Error("the plan's capture summary was not returned as Kensa rendered it")
 		}
-		if after := countRows(t, pool, `SELECT count(*) FROM remediation_transactions`); after != before {
+		if after := countRemediationRows(t, pool, `SELECT count(*) FROM remediation_transactions`); after != before {
 			t.Errorf("a plan read wrote %d journal rows, want 0", after-before)
 		}
 	})
