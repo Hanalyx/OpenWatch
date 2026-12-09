@@ -62,7 +62,7 @@ spec:
       type: technical
       enforcement: error
     - id: C-04
-      description: limit > 200 returns 400 pagination.limit_exceeded
+      description: 'A limit outside 1 to 200 returns 400 pagination.limit_exceeded with human_message "limit must be between 1 and 200", before any query runs. v1.6.0: the lower bound is new (CP bugs/OW-OW-180). Through 1.5.0 this constraint named only limit > 200, the handler accepted limit=0, and a request with limit=0 panicked the handler and closed the connection with no response. The contract has always declared minimum 1 for this parameter.'
       type: technical
       enforcement: error
     - id: C-05
@@ -1402,5 +1402,44 @@ spec:
             retryable: false
             detail:
               required_permission: "audit:read"
+        absent:
+          - items
+    - id: AC-32
+      description: >
+        v1.6.0 (CP bugs/OW-OW-180). GET /api/v1/audit/events with a limit
+        below 1 (getAuditEvents), called by an auditor, gets an HTTP
+        response, not a closed connection: 400 with the canonical error
+        envelope, error.code "pagination.limit_exceeded", error.fault
+        "client", error.retryable false and error.human_message "limit
+        must be between 1 and 200", and no items.
+      priority: critical
+      references_constraints: [C-04]
+      inputs:
+        operation: getAuditEvents
+        request:
+          method: GET
+          path: /api/v1/audit/events
+          query:
+            limit: $limit
+          credentials: openwatch_session cookie of the seeded auditor fixture user
+        caller:
+          role: auditor
+          permission: audit:read
+        cases:
+          limit_0:
+            limit: 0
+          limit_negative:
+            limit: -1
+      expected_output:
+        transport: an HTTP response is received; the connection is not closed without one
+        status: 400
+        schema: ErrorEnvelope
+        content_type: application/json
+        body:
+          error:
+            code: pagination.limit_exceeded
+            fault: client
+            retryable: false
+            human_message: limit must be between 1 and 200
         absent:
           - items

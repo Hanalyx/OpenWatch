@@ -3,6 +3,7 @@
 package server
 
 import (
+	"io"
 	"net/http"
 	neturl "net/url"
 	"testing"
@@ -126,5 +127,38 @@ func TestAPI_AuditEvents_ListDeniedWithoutAuditRead(t *testing.T) {
 		resp, body := fetch(t, req)
 		wantEnvelope(t, "GET /api/v1/audit/events without audit:read", resp, body,
 			http.StatusForbidden, "authz.permission_denied", "policy", map[string]string{"required_permission": "audit:read"})
+	})
+}
+
+// @ac AC-32
+// api-audit-events-query/AC-32 (v1.6.0, CP bugs/OW-OW-180): a limit below 1
+// gets a 400 envelope. limit=0 used to panic the handler, and the client
+// got a closed connection with no response at all.
+func TestAPI_AuditEvents_LimitBelowOneRejected(t *testing.T) {
+	t.Run("api-audit-events-query/AC-32", func(t *testing.T) {
+		url, _ := freshAPIServer(t)
+		for _, tc := range []struct{ name, limit string }{
+			{"limit_0", "0"},
+			{"limit_negative", "-1"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				what := "GET /api/v1/audit/events limit=" + tc.limit
+				req := asRole(t, "GET", url+"/api/v1/audit/events?limit="+tc.limit, auth.RoleAuditor, nil)
+				resp, err := http.DefaultClient.Do(req)
+				if err != nil {
+					t.Fatalf("%s: no HTTP response; the connection closed without one", what)
+				}
+				defer resp.Body.Close()
+				body, err := io.ReadAll(resp.Body)
+				if err != nil {
+					t.Fatalf("%s: reading the body failed", what)
+				}
+				wantEnvelope(t, what, resp, body, http.StatusBadRequest, "pagination.limit_exceeded", "client", nil)
+				env, _ := decodeObject(t, what, body)["error"].(map[string]any)
+				if hm, _ := env["human_message"].(string); hm != "limit must be between 1 and 200" {
+					t.Errorf("%s: error.human_message is not \"limit must be between 1 and 200\"", what)
+				}
+			})
+		}
 	})
 }

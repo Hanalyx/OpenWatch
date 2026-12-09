@@ -544,11 +544,14 @@ func (h *handlers) GetAuditEvents(w http.ResponseWriter, r *http.Request, params
 	limit := int32(50)
 	if params.Limit != nil {
 		// Bound BEFORE narrowing to int32 — guards against negative or
-		// > 2B inputs that would overflow the conversion.
+		// > 2B inputs that would overflow the conversion. The contract's
+		// minimum is 1: limit=0 used to reach the cursor code with no rows
+		// and panic (spec api-audit-events-query C-04/AC-32, CP
+		// bugs/OW-OW-180).
 		v := *params.Limit
-		if v < 0 || v > 200 {
+		if v < 1 || v > 200 {
 			writeError(w, http.StatusBadRequest, "pagination.limit_exceeded", "client",
-				"limit must be between 0 and 200", false)
+				"limit must be between 1 and 200", false)
 			return
 		}
 		limit = int32(v)
