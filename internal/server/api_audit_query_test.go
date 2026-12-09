@@ -383,6 +383,18 @@ func TestAPI_AuditEvents_LastPageNullCursor(t *testing.T) {
 				t.Errorf("next_cursor is %s, want null", jsonKind(page["next_cursor"]))
 			}
 		})
+
+		// v1.6.0 (CP bugs/OW-OW-182): a last page that exactly fills the
+		// limit also carries next_cursor null, not a cursor to an empty page.
+		t.Run("exactly_full", func(t *testing.T) {
+			clearAuditEvents(t, pool)
+			seedAuditRows(t, pool, fixtureRange(810, 3, fixtureTime(t, "2026-03-02T01:00:00Z"), time.Minute, "fixture.list.full")...)
+			items, page := auditPage(t, url, auth.RoleAuditor, "limit=3")
+			wantIDsInOrder(t, "exactly_full", itemIDs(t, "exactly_full", items), fixtureIDsDesc(810, 3, 1))
+			if page["next_cursor"] != nil {
+				t.Errorf("next_cursor is %s, want null; the page holds the last matching events", jsonKind(page["next_cursor"]))
+			}
+		})
 	})
 }
 

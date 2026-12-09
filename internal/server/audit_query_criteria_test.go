@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	neturl "net/url"
+	"strings"
 	"testing"
 	"time"
 
@@ -302,6 +303,48 @@ func TestAPI_AuditEvents_UnscrubbedEventRedactionsEmptyArray(t *testing.T) {
 				}
 				wantEmptyRedactions(t, what, arr[0])
 			})
+		}
+	})
+}
+
+// @ac AC-35
+// api-audit-events-query/AC-35 (v1.6.0, CP bugs/OW-OW-182): one more
+// matching event than the limit gives a full page with the compound cursor
+// of its last item, and following that cursor returns exactly the one
+// remaining event with next_cursor null.
+func TestAPI_AuditEvents_OneMoreThanLimitCursor(t *testing.T) {
+	t.Run("api-audit-events-query/AC-35", func(t *testing.T) {
+		url, pool := freshAPIServer(t)
+		clearAuditEvents(t, pool)
+		// Fixtures 3501..3504 at 2026-03-05T00:01 .. 00:04.
+		seedAuditRows(t, pool, fixtureRange(3500, 4, fixtureTime(t, "2026-03-05T00:00:00Z"), time.Minute, "fixture.list.plusone")...)
+
+		items, page := auditPage(t, url, auth.RoleAuditor, "limit=3")
+		wantIDsInOrder(t, "first page", itemIDs(t, "first page", items), fixtureIDsDesc(3500, 4, 2))
+		cursor, ok := page["next_cursor"].(string)
+		if !ok {
+			t.Fatalf("first page: next_cursor is %s, want a string; one more event matches", jsonKind(page["next_cursor"]))
+		}
+		// The time part names the boundary instant; its zone offset follows
+		// the server's clock zone, so compare instants, as AC-15 does.
+		tsPart, idPart, found := strings.Cut(cursor, "|")
+		if !found {
+			t.Errorf("first page: next_cursor has no | separator")
+		} else {
+			if ts, err := time.Parse(time.RFC3339Nano, tsPart); err != nil {
+				t.Errorf("first page: next_cursor time part is not RFC 3339")
+			} else if !ts.Equal(fixtureTime(t, "2026-03-05T00:02:00Z")) {
+				t.Errorf("first page: next_cursor time part is not the last item's occurred_at (fixture 3502)")
+			}
+			if idPart != fixtureID(3502) {
+				t.Errorf("first page: next_cursor id part is not the last item's id (fixture 3502)")
+			}
+		}
+
+		items, page = auditPage(t, url, auth.RoleAuditor, "limit=3&cursor="+neturl.QueryEscape(cursor))
+		wantIDsInOrder(t, "second page", itemIDs(t, "second page", items), []string{fixtureID(3501)})
+		if page["next_cursor"] != nil {
+			t.Errorf("second page: next_cursor is %s, want null", jsonKind(page["next_cursor"]))
 		}
 	})
 }

@@ -54,7 +54,7 @@ spec:
       type: technical
       enforcement: error
     - id: C-02
-      description: 'Default sort MUST be occurred_at DESC, id DESC (stable tiebreak). v1.3.1: the cursor MUST be the matching COMPOUND keyset "<RFC3339Nano occurred_at>|<id>", and the next-page predicate MUST be the row-value (occurred_at, id) < ($cursor_ts, $cursor_id) so a row sharing the boundary occurred_at is not dropped (a timestamp-only cursor with occurred_at < $cursor silently skipped boundary-tie rows). v1.6.0 wording: a cursor that does not parse as that compound form, such as a legacy timestamp-only cursor (no "|"), is not applied, so the request returns the page it returns with no cursor and never a page cut by the lossy timestamp-only predicate. Through 1.5.0 this clause said such a cursor is "rejected"; the handler has never answered it with an error, and parseAuditCursor documents the same not-applied behavior.'
+      description: 'Default sort MUST be occurred_at DESC, id DESC (stable tiebreak). v1.3.1: the cursor MUST be the matching COMPOUND keyset "<RFC3339Nano occurred_at>|<id>", and the next-page predicate MUST be the row-value (occurred_at, id) < ($cursor_ts, $cursor_id) so a row sharing the boundary occurred_at is not dropped (a timestamp-only cursor with occurred_at < $cursor silently skipped boundary-tie rows). v1.6.0 wording: a cursor that does not parse as that compound form, such as a legacy timestamp-only cursor (no "|"), is not applied, so the request returns the page it returns with no cursor and never a page cut by the lossy timestamp-only predicate. Through 1.5.0 this clause said such a cursor is "rejected"; the handler has never answered it with an error, and parseAuditCursor documents the same not-applied behavior. v1.6.0: next_cursor is a string only when at least one more matching event follows the page, and JSON null otherwise, including when the page exactly fills the limit; the cursor format is unchanged. Through 1.5.0 the handler emitted a cursor whenever the page filled the limit, so an exactly full last page carried a cursor that led to an empty page (CP bugs/OW-OW-182).'
       type: technical
       enforcement: error
     - id: C-03
@@ -375,11 +375,11 @@ spec:
                 - "00000000-0000-7000-8000-000000000701"
     - id: AC-08
       description: >
-        v1.6.0 concrete form. When the page holds fewer events than the
-        limit, GET /api/v1/audit/events (getAuditEvents) returns them with
-        the required next_cursor key present and JSON null. A page that
-        exactly fills the limit is outside this criterion: the handler
-        emits a cursor for it, an open question reported with OW-88.
+        v1.6.0 concrete form. When the page holds the last matching
+        events, GET /api/v1/audit/events (getAuditEvents) returns them
+        with the required next_cursor key present and JSON null. That
+        holds when the page holds fewer events than the limit and, since
+        v1.6.0 (CP bugs/OW-OW-182), when the page exactly fills the limit.
       priority: high
       references_constraints: [C-02]
       inputs:
@@ -388,25 +388,42 @@ spec:
           method: GET
           path: /api/v1/audit/events
           query:
-            limit: 200
+            limit: $limit
           credentials: openwatch_session cookie of the seeded auditor fixture user
         caller:
           role: auditor
           permission: audit:read
-        stored_events:
-          - id: "00000000-0000-7000-8000-000000000801"
-            occurred_at: "2026-03-02T00:01:00Z"
-          - id: "00000000-0000-7000-8000-000000000802"
-            occurred_at: "2026-03-02T00:02:00Z"
+        cases:
+          two_events:
+            limit: 200
+            stored_events:
+              - id: "00000000-0000-7000-8000-000000000801"
+                occurred_at: "2026-03-02T00:01:00Z"
+              - id: "00000000-0000-7000-8000-000000000802"
+                occurred_at: "2026-03-02T00:02:00Z"
+            ids_in_order:
+              - "00000000-0000-7000-8000-000000000802"
+              - "00000000-0000-7000-8000-000000000801"
+          exactly_full:
+            limit: 3
+            stored_events:
+              - id: "00000000-0000-7000-8000-000000000811"
+                occurred_at: "2026-03-02T01:01:00Z"
+              - id: "00000000-0000-7000-8000-000000000812"
+                occurred_at: "2026-03-02T01:02:00Z"
+              - id: "00000000-0000-7000-8000-000000000813"
+                occurred_at: "2026-03-02T01:03:00Z"
+            ids_in_order:
+              - "00000000-0000-7000-8000-000000000813"
+              - "00000000-0000-7000-8000-000000000812"
+              - "00000000-0000-7000-8000-000000000811"
       expected_output:
         status: 200
         schema: AuditEventsPage
         content_type: application/json
         body:
           items:
-            ids_in_order:
-              - "00000000-0000-7000-8000-000000000802"
-              - "00000000-0000-7000-8000-000000000801"
+            ids_in_order: $case.ids_in_order
           next_cursor: null
     - id: AC-09
       description: >
@@ -1568,3 +1585,61 @@ spec:
             elements:
               - correlation_id: $event.correlation_id
                 redactions: []
+    - id: AC-35
+      description: >
+        v1.6.0 (CP bugs/OW-OW-182). When exactly one more event matches
+        than the limit, GET /api/v1/audit/events (getAuditEvents) returns
+        the newest limit events with a string next_cursor in the compound
+        form "<RFC3339Nano occurred_at>|<id>" of the page's last item, and
+        a follow-up request with that cursor returns exactly the one
+        remaining event with next_cursor null.
+      priority: high
+      references_constraints: [C-02]
+      inputs:
+        operation: getAuditEvents
+        request:
+          method: GET
+          path: /api/v1/audit/events
+          query:
+            limit: 3
+          credentials: openwatch_session cookie of the seeded auditor fixture user
+        caller:
+          role: auditor
+          permission: audit:read
+        stored_events:
+          - id: "00000000-0000-7000-8000-000000003501"
+            occurred_at: "2026-03-05T00:01:00Z"
+          - id: "00000000-0000-7000-8000-000000003502"
+            occurred_at: "2026-03-05T00:02:00Z"
+          - id: "00000000-0000-7000-8000-000000003503"
+            occurred_at: "2026-03-05T00:03:00Z"
+          - id: "00000000-0000-7000-8000-000000003504"
+            occurred_at: "2026-03-05T00:04:00Z"
+      expected_output:
+        status: 200
+        schema: AuditEventsPage
+        content_type: application/json
+        body:
+          items:
+            ids_in_order:
+              - "00000000-0000-7000-8000-000000003504"
+              - "00000000-0000-7000-8000-000000003503"
+              - "00000000-0000-7000-8000-000000003502"
+          next_cursor:
+            form: "<RFC3339Nano occurred_at>|<id>"
+            occurred_at_part: the instant 2026-03-05T00:02:00Z, in any zone offset
+            id_part: "00000000-0000-7000-8000-000000003502"
+        then:
+          request:
+            method: GET
+            path: /api/v1/audit/events
+            query:
+              limit: 3
+              cursor: $response.body.next_cursor
+          status: 200
+          schema: AuditEventsPage
+          body:
+            items:
+              ids_in_order:
+                - "00000000-0000-7000-8000-000000003501"
+            next_cursor: null
