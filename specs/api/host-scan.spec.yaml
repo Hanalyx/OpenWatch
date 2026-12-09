@@ -1,7 +1,13 @@
 spec:
   id: api-host-scan
   title: On-demand compliance scan API — POST /hosts/{id}/scans
-  version: "1.1.0"
+  # 1.2.0 (OW-101, bugs/OW-OW-176): the single-flight check and the
+  # insert run in one transaction under a per-host advisory lock shared
+  # with postHostsScan (C-07, AC-10). Before, the active-run check read
+  # outside the transaction with no lock, so two concurrent requests could
+  # both enqueue. AC-01 to AC-09 are unchanged and still carry no inputs
+  # or expected_output; their OW-81 backfill is a separate change.
+  version: "1.2.0"
   status: approved
   tier: 2
 
@@ -82,6 +88,18 @@ spec:
         already-queued job ran, recorded as scheduled with no requester.
       type: technical
       enforcement: error
+    - id: C-07
+      description: >-
+        The active-run check and the job and scan_runs inserts run in one
+        transaction, after that transaction takes a per-host transaction
+        advisory lock in the two-int keyspace, which no bigint advisory lock
+        (the worker's per-host execution lock included) can share. The same
+        lock and code path serve postHostsScan (api-host-selection-scan
+        C-05). Concurrent requests from either operation therefore leave at
+        most one queued or running on-demand scan_runs row, and one scan
+        job, for a host that had none. bugs/OW-OW-176.
+      type: technical
+      enforcement: error
 
   acceptance_criteria:
     - id: AC-01
@@ -132,3 +150,45 @@ spec:
         on the same counts (trigger removed) records exactly one job.
       priority: critical
       references_constraints: [C-06]
+    - id: AC-10
+      description: >-
+        Two requests for the same idle host, released together from one
+        barrier, leave exactly one queued scan_runs row and one job_queue
+        scan job for it; a postHostScan that does not create it answers
+        409 conflict.scan_active, and every scan id a 202 or 207 reports
+        for the host is that run's id. Repeated 50 times on a fresh host
+        each time, for two postHostScan calls and for a postHostScan racing
+        a postHostsScan.
+      priority: critical
+      references_constraints: [C-02, C-07]
+      inputs:
+        worker: stopped, so runs stay queued while the test reads them
+        caller: {id: {generated: users.id}, username: fixture-ops_lead, role: ops_lead}
+        repetitions: 50
+        host_per_repetition: {id: {generated: hosts.id}, hostname_pattern: "race-NN.ow101.example.org", active_runs: 0}
+        cases:
+          two_singles:
+            first: {operation: postHostScan, path: '/api/v1/hosts/{id}/scans', path_id: $host_per_repetition.id}
+            second: {operation: postHostScan, path: '/api/v1/hosts/{id}/scans', path_id: $host_per_repetition.id}
+          single_and_selection:
+            first: {operation: postHostScan, path: '/api/v1/hosts/{id}/scans', path_id: $host_per_repetition.id}
+            second: {operation: postHostsScan, path: '/api/v1/hosts:scan', body: {host_ids: [$host_per_repetition.id]}}
+        request:
+          method: POST
+          credentials: openwatch_session cookie of a session issued to the caller
+          idempotency_keys: a fresh key per request
+          send: both requests released from one barrier
+      expected_output:
+        per_repetition:
+          state:
+            scan_runs:
+              - {host_id: $host_per_repetition.id, status: queued, rows: 1}
+            job_queue:
+              - {payload_host_id: $host_per_repetition.id, job_type: scan, rows: 1}
+          responses:
+            postHostScan: '202 with the one scan_runs id as scan_id, or 409 conflict.scan_active'
+            postHostsScan: {status: 207, result_scan_id: the one scan_runs id}
+          created_by_exactly_one_request: true
+        audit:
+          - action: scan.queued
+            count_per_repetition: 1
