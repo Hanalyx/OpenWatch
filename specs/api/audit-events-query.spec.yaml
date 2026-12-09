@@ -66,7 +66,7 @@ spec:
       type: technical
       enforcement: error
     - id: C-05
-      description: Each item MUST include id, correlation_id, action, severity, actor_type, occurred_at, recorded_at, detail (redacted), redactions
+      description: 'Each item MUST include id, correlation_id, action, severity, actor_type, occurred_at, recorded_at and redactions, and detail (redacted), when the event recorded one. An event with no recorded detail omits the detail key; the contract does not list detail as required. v1.6.0: through 1.5.0 this constraint listed detail unconditionally, which neither the contract nor the handler ever promised (reported with OW-88).'
       type: technical
       enforcement: error
     - id: C-06
@@ -414,10 +414,10 @@ spec:
         GET /api/v1/audit/events (getAuditEvents) returns an item carrying
         id, correlation_id, action, severity, actor_type, occurred_at,
         recorded_at, detail and redactions with the stored values and the
-        contract's JSON types. An event stored with no detail or no
-        redactions is outside this case: the handler omits detail and
-        sends redactions as null for it, an open question reported with
-        OW-88.
+        contract's JSON types. An event with no recorded detail is covered
+        by AC-33. An event stored with no redactions is outside this case:
+        the handler sends redactions as null for it, an open question
+        reported with OW-88.
       priority: critical
       references_constraints: [C-05]
       inputs:
@@ -1443,3 +1443,65 @@ spec:
             human_message: limit must be between 1 and 200
         absent:
           - items
+    - id: AC-33
+      description: >
+        v1.6.0 (spec correction, reported with OW-88). For an event that
+        recorded no detail, GET /api/v1/audit/events (getAuditEvents)
+        returns the item without a detail key, not with detail null or
+        an empty object, and still carries id, correlation_id, action,
+        actor_type, occurred_at, recorded_at and redactions. The case
+        covers an event written by the audit writer with no detail and a
+        stored row whose detail column is NULL.
+      priority: high
+      references_constraints: [C-05]
+      inputs:
+        operation: getAuditEvents
+        request:
+          method: GET
+          path: /api/v1/audit/events
+          query:
+            correlation_id: $event.correlation_id
+          credentials: openwatch_session cookie of the seeded auditor fixture user
+        caller:
+          role: auditor
+          permission: audit:read
+        cases:
+          emitted_without_detail:
+            event:
+              written_by: audit.EmitSync, the audit writer's redact-then-insert path
+              action: auth.login.success
+              actor_type: user
+              actor_id: u-3301
+              correlation_id: fixture-corr-nodetail-emitted
+              detail: not set
+          stored_null_detail:
+            event:
+              id: "00000000-0000-7000-8000-000000003302"
+              correlation_id: fixture-corr-nodetail-stored
+              action: fixture.item.nodetail
+              actor_type: system
+              detail: null
+              redactions: null
+              occurred_at: "2026-05-05T00:00:00Z"
+      expected_output:
+        status: 200
+        schema: AuditEventsPage
+        content_type: application/json
+        body:
+          items:
+            - correlation_id: $event.correlation_id
+              action: $event.action
+              actor_type: $event.actor_type
+              id:
+                json_type: string
+              occurred_at:
+                json_type: string
+                format: date-time
+              recorded_at:
+                json_type: string
+                format: date-time
+              redactions:
+                present: true
+          item_count: 1
+        absent:
+          - items[0].detail

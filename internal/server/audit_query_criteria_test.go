@@ -3,13 +3,16 @@
 package server
 
 import (
+	"context"
 	"io"
 	"net/http"
 	neturl "net/url"
 	"testing"
 	"time"
 
+	"github.com/Hanalyx/openwatch/internal/audit"
 	"github.com/Hanalyx/openwatch/internal/auth"
+	"github.com/Hanalyx/openwatch/internal/correlation"
 	"github.com/google/uuid"
 )
 
@@ -157,6 +160,69 @@ func TestAPI_AuditEvents_LimitBelowOneRejected(t *testing.T) {
 				env, _ := decodeObject(t, what, body)["error"].(map[string]any)
 				if hm, _ := env["human_message"].(string); hm != "limit must be between 1 and 200" {
 					t.Errorf("%s: error.human_message is not \"limit must be between 1 and 200\"", what)
+				}
+			})
+		}
+	})
+}
+
+// emitAuditEventSync writes one event through the audit writer's own
+// redact-then-insert path and returns once the row is committed.
+func emitAuditEventSync(t *testing.T, corrID string, code audit.Code, ev audit.Event) {
+	t.Helper()
+	if err := audit.EmitSync(correlation.Set(context.Background(), corrID), code, ev); err != nil {
+		t.Fatalf("audit.EmitSync for %s failed", corrID)
+	}
+}
+
+// @ac AC-33
+// api-audit-events-query/AC-33 (v1.6.0, spec correction reported with
+// OW-88): an event that recorded no detail comes back without a detail key,
+// not with detail null or {}, and with the other C-05 fields present.
+func TestAPI_AuditEvents_ItemWithoutDetailOmitsKey(t *testing.T) {
+	t.Run("api-audit-events-query/AC-33", func(t *testing.T) {
+		url, pool := freshAPIServer(t)
+		clearAuditEvents(t, pool)
+		emitAuditEventSync(t, "fixture-corr-nodetail-emitted", audit.AuthLoginSuccess,
+			audit.Event{ActorType: "user", ActorID: "u-3301"})
+		seedAuditRows(t, pool, storedAuditEvent{
+			ID: fixtureID(3302), CorrelationID: "fixture-corr-nodetail-stored",
+			Action: "fixture.item.nodetail", ActorType: "system",
+			OccurredAt: fixtureTime(t, "2026-05-05T00:00:00Z"),
+		})
+		for _, tc := range []struct{ name, corr, action, actorType string }{
+			{"emitted_without_detail", "fixture-corr-nodetail-emitted", "auth.login.success", "user"},
+			{"stored_null_detail", "fixture-corr-nodetail-stored", "fixture.item.nodetail", "system"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				items, _ := auditPage(t, url, auth.RoleAuditor, "correlation_id="+tc.corr)
+				if len(items) != 1 {
+					t.Fatalf("%d items, want 1", len(items))
+				}
+				it := items[0]
+				if v, present := it["detail"]; present {
+					t.Errorf("item.detail is present as %s; an event with no recorded detail omits the key", jsonKind(v))
+				}
+				for _, kv := range [][2]string{
+					{"correlation_id", tc.corr}, {"action", tc.action}, {"actor_type", tc.actorType},
+				} {
+					if got, ok := it[kv[0]].(string); !ok || got != kv[1] {
+						t.Errorf("item.%s is %s, want the string %s", kv[0], jsonKind(it[kv[0]]), kv[1])
+					}
+				}
+				if _, ok := it["id"].(string); !ok {
+					t.Errorf("item.id is %s, want a string", jsonKind(it["id"]))
+				}
+				for _, k := range []string{"occurred_at", "recorded_at"} {
+					s, ok := it[k].(string)
+					if !ok {
+						t.Errorf("item.%s is %s, want a string", k, jsonKind(it[k]))
+					} else if _, err := time.Parse(time.RFC3339Nano, s); err != nil {
+						t.Errorf("item.%s is not an RFC 3339 date-time", k)
+					}
+				}
+				if _, present := it["redactions"]; !present {
+					t.Errorf("item.redactions is absent; C-05 requires it on every item")
 				}
 			})
 		}
