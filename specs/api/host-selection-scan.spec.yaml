@@ -1,0 +1,973 @@
+spec:
+  id: api-host-selection-scan
+  title: Selected-host scan API, POST /api/v1/hosts:scan
+  # 1.0.0 (OW-101): new spec. The OW-61 credential-hold criteria (an
+  # endpoint answer of ineligible with reason credential_held, and the
+  # worker refusing a held credential for a selection-queued job) are left
+  # out of this version by owner decision O-12, 2026-12-09. They return in
+  # a later version after OW-96 lands on main, and both are required before
+  # v0.9.0 releases. Until then the OpenAPI outcome enum has no ineligible
+  # value.
+  # 1.1.0 (OW-101): C-05 and AC-04 state which run already_active names
+  # when a host has both a queued and a running run: the running one, the
+  # same run postHostScan's 409 names in error.detail (api-host-scan C-02).
+  version: "1.1.0"
+  status: draft
+  tier: 1
+
+  context:
+    system: openwatch
+    feature: Start one ordinary on-demand scan per selected host from Host Management
+    description: >
+      A Community operator selects several hosts and starts one scan for
+      each. Every queued scan is the same run postHostScan creates: a
+      scan_runs row with trigger_source on_demand and the caller as
+      requester, and one HMAC-signed scan job, committed together. The
+      response reconciles every requested host id with one outcome:
+      queued (this request created the run), already_active (a queued or
+      running run from any trigger exists, and its id is returned) or
+      not_found (unknown or deleted). At most 100 hosts per request (owner
+      decision O-2); execution stays bounded by the worker's
+      scan_concurrency and its per-host advisory lock, and on-demand scans
+      do not join the scheduler's per-tick limit. Scanning is not a tier
+      axis (api_design_principles section 3.2), so the operation declares
+      no license feature.
+    related_specs:
+      - api-host-scan
+      - system-scan-runs
+      - system-idempotency
+      - system-rbac
+      - system-job-queue
+
+  objective:
+    summary: >
+      One mutating operation, postHostsScan: validate the whole request,
+      check host:write, then for each requested host decide queued,
+      already_active or not_found under a per-host enqueue lock shared
+      with postHostScan, commit every new job and run in one transaction,
+      emit one scan.queued per queued host, and answer 207 with one
+      result per requested id in request order.
+    scope:
+      includes:
+        - POST /api/v1/hosts:scan (postHostsScan)
+        - Request validation (1 to 100 unique UUIDs, Idempotency-Key)
+        - Per-host single-flight against runs from any trigger
+        - scan_runs and job_queue rows for queued hosts, one transaction
+        - scan.queued audit emission and requester attribution
+        - Idempotent replay and key reuse through the existing middleware
+      excludes:
+        - Host Management UI (a separate frontend spec)
+        - Whole-fleet selection and selections over 100 hosts
+        - Scheduler cadence and the scheduler's per-tick rate limit
+        - Scan history and completion events (system-scan-runs)
+        - Per-host data-level authorization (not on main; see C-07)
+        - The OW-61 credential hold (a later version of this spec)
+
+  constraints:
+    - id: C-01
+      description: >-
+        The operation requires host:write, the permission postHostScan
+        requires, checked before any host is read or any row is written.
+        An authenticated caller without it gets 403
+        authz.permission_denied and one authz.permission.denied audit
+        event; an anonymous caller gets 401 auth.required. No job,
+        scan_runs row or scan.queued event results from either.
+      type: security
+      enforcement: error
+    - id: C-02
+      description: >-
+        The operation declares no x-required-feature and calls no license
+        check. A deployment with no license installed queues scans
+        exactly as a licensed one does.
+      type: business
+      enforcement: error
+    - id: C-03
+      description: >-
+        The Idempotency-Key header is required; without it the answer is
+        400 request.missing_parameter. The body is an object with exactly
+        one field, host_ids, holding 1 to 100 UUID strings with no
+        duplicate. A request that breaks any of these is refused whole
+        with 400 before any host is read: an empty or over-long list is
+        validation.field_range with detail field host_ids, min 1, max 100
+        and the actual length; a duplicate is validation.invalid_value
+        with detail field host_ids; a missing host_ids is
+        validation.field_required with detail field host_ids; a body that
+        is not JSON, holds another field, or holds a non-UUID entry is
+        validation.invalid_body. No job, row or scan.queued event results.
+      type: technical
+      enforcement: error
+    - id: C-04
+      description: >-
+        An accepted request answers 207 with schema HostSelectionScanResult
+        whether all, some or none of the hosts were queued. results holds
+        exactly one entry per requested host id, in request order. Each
+        entry has host_id and outcome. scan_id, status and queued_at are
+        present when outcome is queued or already_active and absent when
+        it is not_found.
+      type: technical
+      enforcement: error
+    - id: C-05
+      description: >-
+        Per-host single-flight. When the host has a scan_runs row with
+        status queued or running, whatever its trigger_source, the entry
+        is already_active with that run's id, status and queued_at, and
+        no job, row or scan.queued event is added for the host. When the
+        host has more than one, the entry names the running run when there is one, even beside a newer queued run, else the queued run with the latest queued_at; postHostScan's
+        409 names the same run (api-host-scan C-02). The
+        check and the insert run in one transaction under a per-host
+        transaction advisory lock that postHostScan also takes
+        (api-host-scan C-07), so concurrent requests from either operation
+        never leave more than one queued or running on-demand run for a
+        host. bugs/OW-OW-176.
+      type: technical
+      enforcement: error
+    - id: C-06
+      description: >-
+        A queued entry is an ordinary on-demand scan. Its scan_runs row
+        has id equal to the job_queue job id and to the returned scan_id,
+        trigger_source on_demand, status queued, requested_by equal to
+        the caller's accountable user (the signed-in user on a session,
+        the token's owner on an API token) and correlation_id equal to
+        the request's correlation id. The job has job_type scan and a
+        payload signed with scheduler.DeriveQueueKey, written through
+        queue.Enqueue. A host the request did not name gets no row and no
+        job.
+      type: security
+      enforcement: error
+    - id: C-07
+      description: >-
+        An entry for an id with no hosts row, or whose row has deleted_at
+        set, is exactly {host_id, outcome not_found} with no other field,
+        so the two cannot be told apart. When per-host authorization
+        exists, a host the caller may not see answers the same way; no
+        outcome names a permission.
+      type: security
+      enforcement: error
+    - id: C-08
+      description: >-
+        Every job and scan_runs row a request creates commits in one
+        transaction. If any insert fails, none persists, the answer is
+        500 server.internal, and no scan.queued event is emitted. After
+        commit, exactly one scan.queued event is emitted per queued host,
+        with detail scan_id, host_id, trigger on_demand and requested_by,
+        and actor the calling principal (the token's own id on a token).
+        already_active and not_found entries emit nothing.
+      type: security
+      enforcement: error
+    - id: C-09
+      description: >-
+        Idempotency follows system-idempotency. A replay by the same
+        caller with the same Idempotency-Key and byte-identical method,
+        path, query and body within 24 hours returns the stored status and
+        a JSON-equal body and creates no job, row or event. The same
+        caller and key with any other bytes, including the same ids in
+        another order, answers 409 idempotency.key_reused and creates
+        nothing.
+      type: technical
+      enforcement: error
+
+  acceptance_criteria:
+    - id: AC-01
+      description: >-
+        postHostsScan selecting three of four eligible hosts, from an
+        ops_lead session with no license installed, answers 207 with one
+        queued entry per selected host in request order, each with a
+        distinct generated scan_id, status queued and queued_at.
+      priority: critical
+      references_constraints: [C-02, C-04, C-06]
+      inputs:
+        operation: postHostsScan
+        license: none installed
+        hosts:
+          alpha: {id: {generated: hosts.id}, hostname: alpha.ow101.example.org, active_runs: 0}
+          bravo: {id: {generated: hosts.id}, hostname: bravo.ow101.example.org, active_runs: 0}
+          charlie: {id: {generated: hosts.id}, hostname: charlie.ow101.example.org, active_runs: 0}
+          delta: {id: {generated: hosts.id}, hostname: delta.ow101.example.org, active_runs: 0}
+        caller:
+          id: {generated: users.id}
+          username: fixture-ops_lead
+          role: ops_lead
+        request:
+          method: POST
+          path: /api/v1/hosts:scan
+          credentials: openwatch_session cookie of a session issued to the caller
+          headers:
+            Idempotency-Key: ow101-ac01
+          body:
+            host_ids: [$hosts.charlie.id, $hosts.alpha.id, $hosts.bravo.id]
+      expected_output:
+        status: 207
+        schema: HostSelectionScanResult
+        body:
+          results:
+            - host_id: $hosts.charlie.id
+              outcome: queued
+              scan_id: {generated: postHostsScan.results.scan_id}
+              status: queued
+              queued_at: {generated: postHostsScan.results.queued_at}
+            - host_id: $hosts.alpha.id
+              outcome: queued
+              scan_id: {generated: postHostsScan.results.scan_id}
+              status: queued
+              queued_at: {generated: postHostsScan.results.queued_at}
+            - host_id: $hosts.bravo.id
+              outcome: queued
+              scan_id: {generated: postHostsScan.results.scan_id}
+              status: queued
+              queued_at: {generated: postHostsScan.results.queued_at}
+        distinct: [results.scan_id]
+
+    - id: AC-02
+      description: >-
+        After a postHostsScan that queues three of four hosts, each
+        selected host has exactly one scan_runs row and one job_queue scan
+        job whose id is that host's returned scan_id, with trigger_source
+        on_demand, status queued, requested_by the caller's accountable
+        user and the request's correlation id; the unselected host has
+        none. Checked for a session caller and for an API-token caller.
+      priority: critical
+      references_constraints: [C-06]
+      inputs:
+        operation: postHostsScan
+        license: none installed
+        worker: stopped, so runs stay queued while the test reads them
+        hosts:
+          alpha: {id: {generated: hosts.id}, hostname: alpha.ow101.example.org}
+          bravo: {id: {generated: hosts.id}, hostname: bravo.ow101.example.org}
+          charlie: {id: {generated: hosts.id}, hostname: charlie.ow101.example.org}
+          delta: {id: {generated: hosts.id}, hostname: delta.ow101.example.org}
+        cases:
+          session:
+            caller:
+              principal_id: {generated: users.id}
+              accountable_user: $caller.principal_id
+              username: fixture-ops_lead
+              role: ops_lead
+            credentials: openwatch_session cookie of a session issued to the caller
+            correlation_id: req-ow101-ac02-session
+          api_token:
+            owner:
+              id: {generated: users.id}
+              username: fixture-admin
+              role: admin
+            caller:
+              principal_id: {generated: api_tokens.id}
+              accountable_user: $owner.id
+              role: ops_lead
+            credentials: Authorization Bearer owk_ token the owner created through POST /api/v1/tokens with role ops_lead
+            correlation_id: req-ow101-ac02-token
+        request:
+          method: POST
+          path: /api/v1/hosts:scan
+          credentials: $credentials
+          headers:
+            Idempotency-Key: ow101-ac02
+            X-Correlation-Id: $correlation_id
+          body:
+            host_ids: [$hosts.alpha.id, $hosts.bravo.id, $hosts.charlie.id]
+      expected_output:
+        status: 207
+        schema: HostSelectionScanResult
+        state:
+          scan_runs:
+            - {host_id: $hosts.alpha.id, rows: 1, id: $response.body.results.0.scan_id, trigger_source: on_demand, status: queued, requested_by: $caller.accountable_user, correlation_id: $correlation_id}
+            - {host_id: $hosts.bravo.id, rows: 1, id: $response.body.results.1.scan_id, trigger_source: on_demand, status: queued, requested_by: $caller.accountable_user, correlation_id: $correlation_id}
+            - {host_id: $hosts.charlie.id, rows: 1, id: $response.body.results.2.scan_id, trigger_source: on_demand, status: queued, requested_by: $caller.accountable_user, correlation_id: $correlation_id}
+            - {host_id: $hosts.delta.id, rows: 0}
+          job_queue:
+            - {id: $response.body.results.0.scan_id, job_type: scan, payload_host_id: $hosts.alpha.id, rows: 1}
+            - {id: $response.body.results.1.scan_id, job_type: scan, payload_host_id: $hosts.bravo.id, rows: 1}
+            - {id: $response.body.results.2.scan_id, job_type: scan, payload_host_id: $hosts.charlie.id, rows: 1}
+            - {payload_host_id: $hosts.delta.id, job_type: scan, rows: 0}
+
+    - id: AC-03
+      description: >-
+        A postHostsScan that queues three hosts emits exactly three
+        scan.queued events under the request's correlation id, one per
+        returned scan_id, each with detail host_id, scan_id, trigger
+        on_demand and requested_by the accountable user, and actor_id the
+        calling principal. Checked for a session caller and for an
+        API-token caller, whose actor is the token and whose requester is
+        its owner.
+      priority: critical
+      references_constraints: [C-06, C-08]
+      inputs:
+        operation: postHostsScan
+        hosts:
+          alpha: {id: {generated: hosts.id}, hostname: alpha.ow101.example.org}
+          bravo: {id: {generated: hosts.id}, hostname: bravo.ow101.example.org}
+          charlie: {id: {generated: hosts.id}, hostname: charlie.ow101.example.org}
+        cases:
+          session:
+            caller:
+              principal_id: {generated: users.id}
+              accountable_user: $caller.principal_id
+              username: fixture-security_admin
+              role: security_admin
+            credentials: openwatch_session cookie of a session issued to the caller
+            correlation_id: req-ow101-ac03-session
+          api_token:
+            owner:
+              id: {generated: users.id}
+              username: fixture-admin
+              role: admin
+            caller:
+              principal_id: {generated: api_tokens.id}
+              accountable_user: $owner.id
+              role: ops_lead
+            credentials: Authorization Bearer owk_ token the owner created through POST /api/v1/tokens with role ops_lead
+            correlation_id: req-ow101-ac03-token
+        request:
+          method: POST
+          path: /api/v1/hosts:scan
+          credentials: $credentials
+          headers:
+            Idempotency-Key: ow101-ac03
+            X-Correlation-Id: $correlation_id
+          body:
+            host_ids: [$hosts.alpha.id, $hosts.bravo.id, $hosts.charlie.id]
+      expected_output:
+        status: 207
+        schema: HostSelectionScanResult
+        audit:
+          - action: scan.queued
+            correlation_id: $correlation_id
+            count: 3
+            actor_id: $caller.principal_id
+            detail_per_event:
+              - {scan_id: $response.body.results.0.scan_id, host_id: $hosts.alpha.id, trigger: on_demand, requested_by: $caller.accountable_user}
+              - {scan_id: $response.body.results.1.scan_id, host_id: $hosts.bravo.id, trigger: on_demand, requested_by: $caller.accountable_user}
+              - {scan_id: $response.body.results.2.scan_id, host_id: $hosts.charlie.id, trigger: on_demand, requested_by: $caller.accountable_user}
+
+    - id: AC-04
+      description: >-
+        A selected host that already has a queued or running scan_runs
+        row answers already_active with that run's id, status and
+        queued_at; its scan_runs rows are untouched, no job_queue scan job
+        is added, and no scan.queued event is emitted. Checked for a
+        running on-demand run, for a queued scheduled run, and for a
+        running run beside a newer queued one, where the entry names the
+        running run.
+      priority: critical
+      references_constraints: [C-04, C-05, C-08]
+      inputs:
+        operation: postHostsScan
+        worker: stopped
+        caller: {id: {generated: users.id}, username: fixture-ops_lead, role: ops_lead}
+        cases:
+          running_on_demand:
+            host: {id: {generated: hosts.id}, hostname: busy-a.ow101.example.org}
+            existing_run:
+              id: {generated: scan_runs.id}
+              trigger_source: on_demand
+              status: running
+              queued_at: "2026-12-09T08:00:00Z"
+            scan_runs_rows: 1
+          queued_scheduled:
+            host: {id: {generated: hosts.id}, hostname: busy-b.ow101.example.org}
+            existing_run:
+              id: {generated: scan_runs.id}
+              trigger_source: scheduled
+              status: queued
+              queued_at: "2026-12-09T08:05:00Z"
+            scan_runs_rows: 1
+          queued_and_running:
+            host: {id: {generated: hosts.id}, hostname: busy-c.ow101.example.org}
+            existing_run:
+              id: {generated: scan_runs.id}
+              trigger_source: on_demand
+              status: running
+              queued_at: "2026-12-09T08:30:00Z"
+            other_run:
+              id: {generated: scan_runs.id}
+              trigger_source: scheduled
+              status: queued
+              queued_at: "2026-12-09T09:00:00Z"
+            scan_runs_rows: 2
+        request:
+          method: POST
+          path: /api/v1/hosts:scan
+          credentials: openwatch_session cookie of a session issued to the caller
+          headers:
+            Idempotency-Key: ow101-ac04
+          body:
+            host_ids: [$host.id]
+      expected_output:
+        status: 207
+        schema: HostSelectionScanResult
+        body:
+          results:
+            - host_id: $host.id
+              outcome: already_active
+              scan_id: $existing_run.id
+              status: $existing_run.status
+              queued_at: $existing_run.queued_at
+        state:
+          job_queue:
+            - {payload_host_id: $host.id, job_type: scan, rows: 0}
+          scan_runs:
+            - {host_id: $host.id, rows: $scan_runs_rows}
+            - {id: $existing_run.id, status: $existing_run.status, rows: 1}
+        audit:
+          - action: scan.queued
+            count: 0
+
+    - id: AC-05
+      description: >-
+        A requested id with no hosts row and a requested id whose hosts
+        row is soft-deleted both answer exactly {host_id, outcome
+        not_found}, with scan_id, status and queued_at absent, and no job,
+        scan_runs row or scan.queued event for that id.
+      priority: critical
+      references_constraints: [C-04, C-07]
+      inputs:
+        operation: postHostsScan
+        caller: {id: {generated: users.id}, username: fixture-ops_lead, role: ops_lead}
+        cases:
+          never_existed:
+            target_id: "0b5f3a2e-7c41-4d8e-9a6b-1f2e3d4c5b6a"
+            hosts_row: none
+          soft_deleted:
+            target_id: {generated: hosts.id}
+            hosts_row: {hostname: gone.ow101.example.org, deleted_at: "2026-12-08T12:00:00Z"}
+        request:
+          method: POST
+          path: /api/v1/hosts:scan
+          credentials: openwatch_session cookie of a session issued to the caller
+          headers:
+            Idempotency-Key: ow101-ac05
+          body:
+            host_ids: [$target_id]
+      expected_output:
+        status: 207
+        schema: HostSelectionScanResult
+        body:
+          results:
+            - host_id: $target_id
+              outcome: not_found
+        absent: [results.0.scan_id, results.0.status, results.0.queued_at]
+        state:
+          job_queue:
+            - {payload_host_id: $target_id, rows: 0}
+          scan_runs:
+            - {host_id: $target_id, rows: 0}
+        audit:
+          - action: scan.queued
+            count: 0
+
+    - id: AC-06
+      description: >-
+        A mixed selection (one host with a running run, one eligible host,
+        one unknown id) answers 207 with outcomes already_active, queued
+        and not_found in request order, and adds exactly one job_queue
+        scan job, for the eligible host.
+      priority: critical
+      references_constraints: [C-04, C-05, C-07]
+      inputs:
+        operation: postHostsScan
+        worker: stopped
+        caller: {id: {generated: users.id}, username: fixture-ops_lead, role: ops_lead}
+        busy: {id: {generated: hosts.id}, hostname: busy.ow101.example.org, existing_run: {id: {generated: scan_runs.id}, status: running}}
+        idle: {id: {generated: hosts.id}, hostname: idle.ow101.example.org}
+        unknown_id: "6d1c9e40-2b7a-4f3c-8e15-a0b9c8d7e6f5"
+        scan_jobs_before: 0
+        request:
+          method: POST
+          path: /api/v1/hosts:scan
+          credentials: openwatch_session cookie of a session issued to the caller
+          headers:
+            Idempotency-Key: ow101-ac06
+          body:
+            host_ids: [$busy.id, $idle.id, $unknown_id]
+      expected_output:
+        status: 207
+        schema: HostSelectionScanResult
+        body:
+          results:
+            - {host_id: $busy.id, outcome: already_active, scan_id: $busy.existing_run.id, status: running}
+            - {host_id: $idle.id, outcome: queued, scan_id: {generated: postHostsScan.results.scan_id}, status: queued}
+            - {host_id: $unknown_id, outcome: not_found}
+        state:
+          job_queue:
+            - {job_type: scan, rows: 1}
+            - {id: $response.body.results.1.scan_id, payload_host_id: $idle.id, rows: 1}
+
+    - id: AC-07
+      description: >-
+        A selection in which no host can be queued (one unknown id and one
+        host with a queued run) still answers 207 with an entry for each
+        id, not a 4xx, and adds no job_queue scan job.
+      priority: high
+      references_constraints: [C-04]
+      inputs:
+        operation: postHostsScan
+        worker: stopped
+        caller: {id: {generated: users.id}, username: fixture-ops_lead, role: ops_lead}
+        busy: {id: {generated: hosts.id}, hostname: queued.ow101.example.org, existing_run: {id: {generated: scan_runs.id}, status: queued}}
+        unknown_id: "9e8d7c6b-5a49-4382-b1a0-f9e8d7c6b5a4"
+        scan_jobs_before: 0
+        request:
+          method: POST
+          path: /api/v1/hosts:scan
+          credentials: openwatch_session cookie of a session issued to the caller
+          headers:
+            Idempotency-Key: ow101-ac07
+          body:
+            host_ids: [$unknown_id, $busy.id]
+      expected_output:
+        status: 207
+        schema: HostSelectionScanResult
+        body:
+          results:
+            - {host_id: $unknown_id, outcome: not_found}
+            - {host_id: $busy.id, outcome: already_active, scan_id: $busy.existing_run.id, status: queued}
+        state:
+          job_queue:
+            - {job_type: scan, rows: 0}
+
+    - id: AC-08
+      description: >-
+        Repeating a postHostsScan that queued three hosts, by the same
+        caller with the same Idempotency-Key and byte-identical body,
+        answers 207 with a body JSON-equal to the first response and
+        leaves the job_queue scan job count at 3, the scan_runs count at 3
+        and the scan.queued count at 3.
+      priority: critical
+      references_constraints: [C-09]
+      inputs:
+        operation: postHostsScan
+        worker: stopped
+        caller: {id: {generated: users.id}, username: fixture-ops_lead, role: ops_lead}
+        hosts:
+          alpha: {id: {generated: hosts.id}, hostname: alpha.ow101.example.org}
+          bravo: {id: {generated: hosts.id}, hostname: bravo.ow101.example.org}
+          charlie: {id: {generated: hosts.id}, hostname: charlie.ow101.example.org}
+        selection:
+          host_ids: [$hosts.alpha.id, $hosts.bravo.id, $hosts.charlie.id]
+        body_encoding: compact JSON, the same bytes on both requests
+        first:
+          request:
+            method: POST
+            path: /api/v1/hosts:scan
+            credentials: openwatch_session cookie of a session issued to the caller
+            headers:
+              Idempotency-Key: ow101-ac08
+            body: $selection
+          response: {status: 207, body: {generated: postHostsScan.body}}
+        request:
+          method: POST
+          path: /api/v1/hosts:scan
+          credentials: openwatch_session cookie of a session issued to the caller
+          headers:
+            Idempotency-Key: ow101-ac08
+          body: $selection
+      expected_output:
+        status: 207
+        schema: HostSelectionScanResult
+        body_json_equal: $first.response.body
+        state:
+          job_queue:
+            - {job_type: scan, rows: 3}
+          scan_runs:
+            - {trigger_source: on_demand, rows: 3}
+        audit:
+          - action: scan.queued
+            count: 3
+
+    - id: AC-09
+      description: >-
+        After a postHostsScan that queued three hosts, the same caller
+        sending the same Idempotency-Key with different body bytes gets
+        409 idempotency.key_reused and the job_queue scan job count stays
+        3. Checked for a subset of the ids and for the same ids reordered.
+      priority: high
+      references_constraints: [C-09]
+      inputs:
+        operation: postHostsScan
+        caller: {id: {generated: users.id}, username: fixture-ops_lead, role: ops_lead}
+        hosts:
+          alpha: {id: {generated: hosts.id}, hostname: alpha.ow101.example.org}
+          bravo: {id: {generated: hosts.id}, hostname: bravo.ow101.example.org}
+          charlie: {id: {generated: hosts.id}, hostname: charlie.ow101.example.org}
+        first:
+          headers:
+            Idempotency-Key: ow101-ac09
+          body:
+            host_ids: [$hosts.alpha.id, $hosts.bravo.id, $hosts.charlie.id]
+          response: {status: 207}
+        cases:
+          subset:
+            second_body:
+              host_ids: [$hosts.alpha.id, $hosts.bravo.id]
+          reordered:
+            second_body:
+              host_ids: [$hosts.charlie.id, $hosts.bravo.id, $hosts.alpha.id]
+        request:
+          method: POST
+          path: /api/v1/hosts:scan
+          credentials: openwatch_session cookie of a session issued to the caller
+          headers:
+            Idempotency-Key: ow101-ac09
+          body: $second_body
+      expected_output:
+        status: 409
+        schema: ErrorEnvelope
+        body:
+          error:
+            code: idempotency.key_reused
+            fault: client
+            retryable: false
+        state:
+          job_queue:
+            - {job_type: scan, rows: 3}
+
+    - id: AC-10
+      description: >-
+        postHostsScan from an ops_lead session with an eligible host and
+        no Idempotency-Key header answers 400 request.missing_parameter
+        and adds no job_queue scan job.
+      priority: high
+      references_constraints: [C-03]
+      inputs:
+        operation: postHostsScan
+        caller: {id: {generated: users.id}, username: fixture-ops_lead, role: ops_lead}
+        host: {id: {generated: hosts.id}, hostname: nokey.ow101.example.org}
+        request:
+          method: POST
+          path: /api/v1/hosts:scan
+          credentials: openwatch_session cookie of a session issued to the caller
+          headers: {}
+          body:
+            host_ids: [$host.id]
+      expected_output:
+        status: 400
+        schema: ErrorEnvelope
+        body:
+          error:
+            code: request.missing_parameter
+            fault: client
+            retryable: false
+        state:
+          job_queue:
+            - {job_type: scan, rows: 0}
+
+    - id: AC-11
+      description: >-
+        postHostsScan from a signed-in caller whose role lacks host:write
+        answers 403 authz.permission_denied with detail
+        required_permission host:write, emits one authz.permission.denied
+        event naming the caller, and adds no job_queue scan job. Checked
+        for a viewer and an auditor.
+      priority: critical
+      references_constraints: [C-01]
+      inputs:
+        operation: postHostsScan
+        host: {id: {generated: hosts.id}, hostname: guarded.ow101.example.org}
+        cases:
+          viewer:
+            caller: {id: {generated: users.id}, username: fixture-viewer, role: viewer}
+            correlation_id: req-ow101-ac11-viewer
+          auditor:
+            caller: {id: {generated: users.id}, username: fixture-auditor, role: auditor}
+            correlation_id: req-ow101-ac11-auditor
+        request:
+          method: POST
+          path: /api/v1/hosts:scan
+          credentials: openwatch_session cookie of a session issued to the caller
+          headers:
+            Idempotency-Key: ow101-ac11
+            X-Correlation-Id: $correlation_id
+          body:
+            host_ids: [$host.id]
+      expected_output:
+        status: 403
+        schema: ErrorEnvelope
+        body:
+          error:
+            code: authz.permission_denied
+            fault: policy
+            retryable: false
+            detail:
+              required_permission: host:write
+        state:
+          job_queue:
+            - {job_type: scan, rows: 0}
+        audit:
+          - action: authz.permission.denied
+            correlation_id: $correlation_id
+            count: 1
+            actor_id: $caller.id
+            detail:
+              required_permission: host:write
+
+    - id: AC-12
+      description: >-
+        postHostsScan with no session cookie and no Authorization header
+        answers 401 auth.required and adds no job_queue scan job.
+      priority: high
+      references_constraints: [C-01]
+      inputs:
+        operation: postHostsScan
+        host: {id: {generated: hosts.id}, hostname: anon.ow101.example.org}
+        caller: anonymous
+        request:
+          method: POST
+          path: /api/v1/hosts:scan
+          credentials: none
+          headers:
+            Idempotency-Key: ow101-ac12
+          body:
+            host_ids: [$host.id]
+      expected_output:
+        status: 401
+        schema: ErrorEnvelope
+        body:
+          error:
+            code: auth.required
+            fault: client
+            retryable: false
+        state:
+          job_queue:
+            - {job_type: scan, rows: 0}
+
+    - id: AC-13
+      description: >-
+        A host_ids list that is empty or longer than 100 answers 400
+        validation.field_range with detail field host_ids, min 1, max 100
+        and the actual length, and adds no job_queue scan job even when
+        every listed id is an eligible host.
+      priority: high
+      references_constraints: [C-03]
+      inputs:
+        operation: postHostsScan
+        caller: {id: {generated: users.id}, username: fixture-ops_lead, role: ops_lead}
+        cases:
+          empty:
+            host_ids: []
+            length: 0
+          over_limit:
+            fleet:
+              count: 101
+              each: {id: {generated: hosts.id}, hostname_pattern: "bulk-NNN.ow101.example.org", active_runs: 0}
+            host_ids: every fleet id, in creation order
+            length: 101
+        request:
+          method: POST
+          path: /api/v1/hosts:scan
+          credentials: openwatch_session cookie of a session issued to the caller
+          headers:
+            Idempotency-Key: ow101-ac13
+          body:
+            host_ids: $host_ids
+      expected_output:
+        status: 400
+        schema: ErrorEnvelope
+        body:
+          error:
+            code: validation.field_range
+            fault: client
+            retryable: false
+            detail:
+              field: host_ids
+              min: 1
+              max: 100
+              actual: $length
+        state:
+          job_queue:
+            - {job_type: scan, rows: 0}
+
+    - id: AC-14
+      description: >-
+        A host_ids list that names one eligible host twice answers 400
+        validation.invalid_value with detail field host_ids and adds no
+        job_queue scan job.
+      priority: high
+      references_constraints: [C-03]
+      inputs:
+        operation: postHostsScan
+        caller: {id: {generated: users.id}, username: fixture-ops_lead, role: ops_lead}
+        host: {id: {generated: hosts.id}, hostname: twice.ow101.example.org}
+        other: {id: {generated: hosts.id}, hostname: once.ow101.example.org}
+        request:
+          method: POST
+          path: /api/v1/hosts:scan
+          credentials: openwatch_session cookie of a session issued to the caller
+          headers:
+            Idempotency-Key: ow101-ac14
+          body:
+            host_ids: [$host.id, $other.id, $host.id]
+      expected_output:
+        status: 400
+        schema: ErrorEnvelope
+        body:
+          error:
+            code: validation.invalid_value
+            fault: client
+            retryable: false
+            detail:
+              field: host_ids
+        state:
+          job_queue:
+            - {job_type: scan, rows: 0}
+
+    - id: AC-15
+      description: >-
+        A body that is not JSON, that carries a field other than host_ids,
+        or whose host_ids holds a string that is not a UUID answers 400
+        validation.invalid_body and adds no job_queue scan job.
+      priority: high
+      references_constraints: [C-03]
+      inputs:
+        operation: postHostsScan
+        caller: {id: {generated: users.id}, username: fixture-ops_lead, role: ops_lead}
+        host: {id: {generated: hosts.id}, hostname: shape.ow101.example.org}
+        cases:
+          not_json:
+            payload: "host_ids=all"
+            sent_as: the literal bytes of payload
+          extra_field:
+            payload: {host_ids: [$host.id], framework: cis}
+            sent_as: compact JSON
+          not_uuid:
+            payload: {host_ids: [$host.id, web-01]}
+            sent_as: compact JSON
+        request:
+          method: POST
+          path: /api/v1/hosts:scan
+          credentials: openwatch_session cookie of a session issued to the caller
+          headers:
+            Idempotency-Key: ow101-ac15
+            Content-Type: application/json
+          body: $payload
+      expected_output:
+        status: 400
+        schema: ErrorEnvelope
+        body:
+          error:
+            code: validation.invalid_body
+            fault: client
+            retryable: false
+        state:
+          job_queue:
+            - {job_type: scan, rows: 0}
+
+    - id: AC-16
+      description: >-
+        A JSON object body with no host_ids field answers 400
+        validation.field_required with detail field host_ids and adds no
+        job_queue scan job.
+      priority: medium
+      references_constraints: [C-03]
+      inputs:
+        operation: postHostsScan
+        caller: {id: {generated: users.id}, username: fixture-ops_lead, role: ops_lead}
+        host: {id: {generated: hosts.id}, hostname: empty.ow101.example.org}
+        request:
+          method: POST
+          path: /api/v1/hosts:scan
+          credentials: openwatch_session cookie of a session issued to the caller
+          headers:
+            Idempotency-Key: ow101-ac16
+            Content-Type: application/json
+          body: "{}"
+      expected_output:
+        status: 400
+        schema: ErrorEnvelope
+        body:
+          error:
+            code: validation.field_required
+            fault: client
+            retryable: false
+            detail:
+              field: host_ids
+        state:
+          job_queue:
+            - {job_type: scan, rows: 0}
+
+    - id: AC-17
+      description: >-
+        Two requests for the same idle host, released together from one
+        barrier, leave exactly one queued scan_runs row and one job_queue
+        scan job for it, and every scan id either response reports for
+        the host is that run's id. Repeated 50 times on a fresh host each
+        time, for two postHostsScan calls with different keys and for a
+        postHostsScan racing a postHostScan.
+      priority: critical
+      references_constraints: [C-05]
+      inputs:
+        worker: stopped
+        caller: {id: {generated: users.id}, username: fixture-ops_lead, role: ops_lead}
+        repetitions: 50
+        host_per_repetition: {id: {generated: hosts.id}, hostname_pattern: "race-NN.ow101.example.org", active_runs: 0}
+        cases:
+          two_selections:
+            first: {operation: postHostsScan, path: '/api/v1/hosts:scan', body: {host_ids: [$host_per_repetition.id]}}
+            second: {operation: postHostsScan, path: '/api/v1/hosts:scan', body: {host_ids: [$host_per_repetition.id]}}
+          selection_and_single:
+            first: {operation: postHostsScan, path: '/api/v1/hosts:scan', body: {host_ids: [$host_per_repetition.id]}}
+            second: {operation: postHostScan, path: '/api/v1/hosts/{id}/scans', path_id: $host_per_repetition.id}
+        request:
+          method: POST
+          credentials: openwatch_session cookie of a session issued to the caller
+          idempotency_keys: a fresh key per request
+          send: both requests released from one barrier
+      expected_output:
+        per_repetition:
+          state:
+            scan_runs:
+              - {host_id: $host_per_repetition.id, status: queued, rows: 1}
+            job_queue:
+              - {payload_host_id: $host_per_repetition.id, job_type: scan, rows: 1}
+          responses:
+            postHostsScan: {status: 207, result_scan_id: the one scan_runs id, outcome: queued or already_active}
+            postHostScan: '202 with that scan_id, or 409 conflict.scan_active'
+          queued_outcomes: 1
+        audit:
+          - action: scan.queued
+            count_per_repetition: 1
+
+    - id: AC-18
+      description: >-
+        With the scan_runs insert forced to fail for the second of three
+        selected hosts (a database trigger), postHostsScan answers 500
+        server.internal, and afterwards none of the three hosts has a
+        job_queue scan job, a scan_runs row or a scan.queued event. With
+        the trigger removed, the same request queues all three.
+      priority: critical
+      references_constraints: [C-08]
+      inputs:
+        operation: postHostsScan
+        worker: stopped
+        caller: {id: {generated: users.id}, username: fixture-ops_lead, role: ops_lead}
+        hosts:
+          alpha: {id: {generated: hosts.id}, hostname: alpha.ow101.example.org}
+          bravo: {id: {generated: hosts.id}, hostname: bravo.ow101.example.org, scan_runs_insert: fails via trigger}
+          charlie: {id: {generated: hosts.id}, hostname: charlie.ow101.example.org}
+        request:
+          method: POST
+          path: /api/v1/hosts:scan
+          credentials: openwatch_session cookie of a session issued to the caller
+          headers:
+            Idempotency-Key: ow101-ac18
+          body:
+            host_ids: [$hosts.alpha.id, $hosts.bravo.id, $hosts.charlie.id]
+      expected_output:
+        status: 500
+        schema: ErrorEnvelope
+        body:
+          error:
+            code: server.internal
+            fault: server
+        state:
+          job_queue:
+            - {job_type: scan, rows: 0}
+          scan_runs:
+            - {rows: 0}
+        audit:
+          - action: scan.queued
+            count: 0
+        positive_control:
+          trigger: removed
+          Idempotency-Key: ow101-ac18-control
+          status: 207
+          job_queue_scan_rows: 3

@@ -1025,6 +1025,45 @@ func (e HostScanContextScanState) Valid() bool {
 	}
 }
 
+// Defines values for HostSelectionScanOutcomeOutcome.
+const (
+	HostSelectionScanOutcomeOutcomeAlreadyActive HostSelectionScanOutcomeOutcome = "already_active"
+	HostSelectionScanOutcomeOutcomeNotFound      HostSelectionScanOutcomeOutcome = "not_found"
+	HostSelectionScanOutcomeOutcomeQueued        HostSelectionScanOutcomeOutcome = "queued"
+)
+
+// Valid indicates whether the value is a known member of the HostSelectionScanOutcomeOutcome enum.
+func (e HostSelectionScanOutcomeOutcome) Valid() bool {
+	switch e {
+	case HostSelectionScanOutcomeOutcomeAlreadyActive:
+		return true
+	case HostSelectionScanOutcomeOutcomeNotFound:
+		return true
+	case HostSelectionScanOutcomeOutcomeQueued:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for HostSelectionScanOutcomeStatus.
+const (
+	HostSelectionScanOutcomeStatusQueued  HostSelectionScanOutcomeStatus = "queued"
+	HostSelectionScanOutcomeStatusRunning HostSelectionScanOutcomeStatus = "running"
+)
+
+// Valid indicates whether the value is a known member of the HostSelectionScanOutcomeStatus enum.
+func (e HostSelectionScanOutcomeStatus) Valid() bool {
+	switch e {
+	case HostSelectionScanOutcomeStatusQueued:
+		return true
+	case HostSelectionScanOutcomeStatusRunning:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for IntelligenceEventSeverity.
 const (
 	IntelligenceEventSeverityCritical IntelligenceEventSeverity = "critical"
@@ -1700,6 +1739,24 @@ func (e GetComplianceExceptionsParamsStatus) Valid() bool {
 	case GetComplianceExceptionsParamsStatusRequested:
 		return true
 	case GetComplianceExceptionsParamsStatusRevoked:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for PostHostScan409JSONResponseBodyErrorDetailStatus.
+const (
+	Queued  PostHostScan409JSONResponseBodyErrorDetailStatus = "queued"
+	Running PostHostScan409JSONResponseBodyErrorDetailStatus = "running"
+)
+
+// Valid indicates whether the value is a known member of the PostHostScan409JSONResponseBodyErrorDetailStatus enum.
+func (e PostHostScan409JSONResponseBodyErrorDetailStatus) Valid() bool {
+	switch e {
+	case Queued:
+		return true
+	case Running:
 		return true
 	default:
 		return false
@@ -3157,6 +3214,43 @@ type HostScanContext struct {
 // HostScanContextScanState In-flight scan state for this host, independent of the latest COMPLETED run above. 'queued' = enqueued, awaiting a worker; 'running' = actively executing; null = no scan in flight. Drives the host-detail hero "Running"/"Queued" badge. Spec api-host-compliance AC-17.
 type HostScanContextScanState string
 
+// HostSelectionScanOutcome queued: this request created the run. already_active: a run from
+// any trigger was already queued or running, and no job was added.
+// scan_id, status and queued_at are present for queued and
+// already_active, and absent for not_found. not_found carries no
+// other field, so an unknown id and a deleted host look the same.
+type HostSelectionScanOutcome struct {
+	HostId  openapi_types.UUID              `json:"host_id"`
+	Outcome HostSelectionScanOutcomeOutcome `json:"outcome"`
+
+	// QueuedAt That run's queued_at
+	QueuedAt *time.Time `json:"queued_at,omitempty"`
+
+	// ScanId scan_runs.id of the run this host is reconciled to
+	ScanId *openapi_types.UUID `json:"scan_id,omitempty"`
+
+	// Status That run's status when the request was answered
+	Status *HostSelectionScanOutcomeStatus `json:"status,omitempty"`
+}
+
+// HostSelectionScanOutcomeOutcome defines model for HostSelectionScanOutcome.Outcome.
+type HostSelectionScanOutcomeOutcome string
+
+// HostSelectionScanOutcomeStatus That run's status when the request was answered
+type HostSelectionScanOutcomeStatus string
+
+// HostSelectionScanRequest defines model for HostSelectionScanRequest.
+type HostSelectionScanRequest struct {
+	// HostIds Hosts to scan, at most 100 and no duplicates. The results follow this order.
+	HostIds []openapi_types.UUID `json:"host_ids"`
+}
+
+// HostSelectionScanResult defines model for HostSelectionScanResult.
+type HostSelectionScanResult struct {
+	// Results Exactly one entry per requested host id, in request order.
+	Results []HostSelectionScanOutcome `json:"results"`
+}
+
 // HostSystemInfo Result of a Discovery run. Mirrors the host_system_info table
 // column-for-column. Spec system-host-discovery.
 type HostSystemInfo struct {
@@ -4523,6 +4617,14 @@ type PostHostScanParams struct {
 	IdempotencyKey string `json:"Idempotency-Key"`
 }
 
+// PostHostScan409JSONResponseBodyErrorDetailStatus defines parameters for PostHostScan.
+type PostHostScan409JSONResponseBodyErrorDetailStatus string
+
+// PostHostsScanParams defines parameters for PostHostsScan.
+type PostHostsScanParams struct {
+	IdempotencyKey string `json:"Idempotency-Key"`
+}
+
 // GetIntelligenceEventsParams defines parameters for GetIntelligenceEvents.
 type GetIntelligenceEventsParams struct {
 	HostId    *openapi_types.UUID                  `form:"host_id,omitempty" json:"host_id,omitempty"`
@@ -4673,6 +4775,9 @@ type PostHostExceptionJSONRequestBody = ExceptionRequest
 
 // PostHostTargetJSONRequestBody defines body for PostHostTarget for application/json ContentType.
 type PostHostTargetJSONRequestBody = HostTargetRequest
+
+// PostHostsScanJSONRequestBody defines body for PostHostsScan for application/json ContentType.
+type PostHostsScanJSONRequestBody = HostSelectionScanRequest
 
 // PostNotificationChannelJSONRequestBody defines body for PostNotificationChannel for application/json ContentType.
 type PostNotificationChannelJSONRequestBody = NotificationChannelCreate
@@ -4994,6 +5099,9 @@ type ServerInterface interface {
 	// Set or clear a host's compliance target framework
 	// (POST /api/v1/hosts/{id}:target)
 	PostHostTarget(w http.ResponseWriter, r *http.Request, id openapi_types.UUID)
+	// Enqueue one on-demand compliance scan per selected host
+	// (POST /api/v1/hosts:scan)
+	PostHostsScan(w http.ResponseWriter, r *http.Request, params PostHostsScanParams)
 	// List OS Intelligence change events
 	// (GET /api/v1/intelligence/events)
 	GetIntelligenceEvents(w http.ResponseWriter, r *http.Request, params GetIntelligenceEventsParams)
@@ -5723,6 +5831,12 @@ func (_ Unimplemented) GetHostSystemInfo(w http.ResponseWriter, r *http.Request,
 // Set or clear a host's compliance target framework
 // (POST /api/v1/hosts/{id}:target)
 func (_ Unimplemented) PostHostTarget(w http.ResponseWriter, r *http.Request, id openapi_types.UUID) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// Enqueue one on-demand compliance scan per selected host
+// (POST /api/v1/hosts:scan)
+func (_ Unimplemented) PostHostsScan(w http.ResponseWriter, r *http.Request, params PostHostsScanParams) {
 	w.WriteHeader(http.StatusNotImplemented)
 }
 
@@ -8913,6 +9027,51 @@ func (siw *ServerInterfaceWrapper) PostHostTarget(w http.ResponseWriter, r *http
 	handler.ServeHTTP(w, r)
 }
 
+// PostHostsScan operation middleware
+func (siw *ServerInterfaceWrapper) PostHostsScan(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params PostHostsScanParams
+
+	headers := r.Header
+
+	// ------------- Required header parameter "Idempotency-Key" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("Idempotency-Key")]; found {
+		var IdempotencyKey string
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "Idempotency-Key", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "Idempotency-Key", valueList[0], &IdempotencyKey, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: true, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "Idempotency-Key", Err: err})
+			return
+		}
+
+		params.IdempotencyKey = IdempotencyKey
+
+	} else {
+		err := fmt.Errorf("Header parameter Idempotency-Key is required, but not found")
+		siw.ErrorHandlerFunc(w, r, &RequiredHeaderError{ParamName: "Idempotency-Key", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.PostHostsScan(w, r, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
 // GetIntelligenceEvents operation middleware
 func (siw *ServerInterfaceWrapper) GetIntelligenceEvents(w http.ResponseWriter, r *http.Request) {
 
@@ -11000,6 +11159,9 @@ func HandlerWithOptions(si ServerInterface, options ChiServerOptions) http.Handl
 	})
 	r.Group(func(r chi.Router) {
 		r.Post(options.BaseURL+"/api/v1/hosts/{id}:target", wrapper.PostHostTarget)
+	})
+	r.Group(func(r chi.Router) {
+		r.Post(options.BaseURL+"/api/v1/hosts:scan", wrapper.PostHostsScan)
 	})
 	r.Group(func(r chi.Router) {
 		r.Get(options.BaseURL+"/api/v1/intelligence/events", wrapper.GetIntelligenceEvents)
