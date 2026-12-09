@@ -10,7 +10,9 @@ import (
 	"mime"
 	"net/http"
 	neturl "net/url"
+	"regexp"
 	"testing"
+	"time"
 
 	"github.com/Hanalyx/openwatch/internal/auth"
 	"github.com/google/uuid"
@@ -55,9 +57,15 @@ func getExport(t *testing.T, baseURL string, query neturl.Values) (*http.Respons
 	return resp, body
 }
 
+// exportFilename is the attachment name C-08 promises: audit-log- and a
+// UTC timestamp, with the format's extension.
+var exportFilename = regexp.MustCompile(`^audit-log-(\d{8}-\d{6})\.(csv|json)$`)
+
 // checkExportHeaders asserts the status, the media type and the attachment
-// disposition every successful export promises (C-08).
-func checkExportHeaders(t *testing.T, resp *http.Response, wantMediaType string) {
+// disposition every successful export promises (C-08): an attachment named
+// audit-log-<UTC YYYYMMDD-HHMMSS>.<ext>, stamped between sent (taken just
+// before the request) and now.
+func checkExportHeaders(t *testing.T, resp *http.Response, wantMediaType, ext string, sent time.Time) {
 	t.Helper()
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("GET /api/v1/audit/events/export status = %d, want 200", resp.StatusCode)
@@ -66,21 +74,38 @@ func checkExportHeaders(t *testing.T, resp *http.Response, wantMediaType string)
 	if err != nil || mt != wantMediaType {
 		t.Errorf("Content-Type media type is not %s", wantMediaType)
 	}
-	disp, _, err := mime.ParseMediaType(resp.Header.Get("Content-Disposition"))
+	disp, params, err := mime.ParseMediaType(resp.Header.Get("Content-Disposition"))
 	if err != nil || disp != "attachment" {
 		t.Errorf("Content-Disposition is not an attachment")
+		return
+	}
+	m := exportFilename.FindStringSubmatch(params["filename"])
+	if m == nil || m[2] != ext {
+		t.Errorf("attachment filename is not audit-log-<YYYYMMDD-HHMMSS>.%s", ext)
+		return
+	}
+	stamp, err := time.ParseInLocation("20060102-150405", m[1], time.UTC)
+	if err != nil || stamp.Before(sent.UTC().Truncate(time.Second)) || stamp.After(time.Now().UTC()) {
+		t.Errorf("attachment filename timestamp is not the UTC time of the request")
 	}
 }
 
 // @ac AC-13
 // api-audit-events-query/AC-13 (v1.6.0): a JSON export's body is a
-// top-level array holding exactly the filtered events. Zero matches give
-// [] and never null (CP bugs/OW-OW-166); one match gives that event.
+// top-level array holding exactly the filtered events, newest first. Zero
+// matches give [] and never null (CP bugs/OW-OW-166); one match gives that
+// event; three matches come newest first.
 func TestAPI_AuditEvents_ExportJSONArray(t *testing.T) {
 	t.Run("api-audit-events-query/AC-13", func(t *testing.T) {
 		url, pool := freshAPIServer(t)
 		unrelatedID := seedExportEvent(t, pool, exportUnrelatedAction)
 		presentID := seedExportEvent(t, pool, exportPresentAction)
+		const orderedAction = "fixture.export.ordered"
+		seedAuditRows(t, pool,
+			storedAuditEvent{ID: fixtureID(1301), Action: orderedAction, OccurredAt: fixtureTime(t, "2026-05-09T00:01:00Z")},
+			storedAuditEvent{ID: fixtureID(1302), Action: orderedAction, OccurredAt: fixtureTime(t, "2026-05-09T00:02:00Z")},
+			storedAuditEvent{ID: fixtureID(1303), Action: orderedAction, OccurredAt: fixtureTime(t, "2026-05-09T00:03:00Z")},
+		)
 
 		type wantEvent struct{ id, action string }
 		cases := []struct {
@@ -90,14 +115,20 @@ func TestAPI_AuditEvents_ExportJSONArray(t *testing.T) {
 		}{
 			{name: "zero_match", filterAction: exportAbsentAction, want: []wantEvent{}},
 			{name: "one_match", filterAction: exportPresentAction, want: []wantEvent{{id: presentID, action: exportPresentAction}}},
+			{name: "three_match", filterAction: orderedAction, want: []wantEvent{
+				{id: fixtureID(1303), action: orderedAction},
+				{id: fixtureID(1302), action: orderedAction},
+				{id: fixtureID(1301), action: orderedAction},
+			}},
 		}
 		for _, tc := range cases {
 			t.Run(tc.name, func(t *testing.T) {
+				sent := time.Now()
 				resp, body := getExport(t, url, neturl.Values{
 					"format": {"json"},
 					"action": {tc.filterAction},
 				})
-				checkExportHeaders(t, resp, "application/json")
+				checkExportHeaders(t, resp, "application/json", "json", sent)
 
 				// Decode the raw body into any, so JSON null stays
 				// distinguishable from []: a decoded slice reads both as
@@ -131,6 +162,10 @@ func TestAPI_AuditEvents_ExportJSONArray(t *testing.T) {
 						t.Errorf("body[%d].id repeats an earlier element's id", i)
 					}
 					seen[id] = true
+					// Newest first: element i is the i-th expected event.
+					if i < len(tc.want) && id != tc.want[i].id {
+						t.Errorf("body[%d] is not the expected event at that position", i)
+					}
 				}
 				for _, w := range tc.want {
 					if !seen[w.id] {
@@ -163,11 +198,12 @@ func TestAPI_AuditEvents_ExportEmptyCSVKeepsHeader(t *testing.T) {
 		url, pool := freshAPIServer(t)
 		seedExportEvent(t, pool, exportUnrelatedAction)
 
+		sent := time.Now()
 		resp, body := getExport(t, url, neturl.Values{
 			"format": {"csv"},
 			"action": {exportAbsentAction},
 		})
-		checkExportHeaders(t, resp, "text/csv")
+		checkExportHeaders(t, resp, "text/csv", "csv", sent)
 		if ct := resp.Header.Get("Content-Type"); ct != "text/csv; charset=utf-8" {
 			t.Errorf("Content-Type is not exactly text/csv; charset=utf-8")
 		}

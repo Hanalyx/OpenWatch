@@ -786,6 +786,41 @@ func TestAPI_AuditEvents_Export(t *testing.T) {
 		if an.StatusCode != http.StatusUnauthorized && an.StatusCode != http.StatusForbidden {
 			t.Errorf("anonymous export status = %d, want 401/403", an.StatusCode)
 		}
+
+		// v1.6.0 concrete case for AC-19: no format parameter gives CSV,
+		// and every cell of the one data row is the stored value. The
+		// formula, JSON, resource-filter and anonymous checks above are
+		// AC-23, AC-13, AC-24 and AC-25, each with its own test.
+		t.Run("default_csv_every_cell", func(t *testing.T) {
+			clearAuditEvents(t, pool)
+			occurred := fixtureTime(t, "2026-05-10T00:01:00Z")
+			seedAuditRows(t, pool, storedAuditEvent{
+				ID: fixtureID(1901), CorrelationID: "fixture-corr-1901", Action: "host.created",
+				Severity: "info", ActorType: "user", ActorLabel: "alice@example.com", ActorID: "u-1901",
+				ResourceType: "host", ResourceID: "res-1901", OccurredAt: occurred,
+			})
+			sent := time.Now()
+			resp, body := exportAs(t, url, auth.RoleAuditor, "correlation_id=fixture-corr-1901")
+			checkExportHeaders(t, resp, "text/csv", "csv", sent)
+			if ct := resp.Header.Get("Content-Type"); ct != "text/csv; charset=utf-8" {
+				t.Errorf("Content-Type is not exactly text/csv; charset=utf-8")
+			}
+			rows := exportCSVRows(t, "default export", body)
+			if len(rows) != 1 {
+				t.Fatalf("CSV has %d data rows, want 1", len(rows))
+			}
+			row := rows[0]
+			if ts, err := time.Parse(time.RFC3339, row[0]); err != nil || !ts.Equal(occurred) {
+				t.Errorf("occurred_at cell is not the stored instant 2026-05-10T00:01:00Z")
+			}
+			want := []string{"", "host.created", "alice@example.com created a host", "info", "user",
+				"alice@example.com", "u-1901", "host", "res-1901", "fixture-corr-1901"}
+			for i := 1; i < len(want); i++ {
+				if row[i] != want[i] {
+					t.Errorf("%s cell is not %q", exportCSVColumns[i], want[i])
+				}
+			}
+		})
 	})
 }
 
@@ -893,6 +928,18 @@ func TestAPI_AuditEvents_ExportRequiresAuditExport(t *testing.T) {
 		if viewer.StatusCode != http.StatusForbidden {
 			t.Errorf("viewer GET /audit/events/export = %d, want 403", viewer.StatusCode)
 		}
+
+		// v1.6.0: the whole 403 envelope for both roles without
+		// audit:export, and no attachment. The 200 outcomes above are
+		// AC-20 (list) and AC-21 (export).
+		for _, role := range []auth.RoleID{auth.RoleOpsLead, auth.RoleViewer} {
+			t.Run(string(role)+"_envelope", func(t *testing.T) {
+				resp, body := exportAs(t, url, role, "")
+				noAttachment(t, string(role), resp)
+				wantEnvelope(t, string(role)+" GET /api/v1/audit/events/export", resp, body,
+					http.StatusForbidden, "authz.permission_denied", "policy", map[string]string{"required_permission": "audit:export"})
+			})
+		}
 	})
 }
 
@@ -977,14 +1024,57 @@ func TestAPI_AuditEvents_ExportFilterParityAndNoSilentWidening(t *testing.T) {
 		if resp.StatusCode != http.StatusOK {
 			t.Errorf("list with unknown parameter status = %d, want 200 (lenient)", resp.StatusCode)
 		}
+
+		// v1.6.0 concrete cases on fixed fixtures. The refusal and the
+		// lenient list above are AC-27 and AC-28, tested in
+		// TestAPI_AuditEvents_ExportRefusesUndeclaredParameter and
+		// TestAPI_AuditEvents_ListIgnoresUndeclaredParameter.
+		clearAuditEvents(t, pool)
+		seedAuditRows(t, pool,
+			storedAuditEvent{ID: fixtureID(1701), CorrelationID: "fixture-corr-a", ActorType: "user", Action: "fixture.export.parity", OccurredAt: fixtureTime(t, "2026-05-11T00:01:00Z")},
+			storedAuditEvent{ID: fixtureID(1702), CorrelationID: "fixture-corr-a", ActorType: "system", Action: "fixture.export.parity", OccurredAt: fixtureTime(t, "2026-05-11T00:02:00Z")},
+			storedAuditEvent{ID: fixtureID(1703), CorrelationID: "fixture-corr-b", ActorType: "user", Action: "fixture.export.parity", OccurredAt: fixtureTime(t, "2026-05-11T00:03:00Z")},
+		)
+		for _, tc := range []struct {
+			name, query string
+			want        []string
+		}{
+			{"correlation_id_json", "format=json&correlation_id=fixture-corr-a", []string{fixtureID(1702), fixtureID(1701)}},
+			{"actor_type_json", "format=json&actor_type=user", []string{fixtureID(1703), fixtureID(1701)}},
+			{"since_until_json", "format=json&since=2026-05-11T00:02:00Z&until=2026-05-11T00:03:00Z", []string{fixtureID(1702)}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				sent := time.Now()
+				resp, body := exportAs(t, url, auth.RoleAuditor, tc.query)
+				checkExportHeaders(t, resp, "application/json", "json", sent)
+				wantIDsInOrder(t, tc.name, exportJSONIDs(t, tc.name, body), tc.want)
+			})
+		}
+		t.Run("correlation_id_csv", func(t *testing.T) {
+			sent := time.Now()
+			resp, body := exportAs(t, url, auth.RoleAuditor, "format=csv&correlation_id=fixture-corr-b")
+			checkExportHeaders(t, resp, "text/csv", "csv", sent)
+			rows := exportCSVRows(t, "correlation_id_csv", body)
+			if len(rows) != 1 {
+				t.Fatalf("CSV has %d data rows, want 1 (fixture 1703)", len(rows))
+			}
+			if rows[0][9] != "fixture-corr-b" {
+				t.Errorf("correlation_id cell is not fixture-corr-b")
+			}
+			if ts, err := time.Parse(time.RFC3339, rows[0][0]); err != nil || !ts.Equal(fixtureTime(t, "2026-05-11T00:03:00Z")) {
+				t.Errorf("occurred_at cell is not fixture 1703's instant")
+			}
+		})
 	})
 }
 
+// @ac AC-27
 // auditExportParams must equal the query parameters getAuditEventsExport
 // declares, or the unknown-parameter guard would reject a declared filter
 // or admit an undeclared one. Read from the contract, not remembered.
+// Bound to AC-17 through 1.5.0; AC-27 holds the refusal from 1.6.0.
 func TestAPI_AuditEvents_ExportParamGuardMatchesContract(t *testing.T) {
-	t.Run("api-audit-events-query/AC-17", func(t *testing.T) {
+	t.Run("api-audit-events-query/AC-27", func(t *testing.T) {
 		raw, err := os.ReadFile(filepath.Join("..", "..", "api", "openapi.yaml"))
 		if err != nil {
 			t.Fatal(err)
