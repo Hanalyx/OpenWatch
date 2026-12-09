@@ -17,7 +17,7 @@ func TestAccountUpgradeCompatibility(t *testing.T) {
 		ctx := context.Background()
 		bindClass(t, f, p.Account(), Target{Scope: ScopeLocal})
 		held := boundReserve(t, f, p, KindVerification)
-		source, err := os.ReadFile("../db/migrations/0073_credential_account_binding.sql")
+		source, err := os.ReadFile("../db/migrations/0074_credential_account_binding.sql")
 		if err != nil {
 			t.Fatal(err)
 		}

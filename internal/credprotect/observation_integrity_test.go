@@ -38,8 +38,8 @@ func TestObservationDowngradeBoundaries(t *testing.T) {
 		t.Run("empty_roundtrip", func(t *testing.T) {
 			pool := dbtest.FreshPool(t)
 			p := legacyMigrationProvider(t, pool)
-			legacyMove(t, p, 74)
 			legacyMove(t, p, 75)
+			legacyMove(t, p, 76)
 		})
 		for _, kind := range []string{"head", "projection_without_head"} {
 			t.Run(kind, func(t *testing.T) {
@@ -56,10 +56,10 @@ func TestObservationDowngradeBoundaries(t *testing.T) {
 						t.Fatal(err)
 					}
 				}
-				if _, err := p.DownTo(ctx, 74); err == nil {
+				if _, err := p.DownTo(ctx, 75); err == nil {
 					t.Fatal("downgrade discarded retained observation state")
 				}
-				if version, err := p.GetDBVersion(ctx); err != nil || version != 75 {
+				if version, err := p.GetDBVersion(ctx); err != nil || version != 76 {
 					t.Fatal("failed downgrade changed version", version, err)
 				}
 			})

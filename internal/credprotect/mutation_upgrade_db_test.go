@@ -46,7 +46,7 @@ func TestMutationPopulatedLegacyUpgrade(t *testing.T) {
 		if _, e := f.pool.Exec(ctx, "INSERT INTO scan_read_heads(host_record_id) VALUES($1)", sf.host); e != nil {
 			t.Fatal(e)
 		}
-		raw, e := os.ReadFile("../db/migrations/0077_mutation_ownership.sql")
+		raw, e := os.ReadFile("../db/migrations/0078_mutation_ownership.sql")
 		if e != nil {
 			t.Fatal(e)
 		}

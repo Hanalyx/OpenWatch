@@ -68,7 +68,7 @@ Keep the [rollback limits](#rollback) and the full-stop requirement in force.
 
 ### Durable sudo profile migration
 
-Migration 0074 adds retained sudo challenges, evidence, profiles, submission
+Migration 0075 adds retained sudo challenges, evidence, profiles, submission
 bindings and revocation history. It does not turn existing observations or
 legacy connection hints into trusted evidence. The first validation challenge
 or guarded source writer captures current stored observations at policy epoch
@@ -83,14 +83,14 @@ are retained without a time limit. Do not delete, truncate or reset them to
 clear a refusal. Direct policy edits must follow the guarded maintenance
 protocol; replacing policy tables during live operation is unsupported.
 
-Rolling back 0074 drops these records and their binding and revocation checks.
+Rolling back 0075 drops these records and their binding and revocation checks.
 Archive the evidence before an approved rollback. A restore cannot recover
 records absent from its backup. Keep the full-stop, process-memory discard and
 UUID-reuse limits above. This migration supplies no release approval.
 
 ### Observation ordering migration
 
-Migration 0075 retains a generation head for each observed host and stores
+Migration 0076 retains a generation head for each observed host and stores
 account and endpoint provenance with current facts, attempts and monitoring
 history. Stop every OpenWatch process before upgrading, including standalone
 workers. Mixed versions against the database remain unsupported.
@@ -154,7 +154,7 @@ require a separate reviewed design; they are not available here.
 
 ### Scan publication migration
 
-Migration 0076 freezes each existing host's current completed scan as a legacy
+Migration 0077 freezes each existing host's current completed scan as a legacy
 anchor. Its existing timestamp and UUID ordering decides that one anchor. New
 protected scans use retained per-host ticket sequences. Completion timestamps
 remain historical facts and cannot replace the published sequence. Legacy NULL
@@ -178,7 +178,7 @@ the migration again does not recover lost history or grant rollout approval.
 
 ### Mutation ownership migration
 
-Migration 0077 retains mutation actions, authenticated claims, entry records,
+Migration 0078 retains mutation actions, authenticated claims, entry records,
 terminal receipts, protection links and per-host holds. Stop every OpenWatch
 process before migration. Mixed versions are unsupported. Legacy mutation jobs
 cannot transmit, while their original settlement and proof paths remain usable.

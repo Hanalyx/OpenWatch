@@ -351,7 +351,7 @@ func TestFenceTracking_DatabaseGuard(t *testing.T) {
 // show whether an earlier transmission happened; untracked never changes,
 // so such a row can never qualify for an untransmittable release, which
 // requires unpassed. Writes by an older binary leave every state as it was.
-// Rolling 0070 back and applying it again makes every row untracked: no
+// Rolling 0071 back and applying it again makes every row untracked: no
 // recorded history returns as unpassed.
 func TestFenceTracking_MixedVersions(t *testing.T) {
 	t.Run("system-credential-protection/AC-37", func(t *testing.T) {
@@ -431,16 +431,16 @@ func TestFenceTracking_MixedVersions(t *testing.T) {
 			}
 		})
 
-		t.Run("rolling 0070 back and applying it again leaves no row unpassed", func(t *testing.T) {
+		t.Run("rolling 0071 back and applying it again leaves no row unpassed", func(t *testing.T) {
 			f := newFixture(t)
 			passed, unpassed, untracked := rows(f)
-			src, err := os.ReadFile("../db/migrations/0070_credential_protection_fence_tracking.sql")
+			src, err := os.ReadFile("../db/migrations/0071_credential_protection_fence_tracking.sql")
 			if err != nil {
 				t.Fatal(err)
 			}
 			up, down, ok := strings.Cut(string(src), "-- +goose Down")
 			if !ok || !strings.Contains(up, "-- +goose Up") {
-				t.Fatal("0070 has no Up and Down sections")
+				t.Fatal("0071 has no Up and Down sections")
 			}
 			// DDL is transactional: the round trip runs in one transaction,
 			// rolled back at the end, so the package's database is unchanged.

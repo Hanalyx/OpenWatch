@@ -20,7 +20,10 @@ spec:
   # outcome, with refusals in AC-17 and AC-18. 1.4.0, after review of
   # 89f4348c: the stored journal id gets the same spelling check (C-06,
   # AC-20, AC-21), and the installed column comment matches C-02 (AC-03).
-  version: "1.4.0"
+  # 1.5.0 (OW-96): the credential-protection migrations land as 0070 to 0078,
+  # and a database already at 0069 upgrades through them with its envelope
+  # bytes intact (C-05, AC-22).
+  version: "1.5.0"
   status: draft
   tier: 1
 
@@ -605,6 +608,31 @@ spec:
           lowercase_journal_id: {kensa_txn_id: "0b7e2f10-5c4d-4e3a-8f21-6d9c0a1b2c3d"}
           uppercase_journal_id: {kensa_txn_id: "0B7E2F10-5C4D-4E3A-8F21-6D9C0A1B2C3D"}
       expected_output:
+        form: signed_original
+        bytes_equal_input: true
+        verification: {schema_version: v2, valid: true}
+    - id: AC-22
+      description: >
+        A database at migration 0069 holding a journal row with signed v2
+        envelope bytes upgrades through the credential-protection migrations
+        0070 to 0078. Each of those versions is recorded applied once, the
+        column keeps its type and comment, and the reader returns the stored
+        bytes, which verify.
+      priority: critical
+      references_constraints: [C-01, C-05]
+      inputs:
+        database: fresh database migrated to version 69
+        request_insert: executing request written with the 0037 columns only
+        row_insert: the 0069-era journal INSERT, evidence and evidence_envelope_raw both the vector bytes
+        fixture_file: internal/remediation/evidencecheck/testdata/numeric-vectors.json
+        vector: v2/number-exponent
+        kensa_txn_id: "11111111-2222-3333-4444-555555555555"
+        then_migrate_to: 78
+      expected_output:
+        goose_version: 78
+        versions_recorded_applied_once: [70, 71, 72, 73, 74, 75, 76, 77, 78]
+        column: {name: evidence_envelope_raw, data_type: bytea, comment: unchanged from 0069}
+        row: {evidence_envelope_raw: the vector bytes}
         form: signed_original
         bytes_equal_input: true
         verification: {schema_version: v2, valid: true}

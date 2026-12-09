@@ -22,10 +22,10 @@ func migrationWriterSeed(t *testing.T, w *actualWriter, known bool) []byte {
 		t.Fatal(err)
 	}
 	currentVersion, err := p.GetDBVersion(ctx)
-	if err != nil || currentVersion < 74 {
+	if err != nil || currentVersion < 75 {
 		t.Fatal("fixture must start at the current migrated schema", currentVersion, err)
 	}
-	if _, err := p.DownTo(ctx, 73); err != nil {
+	if _, err := p.DownTo(ctx, 74); err != nil {
 		t.Fatal("real migration down to legacy schema", err)
 	}
 	for _, q := range []string{
@@ -56,7 +56,7 @@ func migrationWriterSeed(t *testing.T, w *actualWriter, known bool) []byte {
 		}
 		sources[table] = raw
 	}
-	applied, err := p.UpTo(ctx, 74)
+	applied, err := p.UpTo(ctx, 75)
 	if err != nil || len(applied) != 1 {
 		t.Fatal("real migration upgrade", err)
 	}
@@ -71,7 +71,7 @@ func migrationWriterSeed(t *testing.T, w *actualWriter, known bool) []byte {
 		t.Fatal(err)
 	}
 	migrationWriterNoAuthority(t, w, true)
-	// Preserve the 0074 assertions above before restoring the schema required
+	// Preserve the 0075 assertions above before restoring the schema required
 	// by current writers. This must run the real later migrations, not mocks.
 	if _, err := p.UpTo(ctx, currentVersion); err != nil {
 		t.Fatal("restore current writer schema", err)

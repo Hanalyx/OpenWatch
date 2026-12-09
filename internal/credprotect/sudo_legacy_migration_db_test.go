@@ -106,11 +106,11 @@ func legacyWantSources(t *testing.T, pool *pgxpool.Pool, before map[string][32]b
 }
 func legacyUpgrade(t *testing.T, sf *sudoFixture, p *goose.Provider, before map[string][32]byte) {
 	t.Helper()
-	legacyMove(t, p, 74)
+	legacyMove(t, p, 75)
 	legacyWantSources(t, sf.f.pool, before)
 	legacyWantEmptySudo(t, sf)
 	ctx := boundedCtx(t)
-	rows, err := p.UpTo(ctx, 74)
+	rows, err := p.UpTo(ctx, 75)
 	if err != nil || len(rows) != 0 {
 		t.Fatal("upgrade retry not a no-op", err)
 	}
@@ -125,7 +125,7 @@ func TestSudoLegacyMigrationBegin(t *testing.T) {
 			t.Run(fmt.Sprintf("known-%t", known), func(t *testing.T) {
 				sf := newSudoFixture(t)
 				p := legacyMigrationProvider(t, sf.f.pool)
-				legacyMove(t, p, 73)
+				legacyMove(t, p, 74)
 				legacySeedSources(t, sf, known)
 				before := legacySourceSnapshot(t, sf.f.pool)
 				legacyUpgrade(t, sf, p, before)
@@ -169,7 +169,7 @@ func TestSudoLegacyMigrationBegin(t *testing.T) {
 	})
 }
 
-// This row starts at schema 73, before durable sudo state. It represents a
+// This row starts at schema 74, before durable sudo state. It represents a
 // historical shape, not execution of an old binary. All database guards run.
 func legacySubmission(t *testing.T, sf *sudoFixture, shape, path string) Submission {
 	t.Helper()
@@ -220,7 +220,7 @@ func TestSudoLegacyMigrationOutcomesAndProof(t *testing.T) {
 				t.Run(shape+"/"+path, func(t *testing.T) {
 					sf := newSudoFixture(t)
 					p := legacyMigrationProvider(t, sf.f.pool)
-					legacyMove(t, p, 73)
+					legacyMove(t, p, 74)
 					legacySeedSources(t, sf, true)
 					sub := legacySubmission(t, sf, shape, path)
 					before := legacySourceSnapshot(t, sf.f.pool)
@@ -360,7 +360,7 @@ func TestSudoLegacyRunbookLimits(t *testing.T) {
 			t.Fatal("migration runbook section missing")
 		}
 		s, _, _ = strings.Cut(s, "### Native owner recovery limits")
-		for _, text := range []string{"Stop every OpenWatch process", "Mixed versions are unsupported", "Rolling back 0074 drops these records", "A restore cannot recover", "process-memory discard", "UUID-reuse limits", "Production issuance stays disabled", "Consumer wiring and rollout evidence remain"} {
+		for _, text := range []string{"Stop every OpenWatch process", "Mixed versions are unsupported", "Rolling back 0075 drops these records", "A restore cannot recover", "process-memory discard", "UUID-reuse limits", "Production issuance stays disabled", "Consumer wiring and rollout evidence remain"} {
 			if !strings.Contains(s, text) {
 				t.Error("upgrade/downgrade rule missing", text)
 			}
@@ -394,7 +394,7 @@ func TestSudoLegacyFreshCumulativeMigration(t *testing.T) {
 				}
 				t.Cleanup(pool.Close)
 				provider := legacyMigrationProvider(t, pool)
-				legacyMove(t, provider, 73)
+				legacyMove(t, provider, 74)
 				// Reuse fixture clocks and encryption only. All rows are created in the
 				// newly migrated database through the normal account helpers.
 				f := fixture{t: t, pool: pool, clock: original.f.clock, procs: original.f.procs,
@@ -429,8 +429,8 @@ func TestSudoLegacyFreshCumulativeMigration(t *testing.T) {
 				}
 				// Isolated schema rollback demonstrates evidence loss. It is not an
 				// approved downgrade procedure or a production restore test.
-				legacyMove(t, provider, 73)
 				legacyMove(t, provider, 74)
+				legacyMove(t, provider, 75)
 				legacyWantSources(t, pool, before)
 				legacyWantEmptySudo(t, sf)
 				if r, e := sf.issuer.Commit(ctx, c, sf.artifact(c)); e == nil || r != (SudoProfileReference{}) {

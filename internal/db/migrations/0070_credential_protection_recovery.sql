@@ -13,7 +13,7 @@
 -- conservative semantics; no allowance is refunded and no origin is guessed.
 --
 -- Unpublished: owner recovery step 3 adds untransmittable to both checks.
--- Its proof is recorded by migration 0071 and the store (C-23).
+-- Its proof is recorded by migration 0072 and the store (C-23).
 --
 -- Spec: system-credential-protection v1.3.0 C-18 to C-20, C-23.
 

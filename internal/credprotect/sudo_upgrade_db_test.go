@@ -19,7 +19,7 @@ func TestSudoPreexistingProjection(t *testing.T) {
 			t.Run(entry, func(t *testing.T) {
 				sf := newSudoFixture(t)
 				ctx := context.Background()
-				source, err := os.ReadFile("../db/migrations/0074_sudo_profiles.sql")
+				source, err := os.ReadFile("../db/migrations/0075_sudo_profiles.sql")
 				if err != nil {
 					t.Fatal(err)
 				}

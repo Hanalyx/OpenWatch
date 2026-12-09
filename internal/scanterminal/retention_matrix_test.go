@@ -34,7 +34,7 @@ func TestProtectedScanPopulatedLegacyMigration(t *testing.T) {
 		p := dbtest.FreshPool(t)
 		ctx := context.Background()
 		provider := scanMigrationProvider(t, p)
-		if _, e := provider.DownTo(ctx, 75); e != nil {
+		if _, e := provider.DownTo(ctx, 76); e != nil {
 			t.Fatal(e)
 		}
 		owner, host := uuid.New(), uuid.New()
@@ -63,7 +63,7 @@ func TestProtectedScanPopulatedLegacyMigration(t *testing.T) {
 		if e := p.QueryRow(ctx, "SELECT jsonb_agg(to_jsonb(r) ORDER BY id) FROM scan_runs r WHERE host_id=$1", host).Scan(&before); e != nil {
 			t.Fatal(e)
 		}
-		if _, e := provider.UpTo(ctx, 76); e != nil {
+		if _, e := provider.UpTo(ctx, 77); e != nil {
 			t.Fatal(e)
 		}
 		var selected uuid.UUID
@@ -92,10 +92,10 @@ func TestProtectedScanPopulatedLegacyMigration(t *testing.T) {
 		if e := p.QueryRow(ctx, "SELECT count(*) FROM scan_runs WHERE protected_read IS NOT NULL").Scan(&known); e != nil || known != 0 {
 			t.Fatalf("legacy absence fabricated: %d %v", known, e)
 		}
-		if _, e := provider.DownTo(ctx, 75); e == nil {
+		if _, e := provider.DownTo(ctx, 76); e == nil {
 			t.Fatal("populated downgrade discarded frozen legacy anchor")
 		}
-		if v, e := provider.GetDBVersion(ctx); e != nil || v != 76 {
+		if v, e := provider.GetDBVersion(ctx); e != nil || v != 77 {
 			t.Fatalf("failed downgrade changed schema version: %d %v", v, e)
 		}
 		if e := p.QueryRow(ctx, "SELECT scan_id FROM corpus_current_scan($1)", host).Scan(&selected); e != nil || selected != winner {
@@ -149,7 +149,7 @@ func TestProtectedScanPopulatedRetentionAndSchema(t *testing.T) {
 			}
 		}
 		provider := scanMigrationProvider(t, p)
-		if _, e := provider.DownTo(ctx, 75); e == nil {
+		if _, e := provider.DownTo(ctx, 76); e == nil {
 			t.Fatal("populated protected downgrade accepted")
 		}
 		if string(snapshot()) != before {

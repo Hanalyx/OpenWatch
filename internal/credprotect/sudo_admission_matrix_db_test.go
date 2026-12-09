@@ -397,7 +397,7 @@ func TestSudoAdmissionFamilyRevisionBinding(t *testing.T) {
 }
 
 // Rebuild only the sudo migration around a real bound SSH row in this test's
-// owned database. This creates a pre-0074 sudo row without disabling guards.
+// owned database. This creates a pre-0075 sudo row without disabling guards.
 // It is a legacy admission fixture, not cumulative migration evidence.
 // @spec system-credential-protection
 // @ac AC-85
@@ -410,7 +410,7 @@ func TestSudoAdmissionLegacyRelabelRefusal(t *testing.T) {
 		if _, err := sf.f.StoreBase().Settle(ctx, ssh.ID, OutcomeNotSubmitted); err != nil {
 			t.Fatal(err)
 		}
-		source, err := os.ReadFile("../db/migrations/0074_sudo_profiles.sql")
+		source, err := os.ReadFile("../db/migrations/0075_sudo_profiles.sql")
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -9,12 +9,12 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// fixtureEmptyMutationMigration removes only empty 0077 authority around an
+// fixtureEmptyMutationMigration removes only empty 0078 authority around an
 // older legacy migration fixture. Every retention guard stays enabled. The
-// owning test transaction must restore 0077 or roll back before it can finish.
+// owning test transaction must restore 0078 or roll back before it can finish.
 func fixtureEmptyMutationMigration(t *testing.T, ctx context.Context, tx pgx.Tx) func() {
 	t.Helper()
-	source, e := os.ReadFile("../db/migrations/0077_mutation_ownership.sql")
+	source, e := os.ReadFile("../db/migrations/0078_mutation_ownership.sql")
 	if e != nil {
 		t.Fatal(e)
 	}

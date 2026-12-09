@@ -567,7 +567,7 @@ func TestRealWriterAtomicFailure(t *testing.T) {
 func writerSeedBeforePolicy(t *testing.T, w *actualWriter, state bool) []byte {
 	t.Helper()
 	ctx := writerCtx(t)
-	source, err := os.ReadFile("../db/migrations/0074_sudo_profiles.sql")
+	source, err := os.ReadFile("../db/migrations/0075_sudo_profiles.sql")
 	if err != nil {
 		t.Fatal(err)
 	}

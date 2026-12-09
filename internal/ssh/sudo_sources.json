@@ -5,7 +5,7 @@
       "version": "",
       "module_h1": "",
       "commit": "617bf64201429890158b6c5adb53f0997aef3adc",
-      "pin": "openwatch:617bf64201429890158b6c5adb53f0997aef3adc:commands-sha256:2ae46114abe741f5d502de59b3242bf1233ef8cdb10fea3d8d73586bbe76a464",
+      "pin": "openwatch:617bf64201429890158b6c5adb53f0997aef3adc:commands-sha256:f09180bc2894edece958a6f6c92fe3a74faee3997f1b90b1e5e273c6e9c5e4e4",
       "files": [
         {
           "path": "api/openapi.yaml",
@@ -164,7 +164,7 @@
           "sha256": "5122fc71f50199be58681251ad5a027e8551789baa71d8eb5e5e49a46c5d31d4"
         },
         {
-          "path": "internal/db/migrations/0077_mutation_ownership.sql",
+          "path": "internal/db/migrations/0078_mutation_ownership.sql",
           "sha256": "205468675052521b030dfa08478e4e839680c544db6e0fc021bc5778f623f448"
         },
         {

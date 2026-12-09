@@ -91,7 +91,7 @@ func TestMutationPopulatedRetainedGraph(t *testing.T) {
 				t.Fatal("retained parent delete committed", statement)
 			}
 		}
-		raw, e := os.ReadFile("../db/migrations/0077_mutation_ownership.sql")
+		raw, e := os.ReadFile("../db/migrations/0078_mutation_ownership.sql")
 		if e != nil {
 			t.Fatal(e)
 		}
