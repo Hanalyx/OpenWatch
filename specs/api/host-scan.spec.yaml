@@ -1,7 +1,18 @@
 spec:
   id: api-host-scan
   title: On-demand compliance scan API — POST /hosts/{id}/scans
-  version: "1.1.0"
+  # 1.2.0 (OW-101, bugs/OW-OW-176): the single-flight check and the
+  # insert run in one transaction under a per-host advisory lock shared
+  # with postHostsScan (C-07, AC-10). Before, the active-run check read
+  # outside the transaction with no lock, so two concurrent requests could
+  # both enqueue. AC-01 to AC-09 gain inputs and expected_output (OW-81),
+  # their tests now assert each value, and AC-02, AC-05 and AC-08 name
+  # the exact outcome they used to leave open.
+  # 1.3.0 (OW-101): the 409 gains error.detail {scan_id, status,
+  # queued_at}, the run postHostsScan reports as already_active. When a
+  # host has both a queued and a running run, that is the running one
+  # (C-02, AC-06). Additive: code, status and human_message are unchanged.
+  version: "1.3.0"
   status: approved
   tier: 2
 
@@ -50,7 +61,12 @@ spec:
       type: security
       enforcement: error
     - id: C-02
-      description: Single-flight per host — when a queued or running scan_runs row exists for the host, the endpoint returns 409 conflict.scan_active naming the existing scan id and MUST NOT enqueue a second job.
+      description: >-
+        Single-flight per host. When a queued or running scan_runs row
+        exists for the host, the endpoint returns 409 conflict.scan_active
+        and MUST NOT enqueue a second job. error.detail names the run that
+        makes the host busy, with scan_id, status and queued_at: the running run when there is one, even beside a newer queued run, else the queued run with the latest queued_at. postHostsScan reports the same run as already_active
+        (api-host-selection-scan C-05).
       type: technical
       enforcement: error
     - id: C-03
@@ -82,47 +98,391 @@ spec:
         already-queued job ran, recorded as scheduled with no requester.
       type: technical
       enforcement: error
+    - id: C-07
+      description: >-
+        The active-run check and the job and scan_runs inserts run in one
+        transaction, after that transaction takes a per-host transaction
+        advisory lock in the two-int keyspace, which no bigint advisory lock
+        (the worker's per-host execution lock included) can share. The same
+        lock and code path serve postHostsScan (api-host-selection-scan
+        C-05). Concurrent requests from either operation therefore leave at
+        most one queued or running on-demand scan_runs row, and one scan
+        job, for a host that had none. bugs/OW-OW-176.
+      type: technical
+      enforcement: error
 
   acceptance_criteria:
     - id: AC-01
       description: POST /hosts/{id}/scans for an active host as an operator returns 202 with {scan_id, status "queued", queued_at}; a scan_runs row exists with id == scan_id, trigger_source on_demand, requested_by == the caller's user id, status queued; a job_queue row with job_type scan and the same id exists.
       priority: critical
       references_constraints: [C-01]
+      inputs:
+        operation: postHostScan
+        worker: stopped, so the run stays queued while the test reads it
+        caller:
+          id:
+            generated: users.id
+          username: fixture-ops_lead
+          role: ops_lead
+        host:
+          id:
+            generated: hosts.id
+          hostname_pattern: intel-<host id>
+          ip_address: 192.0.2.30
+        request:
+          method: POST
+          path: /api/v1/hosts/{id}/scans
+          path_id: $host.id
+          credentials: openwatch_session cookie of a session issued to the caller
+          headers:
+            Idempotency-Key: a fresh key per request
+      expected_output:
+        status: 202
+        schema: ScanRunQueued
+        body:
+          scan_id:
+            generated: scan_runs.id
+          status: queued
+          queued_at: the time of the request
+        state:
+          scan_runs:
+          - id: $response.scan_id
+            host_id: $host.id
+            trigger_source: on_demand
+            requested_by: $caller.id
+            status: queued
+            rows: 1
+          job_queue:
+          - id: $response.scan_id
+            job_type: scan
+            payload_host_id: $host.id
+            rows: 1
     - id: AC-02
-      description: The enqueued payload verifies against the worker's HMAC check — the in-process worker claims the job and processes it to a terminal scan_runs status (the test harness binds no live Kensa, so terminal means failed with a kensa reason — proving claim, verification, and the logbook pairing end-to-end).
+      description: The enqueued payload verifies against the worker's HMAC check — the in-process worker claims the job and processes it to a terminal scan_runs status (the test harness binds no live Kensa and the host has no credential, so terminal means failed with failure_reason no_credential, never hmac_rejected — proving claim, verification, and the logbook pairing end-to-end).
       priority: critical
       references_constraints: [C-01]
+      inputs:
+        operation: postHostScan
+        worker: running in process, with no Kensa wiring and no credential for the host
+        caller:
+          id:
+            generated: users.id
+          username: fixture-ops_lead
+          role: ops_lead
+        host:
+          id:
+            generated: hosts.id
+          hostname_pattern: intel-<host id>
+          ip_address: 192.0.2.30
+        request:
+          method: POST
+          path: /api/v1/hosts/{id}/scans
+          path_id: $host.id
+          credentials: openwatch_session cookie of a session issued to the caller
+          headers:
+            Idempotency-Key: a fresh key per request
+      expected_output:
+        status: 202
+        within_seconds: 10
+        state:
+          scan_runs:
+          - id: $response.scan_id
+            status: failed
+            failure_reason: no_credential
+        never:
+          scan_runs_failure_reason: hmac_rejected
     - id: AC-03
       description: POST /hosts/{id}/scans for an unknown host id returns 404 hosts.not_found, and neither a scan_runs row nor a queue job is created.
       priority: high
       references_constraints: [C-04]
+      inputs:
+        operation: postHostScan
+        caller:
+          id:
+            generated: users.id
+          username: fixture-ops_lead
+          role: ops_lead
+        host:
+          id:
+            generated: unused uuid
+          hosts_row: none
+        request:
+          method: POST
+          path: /api/v1/hosts/{id}/scans
+          path_id: $host.id
+          credentials: openwatch_session cookie of a session issued to the caller
+          headers:
+            Idempotency-Key: a fresh key per request
+      expected_output:
+        status: 404
+        schema: ErrorEnvelope
+        body:
+          error:
+            code: hosts.not_found
+            fault: client
+            retryable: false
+        state:
+          scan_runs:
+          - host_id: $host.id
+            rows: 0
+          job_queue:
+          - job_type: scan
+            rows: 0
     - id: AC-04
       description: POST without an Idempotency-Key header returns 400.
       priority: high
       references_constraints: [C-04]
+      inputs:
+        operation: postHostScan
+        caller:
+          id:
+            generated: users.id
+          username: fixture-ops_lead
+          role: ops_lead
+        host:
+          id:
+            generated: hosts.id
+          hostname_pattern: intel-<host id>
+          ip_address: 192.0.2.30
+        request:
+          method: POST
+          path: /api/v1/hosts/{id}/scans
+          path_id: $host.id
+          credentials: openwatch_session cookie of a session issued to the caller
+          headers: {}
+      expected_output:
+        status: 400
+        schema: ErrorEnvelope
+        body:
+          error:
+            code: request.missing_parameter
+            fault: client
+            retryable: false
+        state:
+          job_queue:
+          - job_type: scan
+            rows: 0
     - id: AC-05
-      description: POST as a viewer returns 403 and POST anonymously is rejected (401/403); no scan_runs row is created in either case.
+      description: POST as a viewer returns 403 authz.permission_denied naming host:write, and POST with no credentials returns 401 auth.required; no scan_runs row or scan job is created in either case.
       priority: high
       references_constraints: [C-03]
+      inputs:
+        operation: postHostScan
+        host:
+          id:
+            generated: hosts.id
+          hostname_pattern: intel-<host id>
+          ip_address: 192.0.2.30
+        cases:
+          viewer:
+            caller:
+              id:
+                generated: users.id
+              username: fixture-viewer
+              role: viewer
+            credentials: openwatch_session cookie of a session issued to the caller
+          anonymous:
+            caller: anonymous
+            credentials: none
+        request:
+          method: POST
+          path: /api/v1/hosts/{id}/scans
+          path_id: $host.id
+          credentials: $credentials
+          headers:
+            Idempotency-Key: a fresh key per request
+      expected_output:
+        cases:
+          viewer:
+            status: 403
+            schema: ErrorEnvelope
+            body:
+              error:
+                code: authz.permission_denied
+                fault: policy
+                retryable: false
+                detail:
+                  required_permission: host:write
+          anonymous:
+            status: 401
+            schema: ErrorEnvelope
+            body:
+              error:
+                code: auth.required
+                fault: client
+                retryable: false
+        state:
+          scan_runs:
+          - host_id: $host.id
+            rows: 0
+          job_queue:
+          - job_type: scan
+            rows: 0
     - id: AC-06
-      description: With a queued-or-running scan_runs row present for the host, POST returns 409 conflict.scan_active and the job_queue count for the host is unchanged.
+      description: >-
+        With a queued or running scan_runs row present for the host, POST
+        returns 409 conflict.scan_active whose error.detail names the run
+        that makes the host busy, with scan_id, status and queued_at: the running run when there is one, even beside a newer queued run, else the queued run with the latest queued_at. The job_queue count is unchanged and the host's scan_runs
+        rows are untouched. Checked with one running run, and with a
+        running run beside a newer queued one.
       priority: critical
       references_constraints: [C-02]
+      inputs:
+        operation: postHostScan
+        worker: stopped
+        caller:
+          id:
+            generated: users.id
+          username: fixture-ops_lead
+          role: ops_lead
+        host:
+          id:
+            generated: hosts.id
+          hostname_pattern: intel-<host id>
+          ip_address: 192.0.2.30
+        cases:
+          running_only:
+            existing_run:
+              id:
+                generated: scan_runs.id
+              trigger_source: scheduled
+              status: running
+              queued_at: '2026-12-09T08:00:00Z'
+            scan_runs_rows: 1
+          queued_and_running:
+            existing_run:
+              id:
+                generated: scan_runs.id
+              trigger_source: on_demand
+              status: running
+              queued_at: '2026-12-09T08:30:00Z'
+            other_run:
+              id:
+                generated: scan_runs.id
+              trigger_source: scheduled
+              status: queued
+              queued_at: '2026-12-09T09:00:00Z'
+            scan_runs_rows: 2
+        request:
+          method: POST
+          path: /api/v1/hosts/{id}/scans
+          path_id: $host.id
+          credentials: openwatch_session cookie of a session issued to the caller
+          headers:
+            Idempotency-Key: a fresh key per request
+      expected_output:
+        status: 409
+        schema: ErrorEnvelope
+        body:
+          error:
+            code: conflict.scan_active
+            fault: client
+            retryable: true
+            detail:
+              scan_id: $existing_run.id
+              status: running
+              queued_at: $existing_run.queued_at
+        state:
+          scan_runs:
+          - host_id: $host.id
+            rows: $scan_runs_rows
+          - id: $existing_run.id
+            status: running
+            rows: 1
+          job_queue:
+          - job_type: scan
+            rows: 0
     - id: AC-07
       description: A successful POST from a session emits exactly one scan.queued audit event whose detail carries scan_id, host_id, trigger on_demand, and requested_by equal to the signed-in user, with actor_id equal to that same user.
       priority: high
       references_constraints: [C-01, C-05]
+      inputs:
+        operation: postHostScan
+        caller:
+          id:
+            generated: users.id
+          username: fixture-ops_lead
+          role: ops_lead
+        host:
+          id:
+            generated: hosts.id
+          hostname_pattern: intel-<host id>
+          ip_address: 192.0.2.30
+        request:
+          method: POST
+          path: /api/v1/hosts/{id}/scans
+          path_id: $host.id
+          credentials: openwatch_session cookie of a session issued to the caller
+          headers:
+            Idempotency-Key: a fresh key per request
+      expected_output:
+        status: 202
+        schema: ScanRunQueued
+        audit:
+        - action: scan.queued
+          count: 1
+          actor_id: $caller.id
+          detail:
+            scan_id: $response.scan_id
+            host_id: $host.id
+            trigger: on_demand
+            requested_by: $caller.id
     - id: AC-08
       description: >-
         POST /hosts/{id}/scans with a real owk_ API token (role ops_lead,
         created by the admin user) returns 202. The scan_runs row has
         trigger_source on_demand, requested_by equal to the token's owner
-        (not the token id), and a non-empty correlation id; a job_queue row
+        (not the token id), and the request's correlation id; a job_queue row
         with the same id exists; exactly one scan.queued event carries
         actor_id equal to the token id and detail requested_by equal to the
         owner.
       priority: critical
       references_constraints: [C-05]
+      inputs:
+        operation: postHostScan
+        token:
+          id:
+            generated: api_tokens.id
+          role: ops_lead
+          owner:
+            id:
+              generated: users.id
+            username: fixture-admin
+        host:
+          id:
+            generated: hosts.id
+          hostname_pattern: intel-<host id>
+          ip_address: 192.0.2.30
+        request:
+          method: POST
+          path: /api/v1/hosts/{id}/scans
+          path_id: $host.id
+          credentials: Authorization Bearer with the token's owk_ secret
+          headers:
+            Idempotency-Key: a fresh key per request
+            X-Correlation-Id: req-ow101-hs-ac08
+      expected_output:
+        status: 202
+        schema: ScanRunQueued
+        state:
+          scan_runs:
+          - id: $response.scan_id
+            trigger_source: on_demand
+            requested_by: $token.owner.id
+            correlation_id: req-ow101-hs-ac08
+            rows: 1
+          job_queue:
+          - id: $response.scan_id
+            job_type: scan
+            rows: 1
+        audit:
+        - action: scan.queued
+          count: 1
+          actor_id: $token.id
+          detail:
+            scan_id: $response.scan_id
+            trigger: on_demand
+            requested_by: $token.owner.id
     - id: AC-09
       description: >-
         With the scan_runs insert forced to fail for one host (a database
@@ -132,3 +492,98 @@ spec:
         on the same counts (trigger removed) records exactly one job.
       priority: critical
       references_constraints: [C-06]
+      inputs:
+        operation: postHostScan
+        host:
+          id:
+            generated: hosts.id
+          hostname_pattern: intel-<host id>
+          ip_address: 192.0.2.30
+          scan_runs_insert: fails via trigger
+        cases:
+          session:
+            caller:
+              id:
+                generated: users.id
+              username: fixture-ops_lead
+              role: ops_lead
+            credentials: openwatch_session cookie of a session issued to the caller
+          token:
+            caller:
+              token_role: ops_lead
+              owner_username: fixture-admin
+            credentials: Authorization Bearer with the token's owk_ secret
+        request:
+          method: POST
+          path: /api/v1/hosts/{id}/scans
+          path_id: $host.id
+          credentials: $credentials
+          headers:
+            Idempotency-Key: a fresh key per request
+      expected_output:
+        status: 500
+        schema: ErrorEnvelope
+        body:
+          error:
+            code: server.error
+            fault: server
+            retryable: true
+        state:
+          job_queue:
+          - job_type: scan
+            payload_host_id: $host.id
+            rows: 0
+          scan_runs:
+          - host_id: $host.id
+            rows: 0
+        audit:
+        - action: scan.queued
+          detail:
+            host_id: $host.id
+          count: 0
+        positive_control:
+          trigger: removed
+          status: 202
+          job_queue_scan_rows_for_host: 1
+    - id: AC-10
+      description: >-
+        Two requests for the same idle host, released together from one
+        barrier, leave exactly one queued scan_runs row and one job_queue
+        scan job for it; a postHostScan that does not create it answers
+        409 conflict.scan_active, and every scan id a 202 or 207 reports
+        for the host is that run's id. Repeated 50 times on a fresh host
+        each time, for two postHostScan calls and for a postHostScan racing
+        a postHostsScan.
+      priority: critical
+      references_constraints: [C-02, C-07]
+      inputs:
+        worker: stopped, so runs stay queued while the test reads them
+        caller: {id: {generated: users.id}, username: fixture-ops_lead, role: ops_lead}
+        repetitions: 50
+        host_per_repetition: {id: {generated: hosts.id}, hostname_pattern: "race-NN.ow101.example.org", active_runs: 0}
+        cases:
+          two_singles:
+            first: {operation: postHostScan, path: '/api/v1/hosts/{id}/scans', path_id: $host_per_repetition.id}
+            second: {operation: postHostScan, path: '/api/v1/hosts/{id}/scans', path_id: $host_per_repetition.id}
+          single_and_selection:
+            first: {operation: postHostScan, path: '/api/v1/hosts/{id}/scans', path_id: $host_per_repetition.id}
+            second: {operation: postHostsScan, path: '/api/v1/hosts:scan', body: {host_ids: [$host_per_repetition.id]}}
+        request:
+          method: POST
+          credentials: openwatch_session cookie of a session issued to the caller
+          idempotency_keys: a fresh key per request
+          send: both requests released from one barrier
+      expected_output:
+        per_repetition:
+          state:
+            scan_runs:
+              - {host_id: $host_per_repetition.id, status: queued, rows: 1}
+            job_queue:
+              - {payload_host_id: $host_per_repetition.id, job_type: scan, rows: 1}
+          responses:
+            postHostScan: '202 with the one scan_runs id as scan_id, or 409 conflict.scan_active'
+            postHostsScan: {status: 207, result_scan_id: the one scan_runs id}
+          created_by_exactly_one_request: true
+        audit:
+          - action: scan.queued
+            count_per_repetition: 1

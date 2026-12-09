@@ -454,3 +454,36 @@ func isFKViolation(err error) bool {
 	}
 	return false
 }
+
+// Querier is the read surface LiveIDs needs: a *pgxpool.Pool, or a pgx.Tx
+// when the read belongs to a write transaction.
+type Querier interface {
+	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
+}
+
+// LiveIDs returns which of ids name a hosts row that is not soft-deleted.
+// An id with no row and an id whose row is soft-deleted are both absent,
+// so a caller cannot tell them apart. Spec api-host-selection-scan C-07.
+func LiveIDs(ctx context.Context, q Querier, ids []uuid.UUID) (map[uuid.UUID]bool, error) {
+	out := make(map[uuid.UUID]bool, len(ids))
+	if len(ids) == 0 {
+		return out, nil
+	}
+	rows, err := q.Query(ctx,
+		`SELECT id FROM hosts WHERE id = ANY($1) AND deleted_at IS NULL`, ids)
+	if err != nil {
+		return nil, fmt.Errorf("host: live ids: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, fmt.Errorf("host: live ids: %w", err)
+		}
+		out[id] = true
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("host: live ids: %w", err)
+	}
+	return out, nil
+}
