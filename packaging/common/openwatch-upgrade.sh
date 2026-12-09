@@ -7,9 +7,13 @@
 # Sequence (single-instance appliance model):
 #   1. confirm the DB is reachable + already initialized (else skip, warn)
 #   2. stop the service  -> never run the old binary against a new schema
-#   3. `openwatch migrate --backup-dir`  -> pg_dump restore point, then apply
+#   3. back up Kensa's remediation store (database, -wal, -shm) and ask the
+#      new binary whether its Kensa would refuse to migrate it
+#      (`openwatch kensa-store-check`); a refusal stops here, before
+#      PostgreSQL is touched, with the store unchanged
+#   4. `openwatch migrate --backup-dir`  -> pg_dump restore point, then apply
 #      (each migration is transactional; a failure rolls back atomically)
-#   4. success -> start the service
+#   5. success -> start the service
 #      failure -> leave it STOPPED, print the restore path, exit non-zero so
 #                 the package manager surfaces that the upgrade needs attention
 #
@@ -21,6 +25,8 @@ set -uo pipefail
 CONF="${OPENWATCH_UPGRADE_CONF:-/etc/openwatch/upgrade.conf}"
 AUTO_BACKUP=yes
 BACKUP_DIR=/var/lib/openwatch/backups
+# Must match OPENWATCH_KENSA_STORE_PATH in openwatch.service.
+KENSA_STORE=/var/lib/openwatch/kensa/remediation.db
 # shellcheck source=/dev/null
 [ -f "$CONF" ] && . "$CONF"
 
@@ -51,6 +57,38 @@ fi
 
 log "stopping service for migration"
 systemctl stop openwatch.service >/dev/null 2>&1 || :
+
+# Kensa's remediation store holds rollback pre-state and the transaction
+# journal. Copy it while the service is stopped, so the copy is consistent,
+# then ask the NEW binary whether its Kensa would refuse to migrate it: a
+# store holding a transaction an earlier release left interrupted is refused
+# at start, which would leave remediation unavailable. Both happen before
+# PostgreSQL is touched, so stopping here leaves everything as it was.
+# Spec release-upgrade C-07.
+if [ -f "$KENSA_STORE" ]; then
+    kensa_backup="${BACKUP_DIR}/kensa-pre-upgrade-$(date -u +%Y%m%dT%H%M%SZ)"
+    if ! mkdir -p "$kensa_backup" || ! cp -p "$KENSA_STORE" "$kensa_backup/"; then
+        err "could not back up the Kensa remediation store to $kensa_backup."
+        err "The openwatch service has been left STOPPED and nothing was migrated."
+        exit 1
+    fi
+    for suffix in -wal -shm; do
+        if [ -f "$KENSA_STORE$suffix" ] && ! cp -p "$KENSA_STORE$suffix" "$kensa_backup/"; then
+            err "could not back up $KENSA_STORE$suffix to $kensa_backup."
+            err "The openwatch service has been left STOPPED and nothing was migrated."
+            exit 1
+        fi
+    done
+    log "backed up the Kensa remediation store to $kensa_backup"
+    if ! openwatch kensa-store-check --db "$KENSA_STORE" --work-dir "$BACKUP_DIR"; then
+        err "KENSA STORE CHECK FAILED. The openwatch service has been left STOPPED,"
+        err "the database was NOT migrated, and the Kensa store is unchanged."
+        err "A copy of the store is in $kensa_backup/ ."
+        err "Follow docs/runbooks/KENSA_REMEDIATION_STORE.md, then run:"
+        err "    /usr/lib/openwatch/openwatch-upgrade.sh"
+        exit 1
+    fi
+fi
 
 args=()
 if [ "${AUTO_BACKUP:-yes}" = "yes" ]; then

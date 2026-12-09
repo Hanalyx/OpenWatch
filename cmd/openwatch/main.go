@@ -166,6 +166,8 @@ func run(args []string, stdout, stderr *os.File) int {
 		return cmdCredentialKey(cfg, rest, stdout, stderr)
 	case "evidence-key":
 		return cmdEvidenceKey(cfg, rest, stdout, stderr)
+	case "kensa-store-check":
+		return cmdKensaStoreCheck(rest, stdout, stderr)
 	default:
 		fmt.Fprintf(stderr, "openwatch: unknown subcommand %q\n\n", subcommand)
 		printUsage(stderr)
@@ -1137,6 +1139,9 @@ subcommands:
                   rewrap --previous-key-file <path>  re-wrap the fingerprint keys with the active key
                   verify                             check every fingerprint key reads with the active key
   evidence-key   show the Kensa evidence signing key paths (paths) or check the key (check)
+  kensa-store-check report whether this release would refuse the Kensa store
+                  --db <path>        the remediation store
+                  --work-dir <dir>   where the scratch copy is made
   setup         provision the database, configure, and start the service
                   --dry-run          show the plan, change nothing
                   --yes              accept defaults without prompting
