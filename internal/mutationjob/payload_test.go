@@ -14,9 +14,9 @@ import (
 )
 
 // @spec api-remediation
-// @ac AC-26
+// @ac AC-29
 func TestMutationJobV2(t *testing.T) {
-	t.Run("api-remediation/AC-26", func(t *testing.T) {
+	t.Run("api-remediation/AC-29", func(t *testing.T) {
 		key := bytes.Repeat([]byte{0x42}, 32)
 		p := Payload{ActionID: uuid.New(), RequestID: uuid.New(), HostID: uuid.New(), Kind: Apply, RuleID: "rule-fixture", Actor: audit.Actor{Type: audit.ActorAPIKey, ID: uuid.NewString()}}
 		raw, err := Marshal(key, p)
@@ -68,9 +68,9 @@ func TestMutationJobV2(t *testing.T) {
 }
 
 // @spec api-remediation
-// @ac AC-26
+// @ac AC-29
 func TestMutationJobIndependentVectors(t *testing.T) {
-	t.Run("api-remediation/AC-26", func(t *testing.T) {
+	t.Run("api-remediation/AC-29", func(t *testing.T) {
 		raw, e := os.ReadFile("testdata/v2_vectors.json")
 		if e != nil {
 			t.Fatal(e)

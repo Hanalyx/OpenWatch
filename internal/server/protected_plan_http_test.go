@@ -17,9 +17,9 @@ import (
 )
 
 // @spec api-remediation
-// @ac AC-19
+// @ac AC-22
 func TestProtectedPreviewHTTPRefusesMissingAccount(t *testing.T) {
-	t.Run("api-remediation/AC-19", func(t *testing.T) {
+	t.Run("api-remediation/AC-22", func(t *testing.T) {
 		url, pool, server := freshAPIServerWithHandles(t)
 		host := seedHostForIntel(t, pool)
 		id := seedPendingRemediation(t, pool, host, roleUserIDs[auth.RoleOpsLead], "sysctl-net-ipv4-ip-forward")

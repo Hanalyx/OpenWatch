@@ -114,9 +114,9 @@ func (l *lostRollbackResponse) RoundTrip(r *http.Request) (*http.Response, error
 }
 
 // @spec api-remediation
-// @ac AC-26
+// @ac AC-29
 func TestAPIMutationRollbackLostResponseRetry(t *testing.T) {
-	t.Run("api-remediation/AC-26", func(t *testing.T) {
+	t.Run("api-remediation/AC-29", func(t *testing.T) {
 		url, pool, srv, request, network := rollbackRetryAPIFixture(t)
 		endpoint := url + "/api/v1/remediation/requests/" + request.String() + ":rollback"
 		denied := doReq(t, asRole(t, http.MethodPost, endpoint, auth.RoleViewer, map[string]any{}))

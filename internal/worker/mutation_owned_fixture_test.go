@@ -26,9 +26,9 @@ import (
 )
 
 // @spec api-remediation
-// @ac AC-22
+// @ac AC-25
 func TestProtectedMutationWorkerOwnedOutcome(t *testing.T) {
-	t.Run("api-remediation/AC-22", func(t *testing.T) {
+	t.Run("api-remediation/AC-25", func(t *testing.T) {
 		for _, mode := range []protectedmutation.AdapterFixtureMutationMode{protectedmutation.AdapterFixtureMutationComplete, protectedmutation.AdapterFixtureMutationPartialError} {
 			t.Run(fmt.Sprint(mode), func(t *testing.T) {
 				network := readfixture.New(t, func(s gossh.Session) {

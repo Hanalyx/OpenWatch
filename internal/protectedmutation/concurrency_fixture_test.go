@@ -17,9 +17,9 @@ import (
 )
 
 // @spec api-remediation
-// @ac AC-25
+// @ac AC-28
 func TestMutationConcurrentTerminalReceipt(t *testing.T) {
-	t.Run("api-remediation/AC-25", func(t *testing.T) {
+	t.Run("api-remediation/AC-28", func(t *testing.T) {
 		f, _, _, claim, frozen := mutationTerminalFixture(t, false)
 		var e error
 		start := make(chan struct{})
@@ -72,9 +72,9 @@ func TestMutationConcurrentTerminalReceipt(t *testing.T) {
 }
 
 // @spec api-remediation
-// @ac AC-24
+// @ac AC-27
 func TestMutationConcurrentRollbackClaims(t *testing.T) {
-	t.Run("api-remediation/AC-24", func(t *testing.T) {
+	t.Run("api-remediation/AC-27", func(t *testing.T) {
 		f, c, original, claim, _ := preparedRollback(t, true)
 		var applyBefore string
 		if e := f.pool.QueryRow(f.ctx, "SELECT to_jsonb(t)::text FROM remediation_transactions t WHERE id=(SELECT source_journal_id FROM mutation_actions WHERE id=$1)", claim.state.payload.ActionID).Scan(&applyBefore); e != nil {

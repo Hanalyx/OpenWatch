@@ -29,9 +29,9 @@ func (mutationWorkerPolicy) LoadSecurity(context.Context) (systemconfig.Security
 }
 
 // @spec api-remediation
-// @ac AC-26
+// @ac AC-29
 func TestProtectedMutationWorkerRejectsLegacy(t *testing.T) {
-	t.Run("api-remediation/AC-26", func(t *testing.T) {
+	t.Run("api-remediation/AC-29", func(t *testing.T) {
 		pool := dbtest.FreshPool(t)
 		ctx := correlation.Set(context.Background(), "protected-worker-fixture")
 		if e := secretkey.SetEphemeral(); e != nil {

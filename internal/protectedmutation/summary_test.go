@@ -11,9 +11,9 @@ import (
 )
 
 // @spec api-remediation
-// @ac AC-27
+// @ac AC-30
 func TestMutationStoredSafeSummary(t *testing.T) {
-	t.Run("api-remediation/AC-27", func(t *testing.T) {
+	t.Run("api-remediation/AC-30", func(t *testing.T) {
 		f := newStoreFixture(t, true)
 		svc := remediation.NewService(f.pool, nil)
 		prior, e := svc.Get(f.ctx, f.request)
@@ -56,9 +56,9 @@ func TestMutationStoredSafeSummary(t *testing.T) {
 }
 
 // @spec api-remediation
-// @ac AC-24
+// @ac AC-27
 func TestMutationJSONEvidencePreservesIntegerIdentity(t *testing.T) {
-	t.Run("api-remediation/AC-24", func(t *testing.T) {
+	t.Run("api-remediation/AC-27", func(t *testing.T) {
 		if equalJSON([]byte(`{"value":9007199254740992}`), []byte(`{"value":9007199254740993}`)) {
 			t.Fatal("distinct retained pre-state integers compare equal")
 		}

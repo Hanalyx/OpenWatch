@@ -11,9 +11,9 @@ import (
 )
 
 // @spec api-remediation
-// @ac AC-20
+// @ac AC-23
 func TestProtectedPreviewSafeFailures(t *testing.T) {
-	t.Run("api-remediation/AC-20", func(t *testing.T) {
+	t.Run("api-remediation/AC-23", func(t *testing.T) {
 		secret := errors.New("fixture-private-native-owner-password-command-output")
 		for _, c := range []struct {
 			reason credprotect.FailureReason

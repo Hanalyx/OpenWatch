@@ -84,9 +84,9 @@ func networkMutation(t *testing.T, handler func(gossh.Session), authBarriers ...
 }
 
 // @spec api-remediation
-// @ac AC-22
+// @ac AC-25
 func TestMutationObservedCommandsCannotEraseEngineFailure(t *testing.T) {
-	t.Run("api-remediation/AC-22", func(t *testing.T) {
+	t.Run("api-remediation/AC-25", func(t *testing.T) {
 		for _, mode := range []string{"success", "semantic-failure", "stale-after-freeze", "deleted-account"} {
 			t.Run(mode, func(t *testing.T) {
 				f, c, op, claim, network := networkMutation(t, func(s gossh.Session) {

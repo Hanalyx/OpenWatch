@@ -32,9 +32,9 @@ import (
 )
 
 // @spec api-remediation
-// @ac AC-19
+// @ac AC-22
 func TestProtectedPreviewRealCaptureAndOrigin(t *testing.T) {
-	t.Run("api-remediation/AC-19", func(t *testing.T) {
+	t.Run("api-remediation/AC-22", func(t *testing.T) {
 		for _, mode := range []string{"capture", "endpoint-changed", "account-aba", "command-lost", "cached-denial", "operation-timeout"} {
 			t.Run(mode, func(t *testing.T) { testProtectedPreviewReal(t, mode) })
 		}
@@ -42,9 +42,9 @@ func TestProtectedPreviewRealCaptureAndOrigin(t *testing.T) {
 }
 
 // @spec api-remediation
-// @ac AC-21
+// @ac AC-24
 func TestProtectedPreviewTLSCancellation(t *testing.T) {
-	t.Run("api-remediation/AC-21", func(t *testing.T) {
+	t.Run("api-remediation/AC-24", func(t *testing.T) {
 		for _, mode := range []string{"capture-canceled", "handshake-canceled", "admission-canceled", "tcp-canceled", "server-drain"} {
 			t.Run(mode, func(t *testing.T) { testProtectedPreviewReal(t, mode) })
 		}

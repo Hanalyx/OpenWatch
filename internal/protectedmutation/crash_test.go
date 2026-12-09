@@ -27,9 +27,9 @@ type crashFixtureConfig struct {
 }
 
 // @spec api-remediation
-// @ac AC-23
+// @ac AC-26
 func TestMutationProcessDeathAfterEntry(t *testing.T) {
-	t.Run("api-remediation/AC-23", func(t *testing.T) {
+	t.Run("api-remediation/AC-26", func(t *testing.T) {
 		if configPath := os.Getenv("OPENWATCH_MUTATION_CRASH_CONFIG"); configPath != "" {
 			raw, e := os.ReadFile(configPath)
 			if e != nil {

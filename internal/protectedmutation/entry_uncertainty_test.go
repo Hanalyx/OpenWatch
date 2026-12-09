@@ -11,9 +11,9 @@ import (
 )
 
 // @spec api-remediation
-// @ac AC-23
+// @ac AC-26
 func TestMutationEntryReplyLossCannotMintExecution(t *testing.T) {
-	t.Run("api-remediation/AC-23", func(t *testing.T) {
+	t.Run("api-remediation/AC-26", func(t *testing.T) {
 		f := newStoreFixture(t, true)
 		c, op, claim := fixtureOperation(t, f)
 		calls := 0
@@ -85,9 +85,9 @@ func TestMutationEntryReplyLossCannotMintExecution(t *testing.T) {
 }
 
 // @spec api-remediation
-// @ac AC-23
+// @ac AC-26
 func TestMutationKnownEntryRollbackSpendsAttempt(t *testing.T) {
-	t.Run("api-remediation/AC-23", func(t *testing.T) {
+	t.Run("api-remediation/AC-26", func(t *testing.T) {
 		f := newStoreFixture(t, true)
 		c, op, claim := fixtureOperation(t, f)
 		calls := 0
@@ -132,9 +132,9 @@ func TestMutationKnownEntryRollbackSpendsAttempt(t *testing.T) {
 }
 
 // @spec api-remediation
-// @ac AC-23
+// @ac AC-26
 func TestMutationCommittedEntryCannotSpendExpiredPermit(t *testing.T) {
-	t.Run("api-remediation/AC-23", func(t *testing.T) {
+	t.Run("api-remediation/AC-26", func(t *testing.T) {
 		for _, mode := range []string{"deadline", "canceled"} {
 			t.Run(mode, func(t *testing.T) {
 				f := newStoreFixture(t, true)

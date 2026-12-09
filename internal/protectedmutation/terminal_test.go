@@ -10,9 +10,9 @@ import (
 )
 
 // @spec api-remediation
-// @ac AC-25
+// @ac AC-28
 func TestMutationStaleTerminalReplay(t *testing.T) {
-	t.Run("api-remediation/AC-25", func(t *testing.T) {
+	t.Run("api-remediation/AC-28", func(t *testing.T) {
 		for _, edit := range []string{"account", "endpoint", "aba"} {
 			t.Run(edit, func(t *testing.T) {
 				f := newStoreFixture(t, true)
@@ -97,9 +97,9 @@ func TestMutationStaleTerminalReplay(t *testing.T) {
 }
 
 // @spec api-remediation
-// @ac AC-25
+// @ac AC-28
 func TestMutationTerminalAtomicFailure(t *testing.T) {
-	t.Run("api-remediation/AC-25", func(t *testing.T) {
+	t.Run("api-remediation/AC-28", func(t *testing.T) {
 		f := newStoreFixture(t, true)
 		c, op, claim := fixtureOperation(t, f)
 		c.state.run = func(context.Context, *Operation) (*mutationresult.ApplyResult, *mutationresult.RollbackResult, error) {

@@ -28,9 +28,9 @@ func (db noMutationRows) Exec(ctx context.Context, q string, args ...any) (pgcon
 }
 
 // @spec api-remediation
-// @ac AC-25
+// @ac AC-28
 func TestMutationJournalRequiresAffectedRow(t *testing.T) {
-	t.Run("api-remediation/AC-25", func(t *testing.T) {
+	t.Run("api-remediation/AC-28", func(t *testing.T) {
 		f := newStoreFixture(t, true)
 		c, op, claim := fixtureOperation(t, f)
 		c.state.run = func(context.Context, *Operation) (*mutationresult.ApplyResult, *mutationresult.RollbackResult, error) {

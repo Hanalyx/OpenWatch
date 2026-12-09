@@ -1,7 +1,7 @@
 spec:
   id: api-remediation
   title: Remediation governance - request/approve lifecycle, projected lift, and queued single-rule execute/rollback (OpenWatch Core, free)
-  version: "1.10.0"
+  version: "1.11.0"
   status: approved
   tier: 1
 
@@ -509,27 +509,27 @@ spec:
       description: "Real TLS request canceled in TCP, handshake, admission wait and capture retains cancellation. No later launch; HTTP drain joins before closing process resources."
       priority: critical
       references_constraints: [C-11]
-    - id: AC-22
+    - id: AC-25
       description: "Error plus committed-looking partial result records evidence and authoritative failure. No executed/rolled_back success, rule pass or success event. Unknown empty journal uses may-have-changed copy. Finish(nil) cannot erase a captured semantic engine error after complete commands; a dropped or edited partial view changes no evidence."
       priority: critical
       references_constraints: [C-12]
-    - id: AC-23
+    - id: AC-26
       description: "Two workers/processes, duplicate signed jobs, panic, lost entry reply, missing result, queue reclaims and restart never invoke an entered engine twice. A receipt read cannot mint another permit."
       priority: critical
       references_constraints: [C-13]
-    - id: AC-24
+    - id: AC-27
       description: "Concurrent same-target rollbacks cannot both enter. Only the explicit request/host/rule target is used. Partial/error/raw rollback evidence remains. Zero reversible steps or failed restore never becomes rolled_back. Original apply journal is unchanged."
       priority: critical
       references_constraints: [C-14]
-    - id: AC-25
+    - id: AC-28
       description: "Every writer/affected-row failure rolls back the entire terminal bundle. Identical retry and lost commit acknowledgment resolve from exact input and stored decision; conflicting retry refuses and never calls engine. Stale account/endpoint after freeze retains history, suppresses projection and commits the exact stale decision; matching replay ignores later edits."
       priority: critical
       references_constraints: [C-15]
-    - id: AC-26
+    - id: AC-29
       description: "Grants, v2 HMAC fields, actor type, fixed target, atomic intent/queue/audit and duplicate behavior are checked. Legacy v1 and missing metadata cannot launch; existing settlements/proofs remain usable."
       priority: critical
       references_constraints: [C-16]
-    - id: AC-27
+    - id: AC-30
       description: "Actual stored summaries keep failed/unknown/not_recorded distinct. Cancellation cannot erase not_recorded. Existing NULL is unknown. Safe 409/503 and unchanged free-core grants leak no raw evidence, native owner, fingerprint or submission IDs. Stale disposition/primary and origin reasons come from the committed decision even when rollback keeps an older executed/staged lifecycle."
       priority: critical
       references_constraints: [C-17]
