@@ -337,17 +337,27 @@ class RegistryMatchesSpecFiles(unittest.TestCase):
         passed, out = self.gate()
         self.assertTrue(passed, out)
 
-    def test_a_list_outside_domains_does_not_register(self):
-        # settings.exclude is a list too. An id there is not a registration.
+    def test_a_specs_list_outside_domains_does_not_register(self):
+        # Only a domain's specs: list registers a spec. The same key under
+        # any other top-level section is not a registration.
         self.plant_spec()
         m = self.root / "specter.yaml"
-        text = m.read_text()
-        anchor = "    exclude:\n"
-        self.assertIn(anchor, text)
-        m.write_text(text.replace(anchor, anchor + f"        - {self.DEMO_ID}\n", 1))
+        m.write_text(m.read_text().rstrip("\n")
+                     + f"\nextra:\n    specs:\n        - {self.DEMO_ID}\n")
         passed, out = self.gate()
         self.assertFalse(passed, "an id listed outside domains must not count as registered")
-        self.assertIn(self.DEMO_ID, out)
+        self.assertIn(f"not registered: {self.DEMO_ID}", out)
+
+    def test_an_unreadable_registry_entry_is_refused(self):
+        # An entry the parser cannot read must stop the gate with the line,
+        # not end the list and leave the ids after it unread.
+        m = self.root / "specter.yaml"
+        text = m.read_text()
+        m.write_text(text.replace("        specs:\n", "        specs:\n            - Not_A_Spec_Id\n", 1))
+        passed, out = self.gate()
+        self.assertFalse(passed)
+        self.assertIn("cannot read the registry entry", out)
+        self.assertIn("Not_A_Spec_Id", out)
 
     def test_a_spec_file_without_a_readable_id_fails(self):
         self.plant_spec(body="spec:\n  title: no id here\n")
