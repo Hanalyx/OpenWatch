@@ -44,7 +44,7 @@ func emitSensitiveAuditEvent(t *testing.T, _ *pgxpool.Pool, corrID string) {
 // api-audit-events-query/AC-01: GET /audit/events returns up to 50 newest events DESC.
 func TestAPI_AuditEvents_DefaultNewestFirst(t *testing.T) {
 	t.Run("api-audit-events-query/AC-01", func(t *testing.T) {
-		url, _ := freshAPIServer(t)
+		url, pool := freshAPIServer(t)
 		// Make a few mutating calls to generate audit events.
 		for i := 0; i < 3; i++ {
 			body := strings.NewReader(`{"message":"e` + string(rune('A'+i)) + `"}`)
@@ -77,6 +77,25 @@ func TestAPI_AuditEvents_DefaultNewestFirst(t *testing.T) {
 					i, page.Items[i-1].OccurredAt, page.Items[i].OccurredAt)
 			}
 		}
+
+		// v1.6.0 concrete cases. Each case clears the table first.
+		t.Run("three_events", func(t *testing.T) {
+			clearAuditEvents(t, pool)
+			seedAuditRows(t, pool,
+				storedAuditEvent{ID: fixtureID(101), Action: "fixture.list.default", OccurredAt: fixtureTime(t, "2026-02-01T10:00:00Z")},
+				storedAuditEvent{ID: fixtureID(102), Action: "fixture.list.default", OccurredAt: fixtureTime(t, "2026-02-01T11:00:00Z")},
+				storedAuditEvent{ID: fixtureID(103), Action: "fixture.list.default", OccurredAt: fixtureTime(t, "2026-02-01T11:00:00Z")},
+			)
+			items, _ := auditPage(t, url, auth.RoleAuditor, "")
+			wantIDsInOrder(t, "three_events", itemIDs(t, "three_events", items),
+				[]string{fixtureID(103), fixtureID(102), fixtureID(101)})
+		})
+		t.Run("sixty_events", func(t *testing.T) {
+			clearAuditEvents(t, pool)
+			seedAuditRows(t, pool, fixtureRange(1000, 60, fixtureTime(t, "2026-02-01T00:00:00Z"), time.Minute, "fixture.list.default")...)
+			items, _ := auditPage(t, url, auth.RoleAuditor, "")
+			wantIDsInOrder(t, "sixty_events", itemIDs(t, "sixty_events", items), fixtureIDsDesc(1000, 60, 11))
+		})
 	})
 }
 
@@ -93,6 +112,16 @@ func TestAPI_AuditEvents_LimitExceeded(t *testing.T) {
 		b, _ := io.ReadAll(resp.Body)
 		if !strings.Contains(string(b), "pagination.limit_exceeded") {
 			t.Errorf("body lacks pagination.limit_exceeded: %s", b)
+		}
+
+		// v1.6.0 concrete cases: the whole envelope, for both values above
+		// the maximum.
+		for _, limit := range []string{"201", "500"} {
+			t.Run("limit_"+limit, func(t *testing.T) {
+				resp, body := fetch(t, asRole(t, "GET", url+"/api/v1/audit/events?limit="+limit, auth.RoleAuditor, nil))
+				wantEnvelope(t, "GET /api/v1/audit/events limit="+limit, resp, body,
+					http.StatusBadRequest, "pagination.limit_exceeded", "client", nil)
+			})
 		}
 	})
 }
@@ -122,7 +151,7 @@ func generateEvents(t *testing.T, url string, n int, corrPrefix string) {
 // api-audit-events-query/AC-02: ?limit=10 returns at most 10 events.
 func TestAPI_AuditEvents_LimitHonored(t *testing.T) {
 	t.Run("api-audit-events-query/AC-02", func(t *testing.T) {
-		url, _ := freshAPIServer(t)
+		url, pool := freshAPIServer(t)
 		generateEvents(t, url, 15, "limit-test")
 		resp := doReq(t, asRole(t, "GET", url+"/api/v1/audit/events?limit=10", auth.RoleAuditor, nil))
 		defer resp.Body.Close()
@@ -132,6 +161,23 @@ func TestAPI_AuditEvents_LimitHonored(t *testing.T) {
 		_ = json.NewDecoder(resp.Body).Decode(&page)
 		if len(page.Items) > 10 {
 			t.Errorf("items = %d, want <= 10", len(page.Items))
+		}
+
+		// v1.6.0 concrete cases on 15 stored events.
+		for _, tc := range []struct {
+			name  string
+			limit string
+			want  []string
+		}{
+			{"limit_10", "10", fixtureIDsDesc(200, 15, 6)},
+			{"limit_200", "200", fixtureIDsDesc(200, 15, 1)},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				clearAuditEvents(t, pool)
+				seedAuditRows(t, pool, fixtureRange(200, 15, fixtureTime(t, "2026-02-02T00:00:00Z"), time.Minute, "fixture.list.limit")...)
+				items, _ := auditPage(t, url, auth.RoleAuditor, "limit="+tc.limit)
+				wantIDsInOrder(t, tc.name, itemIDs(t, tc.name, items), tc.want)
+			})
 		}
 	})
 }
@@ -227,7 +273,7 @@ func TestAPI_AuditEvents_TimeWindow(t *testing.T) {
 // with no overlap.
 func TestAPI_AuditEvents_CursorPagination(t *testing.T) {
 	t.Run("api-audit-events-query/AC-07", func(t *testing.T) {
-		url, _ := freshAPIServer(t)
+		url, pool := freshAPIServer(t)
 		generateEvents(t, url, 6, "cursor-test")
 		resp := doReq(t, asRole(t, "GET", url+"/api/v1/audit/events?limit=3", auth.RoleAuditor, nil))
 		defer resp.Body.Close()
@@ -259,6 +305,20 @@ func TestAPI_AuditEvents_CursorPagination(t *testing.T) {
 				t.Errorf("page 2 includes ID %q seen on page 1 (overlap)", it.ID)
 			}
 		}
+
+		// v1.6.0 concrete case: five stored events, limit=3, then the cursor.
+		t.Run("five_events", func(t *testing.T) {
+			clearAuditEvents(t, pool)
+			seedAuditRows(t, pool, fixtureRange(700, 5, fixtureTime(t, "2026-03-01T00:00:00Z"), time.Minute, "fixture.list.cursor")...)
+			items, page := auditPage(t, url, auth.RoleAuditor, "limit=3")
+			wantIDsInOrder(t, "first page", itemIDs(t, "first page", items), fixtureIDsDesc(700, 5, 3))
+			cursor, ok := page["next_cursor"].(string)
+			if !ok || cursor == "" {
+				t.Fatalf("first page next_cursor is %s, want a non-empty string", jsonKind(page["next_cursor"]))
+			}
+			items, _ = auditPage(t, url, auth.RoleAuditor, "limit=3&cursor="+neturl.QueryEscape(cursor))
+			wantIDsInOrder(t, "second page", itemIDs(t, "second page", items), fixtureIDsDesc(700, 2, 1))
+		})
 	})
 }
 
@@ -267,7 +327,7 @@ func TestAPI_AuditEvents_CursorPagination(t *testing.T) {
 // matching rows, next_cursor is null.
 func TestAPI_AuditEvents_LastPageNullCursor(t *testing.T) {
 	t.Run("api-audit-events-query/AC-08", func(t *testing.T) {
-		url, _ := freshAPIServer(t)
+		url, pool := freshAPIServer(t)
 		generateEvents(t, url, 2, "last-page-test")
 		resp := doReq(t, asRole(t, "GET", url+"/api/v1/audit/events?limit=200", auth.RoleAuditor, nil))
 		defer resp.Body.Close()
@@ -279,6 +339,17 @@ func TestAPI_AuditEvents_LastPageNullCursor(t *testing.T) {
 		if page.NextCursor != nil && *page.NextCursor != "" {
 			t.Errorf("next_cursor = %q, want null on last page", *page.NextCursor)
 		}
+
+		// v1.6.0 concrete case: the required key is present and JSON null.
+		t.Run("two_events", func(t *testing.T) {
+			clearAuditEvents(t, pool)
+			seedAuditRows(t, pool, fixtureRange(800, 2, fixtureTime(t, "2026-03-02T00:00:00Z"), time.Minute, "fixture.list.last")...)
+			items, page := auditPage(t, url, auth.RoleAuditor, "limit=200")
+			wantIDsInOrder(t, "two_events", itemIDs(t, "two_events", items), fixtureIDsDesc(800, 2, 1))
+			if page["next_cursor"] != nil {
+				t.Errorf("next_cursor is %s, want null", jsonKind(page["next_cursor"]))
+			}
+		})
 	})
 }
 
@@ -599,6 +670,22 @@ func TestAPI_AuditEvents_CursorBoundaryTie(t *testing.T) {
 			}
 			if pg.NextCursor == nil || *pg.NextCursor == "" {
 				break
+			}
+			// v1.6.0: the cursor is "<RFC3339Nano occurred_at>|<id>" of
+			// this page's last item (C-02).
+			tsPart, idPart, found := strings.Cut(*pg.NextCursor, "|")
+			if !found {
+				t.Errorf("page %d next_cursor has no | separator", page)
+			} else {
+				cts, err := time.Parse(time.RFC3339Nano, tsPart)
+				if err != nil {
+					t.Errorf("page %d next_cursor time part is not RFC 3339", page)
+				} else if !cts.Equal(ts) {
+					t.Errorf("page %d next_cursor time part is not the shared instant", page)
+				}
+				if n := len(pg.Items); n == 0 || idPart != pg.Items[n-1].ID {
+					t.Errorf("page %d next_cursor id part is not the last item's id", page)
+				}
 			}
 			cursor = *pg.NextCursor
 		}

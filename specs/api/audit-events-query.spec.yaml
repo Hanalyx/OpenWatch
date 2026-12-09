@@ -16,6 +16,12 @@ spec:
   # is new: an empty CSV export keeps its header row. AC-19 carries the
   # CSV, resource-filter and anonymous outcomes AC-13 held through 1.5.0,
   # unchanged.
+  #
+  # The same 1.6.0 also gives every criterion concrete inputs and
+  # expected_output (OW-81). Criteria that held more than one outcome are
+  # split; each new outcome takes a new id from AC-20 on, and no id is
+  # renumbered. C-02's last clause now states the behavior the handler has
+  # always had for a cursor that is not the compound form.
   version: "1.6.0"
   status: approved
   tier: 2
@@ -47,7 +53,7 @@ spec:
       type: technical
       enforcement: error
     - id: C-02
-      description: 'Default sort MUST be occurred_at DESC, id DESC (stable tiebreak). v1.3.1 — the cursor MUST be the matching COMPOUND keyset "<RFC3339Nano occurred_at>|<id>", and the next-page predicate MUST be the row-value (occurred_at, id) < ($cursor_ts, $cursor_id) so a row sharing the boundary occurred_at is not dropped (a timestamp-only cursor with occurred_at < $cursor silently skipped boundary-tie rows). A legacy timestamp-only cursor (no "|") is rejected rather than degrading to the lossy predicate'
+      description: 'Default sort MUST be occurred_at DESC, id DESC (stable tiebreak). v1.3.1: the cursor MUST be the matching COMPOUND keyset "<RFC3339Nano occurred_at>|<id>", and the next-page predicate MUST be the row-value (occurred_at, id) < ($cursor_ts, $cursor_id) so a row sharing the boundary occurred_at is not dropped (a timestamp-only cursor with occurred_at < $cursor silently skipped boundary-tie rows). v1.6.0 wording: a cursor that does not parse as that compound form, such as a legacy timestamp-only cursor (no "|"), is not applied, so the request returns the page it returns with no cursor and never a page cut by the lossy timestamp-only predicate. Through 1.5.0 this clause said such a cursor is "rejected"; the handler has never answered it with an error, and parseAuditCursor documents the same not-applied behavior.'
       type: technical
       enforcement: error
     - id: C-03
@@ -77,16 +83,127 @@ spec:
 
   acceptance_criteria:
     - id: AC-01
-      description: GET /audit/events (no params) returns 200 with up to 50 newest events ordered by occurred_at DESC.
+      description: >
+        v1.6.0 concrete form. GET /api/v1/audit/events (getAuditEvents) with
+        no query parameters, called by an auditor, returns 200 with an
+        AuditEventsPage whose items are the newest events, at most 50
+        (the default limit), ordered by occurred_at descending and then by
+        id descending for events that share an instant.
       priority: critical
       references_constraints: [C-01, C-02, C-03]
+      inputs:
+        operation: getAuditEvents
+        request:
+          method: GET
+          path: /api/v1/audit/events
+          query: none
+          credentials: openwatch_session cookie of the seeded auditor fixture user
+        caller:
+          role: auditor
+          permission: audit:read
+        cases:
+          three_events:
+            stored_events:
+              - id: "00000000-0000-7000-8000-000000000101"
+                occurred_at: "2026-02-01T10:00:00Z"
+              - id: "00000000-0000-7000-8000-000000000102"
+                occurred_at: "2026-02-01T11:00:00Z"
+              - id: "00000000-0000-7000-8000-000000000103"
+                occurred_at: "2026-02-01T11:00:00Z"
+            expected_count: 3
+            expected_ids_in_order:
+              - "00000000-0000-7000-8000-000000000103"
+              - "00000000-0000-7000-8000-000000000102"
+              - "00000000-0000-7000-8000-000000000101"
+          sixty_events:
+            stored_events:
+              count: 60
+              id: "00000000-0000-7000-8000-000000001NNN for N from 001 to 060"
+              occurred_at: "2026-02-01T00:00:00Z plus N minutes"
+            expected_count: 50
+            expected_ids_in_order: "fixtures 060 down to 011, one per item"
+      expected_output:
+        status: 200
+        schema: AuditEventsPage
+        content_type: application/json
+        body:
+          items:
+            count: $expected_count
+            ids_in_order: $expected_ids_in_order
     - id: AC-02
-      description: ?limit=10 returns at most 10 events.
+      description: >
+        v1.6.0 concrete form. GET /api/v1/audit/events?limit=N
+        (getAuditEvents) returns 200 with the newest min(N, matching)
+        events, newest first. limit=200, the maximum, is accepted.
       priority: high
+      references_constraints: [C-03]
+      inputs:
+        operation: getAuditEvents
+        request:
+          method: GET
+          path: /api/v1/audit/events
+          query:
+            limit: $limit
+          credentials: openwatch_session cookie of the seeded auditor fixture user
+        caller:
+          role: auditor
+          permission: audit:read
+        stored_events:
+          count: 15
+          id: "00000000-0000-7000-8000-0000000002NN for NN from 01 to 15"
+          occurred_at: "2026-02-02T00:00:00Z plus NN minutes"
+        cases:
+          limit_10:
+            limit: 10
+            expected_count: 10
+            expected_ids_in_order: "fixtures 215 down to 206"
+          limit_200:
+            limit: 200
+            expected_count: 15
+            expected_ids_in_order: "fixtures 215 down to 201"
+      expected_output:
+        status: 200
+        schema: AuditEventsPage
+        content_type: application/json
+        body:
+          items:
+            count: $expected_count
+            ids_in_order: $expected_ids_in_order
     - id: AC-03
-      description: ?limit=500 returns 400 with error.code="pagination.limit_exceeded".
+      description: >
+        v1.6.0 concrete form. GET /api/v1/audit/events with a limit above
+        200 (getAuditEvents) returns 400 with the canonical error envelope:
+        error.code "pagination.limit_exceeded", error.fault "client",
+        error.retryable false, and no items.
       priority: high
       references_constraints: [C-04]
+      inputs:
+        operation: getAuditEvents
+        request:
+          method: GET
+          path: /api/v1/audit/events
+          query:
+            limit: $limit
+          credentials: openwatch_session cookie of the seeded auditor fixture user
+        caller:
+          role: auditor
+          permission: audit:read
+        cases:
+          limit_201:
+            limit: 201
+          limit_500:
+            limit: 500
+      expected_output:
+        status: 400
+        schema: ErrorEnvelope
+        content_type: application/json
+        body:
+          error:
+            code: pagination.limit_exceeded
+            fault: client
+            retryable: false
+        absent:
+          - items
     - id: AC-04
       description: ?action=auth.login.success returns only events with that action.
       priority: critical
@@ -97,11 +214,96 @@ spec:
       description: ?since and ?until filter the window inclusively on since and exclusively on until.
       priority: high
     - id: AC-07
-      description: When >limit events match, response includes non-null next_cursor; follow-up call returns next page with no overlap.
+      description: >
+        v1.6.0 concrete form. When more events match than the limit,
+        GET /api/v1/audit/events (getAuditEvents) returns the newest page
+        with a string next_cursor, and a follow-up request with that cursor
+        returns the following events with no overlap.
       priority: high
+      references_constraints: [C-02]
+      inputs:
+        operation: getAuditEvents
+        request:
+          method: GET
+          path: /api/v1/audit/events
+          query:
+            limit: 3
+          credentials: openwatch_session cookie of the seeded auditor fixture user
+        caller:
+          role: auditor
+          permission: audit:read
+        stored_events:
+          - id: "00000000-0000-7000-8000-000000000701"
+            occurred_at: "2026-03-01T00:01:00Z"
+          - id: "00000000-0000-7000-8000-000000000702"
+            occurred_at: "2026-03-01T00:02:00Z"
+          - id: "00000000-0000-7000-8000-000000000703"
+            occurred_at: "2026-03-01T00:03:00Z"
+          - id: "00000000-0000-7000-8000-000000000704"
+            occurred_at: "2026-03-01T00:04:00Z"
+          - id: "00000000-0000-7000-8000-000000000705"
+            occurred_at: "2026-03-01T00:05:00Z"
+      expected_output:
+        status: 200
+        schema: AuditEventsPage
+        content_type: application/json
+        body:
+          items:
+            ids_in_order:
+              - "00000000-0000-7000-8000-000000000705"
+              - "00000000-0000-7000-8000-000000000704"
+              - "00000000-0000-7000-8000-000000000703"
+          next_cursor:
+            json_type: string
+        then:
+          request:
+            method: GET
+            path: /api/v1/audit/events
+            query:
+              limit: 3
+              cursor: $response.body.next_cursor
+          status: 200
+          schema: AuditEventsPage
+          body:
+            items:
+              ids_in_order:
+                - "00000000-0000-7000-8000-000000000702"
+                - "00000000-0000-7000-8000-000000000701"
     - id: AC-08
-      description: When page contains last matching rows, next_cursor is null.
+      description: >
+        v1.6.0 concrete form. When the page holds fewer events than the
+        limit, GET /api/v1/audit/events (getAuditEvents) returns them with
+        the required next_cursor key present and JSON null. A page that
+        exactly fills the limit is outside this criterion: the handler
+        emits a cursor for it, an open question reported with OW-88.
       priority: high
+      references_constraints: [C-02]
+      inputs:
+        operation: getAuditEvents
+        request:
+          method: GET
+          path: /api/v1/audit/events
+          query:
+            limit: 200
+          credentials: openwatch_session cookie of the seeded auditor fixture user
+        caller:
+          role: auditor
+          permission: audit:read
+        stored_events:
+          - id: "00000000-0000-7000-8000-000000000801"
+            occurred_at: "2026-03-02T00:01:00Z"
+          - id: "00000000-0000-7000-8000-000000000802"
+            occurred_at: "2026-03-02T00:02:00Z"
+      expected_output:
+        status: 200
+        schema: AuditEventsPage
+        content_type: application/json
+        body:
+          items:
+            ids_in_order:
+              - "00000000-0000-7000-8000-000000000802"
+              - "00000000-0000-7000-8000-000000000801"
+          next_cursor: null
     - id: AC-09
       description: Each item carries id, correlation_id, action, severity, actor_type, occurred_at, recorded_at, detail, redactions.
       priority: critical
@@ -172,9 +374,48 @@ spec:
       priority: high
       references_constraints: [C-08]
     - id: AC-15
-      description: 'v1.3.1 — GET /api/v1/audit/events cursor pagination does NOT drop rows sharing the boundary occurred_at. Seeding four events at one identical instant and paging with limit=2 returns all four distinct ids across pages, none lost or duplicated. The emitted next_cursor is the compound "<ts>|<id>" form.'
+      description: >
+        v1.3.1, concrete form in v1.6.0. GET /api/v1/audit/events
+        (getAuditEvents) cursor pagination does not drop or repeat events
+        that share the boundary occurred_at. Four events stored at one
+        instant and paged with limit=2 come back as four distinct ids
+        across the pages, each once. Every non-null next_cursor is the
+        compound "<RFC3339Nano occurred_at>|<id>" of the last item on its
+        page.
       priority: high
       references_constraints: [C-02]
+      inputs:
+        operation: getAuditEvents
+        request:
+          method: GET
+          path: /api/v1/audit/events
+          query:
+            limit: 2
+            cursor: the previous page's next_cursor, absent on the first request
+          credentials: openwatch_session cookie of the seeded auditor fixture user
+        caller:
+          role: auditor
+          permission: audit:read
+        stored_events:
+          count: 4
+          action: system.startup
+          correlation_id: corr-tie
+          id:
+            generated: audit_events.id
+          occurred_at:
+            generated: test clock truncated to milliseconds, shared by all four
+      expected_output:
+        status: 200
+        schema: AuditEventsPage
+        content_type: application/json
+        body:
+          items_across_pages:
+            distinct_ids: 4
+            times_each_id_appears: 1
+          next_cursor:
+            form: "<RFC3339Nano occurred_at>|<id>"
+            occurred_at_part: $stored_events.occurred_at
+            id_part: id of the last item on the same page
     - id: AC-16
       description: >
         v1.4.0 — Export is gated on audit:export independently of reading.
@@ -239,3 +480,85 @@ spec:
       description: 'v1.3.0, AC-13 through 1.5.0 and moved unchanged in 1.6.0. GET /api/v1/audit/events/export (default csv) returns 200 with Content-Type text/csv and a Content-Disposition attachment; the body has the header row occurred_at,action,message,... and a data row whose message cell is the readable sentence (e.g. "alice@example.com created a host"), not the raw action code. ?format=json returns Content-Type application/json with the AuditEvent array. The resource_type/resource_id filters scope the export to one resource. An anonymous caller is denied (401/403) before any export. v1.4.0: the caller in this criterion holds audit:export (auditor).'
       priority: high
       references_constraints: [C-08]
+    - id: AC-26
+      description: >
+        v1.6.0. GET /api/v1/audit/events (getAuditEvents) with a cursor that
+        is not the compound form returns 200 with the same page a request
+        without a cursor returns. It never applies a timestamp-only
+        predicate, which would return only the events older than the
+        legacy timestamp.
+      priority: high
+      references_constraints: [C-02]
+      inputs:
+        operation: getAuditEvents
+        request:
+          method: GET
+          path: /api/v1/audit/events
+          query:
+            limit: 2
+            cursor: $cursor
+          credentials: openwatch_session cookie of the seeded auditor fixture user
+        caller:
+          role: auditor
+          permission: audit:read
+        stored_events:
+          - id: "00000000-0000-7000-8000-000000002601"
+            occurred_at: "2026-04-01T00:00:00Z"
+          - id: "00000000-0000-7000-8000-000000002602"
+            occurred_at: "2026-04-01T00:01:00Z"
+          - id: "00000000-0000-7000-8000-000000002603"
+            occurred_at: "2026-04-01T00:02:00Z"
+        cases:
+          legacy_timestamp:
+            cursor: "2026-04-01T00:01:30Z"
+          malformed:
+            cursor: nonsense
+      expected_output:
+        status: 200
+        schema: AuditEventsPage
+        content_type: application/json
+        body:
+          items:
+            ids_in_order:
+              - "00000000-0000-7000-8000-000000002603"
+              - "00000000-0000-7000-8000-000000002602"
+          next_cursor:
+            json_type: string
+    - id: AC-29
+      description: >
+        v1.6.0. The audit routes accept GET only. A POST or DELETE to
+        /api/v1/audit/events, or a POST to /api/v1/audit/events/export, by an
+        auditor returns 405 with the canonical error envelope: error.code
+        "request.method_not_allowed", error.fault "client", error.retryable
+        false.
+      priority: high
+      references_constraints: [C-01]
+      inputs:
+        operation: none (the contract declares only GET on both paths)
+        request:
+          method: $method
+          path: $path
+          body: "{}"
+          credentials: openwatch_session cookie of the seeded auditor fixture user, with the CSRF double-submit pair
+        caller:
+          role: auditor
+          permissions: ["audit:read", "audit:export"]
+        cases:
+          post_list:
+            method: POST
+            path: /api/v1/audit/events
+          delete_list:
+            method: DELETE
+            path: /api/v1/audit/events
+          post_export:
+            method: POST
+            path: /api/v1/audit/events/export
+      expected_output:
+        status: 405
+        schema: ErrorEnvelope
+        content_type: application/json
+        body:
+          error:
+            code: request.method_not_allowed
+            fault: client
+            retryable: false
