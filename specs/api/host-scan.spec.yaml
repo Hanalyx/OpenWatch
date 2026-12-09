@@ -8,7 +8,11 @@ spec:
   # both enqueue. AC-01 to AC-09 gain inputs and expected_output (OW-81),
   # their tests now assert each value, and AC-02, AC-05 and AC-08 name
   # the exact outcome they used to leave open.
-  version: "1.2.0"
+  # 1.3.0 (OW-101): the 409 gains error.detail {scan_id, status,
+  # queued_at}, the run postHostsScan reports as already_active. When a
+  # host has both a queued and a running run, that is the running one
+  # (C-02, AC-06). Additive: code, status and human_message are unchanged.
+  version: "1.3.0"
   status: approved
   tier: 2
 
@@ -57,7 +61,12 @@ spec:
       type: security
       enforcement: error
     - id: C-02
-      description: Single-flight per host — when a queued or running scan_runs row exists for the host, the endpoint returns 409 conflict.scan_active naming the existing scan id and MUST NOT enqueue a second job.
+      description: >-
+        Single-flight per host. When a queued or running scan_runs row
+        exists for the host, the endpoint returns 409 conflict.scan_active
+        and MUST NOT enqueue a second job. error.detail names the run that
+        makes the host busy, with scan_id, status and queued_at: the running run when there is one, even beside a newer queued run, else the queued run with the latest queued_at. postHostsScan reports the same run as already_active
+        (api-host-selection-scan C-05).
       type: technical
       enforcement: error
     - id: C-03
@@ -310,11 +319,17 @@ spec:
           - job_type: scan
             rows: 0
     - id: AC-06
-      description: With a queued-or-running scan_runs row present for the host, POST returns 409 conflict.scan_active and the job_queue count for the host is unchanged.
+      description: >-
+        With a queued or running scan_runs row present for the host, POST
+        returns 409 conflict.scan_active whose error.detail names the run
+        that makes the host busy, with scan_id, status and queued_at: the running run when there is one, even beside a newer queued run, else the queued run with the latest queued_at. The job_queue count is unchanged and the host's scan_runs
+        rows are untouched. Checked with one running run, and with a
+        running run beside a newer queued one.
       priority: critical
       references_constraints: [C-02]
       inputs:
         operation: postHostScan
+        worker: stopped
         caller:
           id:
             generated: users.id
@@ -325,12 +340,29 @@ spec:
             generated: hosts.id
           hostname_pattern: intel-<host id>
           ip_address: 192.0.2.30
-        existing_run:
-          id:
-            generated: scan_runs.id
-          host_id: $host.id
-          trigger_source: scheduled
-          status: running
+        cases:
+          running_only:
+            existing_run:
+              id:
+                generated: scan_runs.id
+              trigger_source: scheduled
+              status: running
+              queued_at: '2026-12-09T08:00:00Z'
+            scan_runs_rows: 1
+          queued_and_running:
+            existing_run:
+              id:
+                generated: scan_runs.id
+              trigger_source: on_demand
+              status: running
+              queued_at: '2026-12-09T08:30:00Z'
+            other_run:
+              id:
+                generated: scan_runs.id
+              trigger_source: scheduled
+              status: queued
+              queued_at: '2026-12-09T09:00:00Z'
+            scan_runs_rows: 2
         request:
           method: POST
           path: /api/v1/hosts/{id}/scans
@@ -346,10 +378,16 @@ spec:
             code: conflict.scan_active
             fault: client
             retryable: true
+            detail:
+              scan_id: $existing_run.id
+              status: running
+              queued_at: $existing_run.queued_at
         state:
           scan_runs:
           - host_id: $host.id
-            id: $existing_run.id
+            rows: $scan_runs_rows
+          - id: $existing_run.id
+            status: running
             rows: 1
           job_queue:
           - job_type: scan

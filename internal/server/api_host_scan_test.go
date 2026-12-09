@@ -230,34 +230,54 @@ func TestHostScan_RBAC_ViewerAndAnonymousRejected(t *testing.T) {
 // @ac AC-06
 func TestHostScan_ActiveRun409_NoSecondJob(t *testing.T) {
 	t.Run("api-host-scan/AC-06", func(t *testing.T) {
-		url, pool := freshAPIServer(t)
-		hostID := seedHostForIntel(t, pool)
+		for _, tc := range []struct {
+			name, trigger, queuedAt string
+			// other is a newer queued run the 409 must not name; "" for none.
+			otherTrigger, otherQueuedAt string
+			rows                        int
+		}{
+			{"running_only", "scheduled", "2026-12-09T08:00:00Z", "", "", 1},
+			{"queued_and_running", "on_demand", "2026-12-09T08:30:00Z", "scheduled", "2026-12-09T09:00:00Z", 2},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				url, pool := stoppedWorkerServer(t)
+				hostID := seedHostForIntel(t, pool)
+				existing := seedActiveRun(t, pool, hostID, tc.trigger, "running", tc.queuedAt)
+				if tc.otherTrigger != "" {
+					_ = seedActiveRun(t, pool, hostID, tc.otherTrigger, "queued", tc.otherQueuedAt)
+				}
+				wantQueuedAt, _ := time.Parse(time.RFC3339, tc.queuedAt)
 
-		// Seed an active (running) run directly — deterministic, no
-		// race with the in-process worker.
-		existing := uuid.Must(uuid.NewV7())
-		if err := scanruns.MarkRunning(context.Background(), pool, existing, hostID, ""); err != nil {
-			t.Fatalf("seed running run: %v", err)
-		}
-
-		resp := postScan(t, url, auth.RoleOpsLead, hostID.String(), true)
-		defer resp.Body.Close()
-		retryable := true
-		wantErrorEnvelope(t, resp.StatusCode, decodeObject(t, resp), http.StatusConflict,
-			"conflict.scan_active", "client", &retryable)
-		if n := countRows(t, pool, "existing run",
-			`SELECT count(*) FROM scan_runs WHERE host_id = $1 AND id = $2`, hostID, existing); n != 1 {
-			t.Errorf("the existing run is not the host's one scan_runs row")
-		}
-		if n := runsForHost(t, pool, hostID); n != 1 {
-			t.Errorf("scan_runs rows for host = %d, want 1", n)
-		}
-
-		var jobs int
-		_ = pool.QueryRow(context.Background(),
-			`SELECT count(*) FROM job_queue WHERE job_type = 'scan'`).Scan(&jobs)
-		if jobs != 0 {
-			t.Errorf("409 path enqueued %d jobs; want 0", jobs)
+				resp := postScan(t, url, auth.RoleOpsLead, hostID.String(), true)
+				defer resp.Body.Close()
+				retryable := true
+				detail := wantErrorEnvelope(t, resp.StatusCode, decodeObject(t, resp), http.StatusConflict,
+					"conflict.scan_active", "client", &retryable)
+				if detail == nil {
+					t.Fatalf("error.detail is absent")
+				}
+				if s, ok := detail["scan_id"].(string); !ok || s != existing.String() {
+					t.Errorf("error.detail.scan_id is %s and not the running run's id", jsonType(detail["scan_id"]))
+				}
+				if s, ok := detail["status"].(string); !ok || s != "running" {
+					t.Errorf("error.detail.status is %s and not running", jsonType(detail["status"]))
+				}
+				if s, ok := detail["queued_at"].(string); !ok {
+					t.Errorf("error.detail.queued_at is %s, want a string", jsonType(detail["queued_at"]))
+				} else if ts, err := time.Parse(time.RFC3339Nano, s); err != nil || !ts.Equal(wantQueuedAt) {
+					t.Errorf("error.detail.queued_at is not the running run's queued_at")
+				}
+				if n := runsForHost(t, pool, hostID); n != tc.rows {
+					t.Errorf("scan_runs rows for host = %d, want %d", n, tc.rows)
+				}
+				if n := countRows(t, pool, "running run",
+					`SELECT count(*) FROM scan_runs WHERE id = $1 AND status = 'running'`, existing); n != 1 {
+					t.Errorf("the running run is not still running")
+				}
+				if n := allScanJobs(t, pool); n != 0 {
+					t.Errorf("409 path enqueued %d jobs; want 0", n)
+				}
+			})
 		}
 	})
 }

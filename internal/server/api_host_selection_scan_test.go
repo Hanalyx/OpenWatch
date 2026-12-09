@@ -489,14 +489,24 @@ func TestHostSelectionScan_EmitsOneScanQueuedPerHost(t *testing.T) {
 // @ac AC-04
 func TestHostSelectionScan_ActiveRunIsReportedNotRequeued(t *testing.T) {
 	t.Run("api-host-selection-scan/AC-04", func(t *testing.T) {
-		for _, tc := range []struct{ name, host, trigger, status, queuedAt string }{
-			{"running_on_demand", "busy-a.ow101.example.org", "on_demand", "running", "2026-12-09T08:00:00Z"},
-			{"queued_scheduled", "busy-b.ow101.example.org", "scheduled", "queued", "2026-12-09T08:05:00Z"},
+		for _, tc := range []struct {
+			name, host, trigger, status, queuedAt string
+			// other is a second active run the entry must not name; "" for none.
+			otherTrigger, otherStatus, otherQueuedAt string
+			rows                                     int
+		}{
+			{"running_on_demand", "busy-a.ow101.example.org", "on_demand", "running", "2026-12-09T08:00:00Z", "", "", "", 1},
+			{"queued_scheduled", "busy-b.ow101.example.org", "scheduled", "queued", "2026-12-09T08:05:00Z", "", "", "", 1},
+			{"queued_and_running", "busy-c.ow101.example.org", "on_demand", "running", "2026-12-09T08:30:00Z",
+				"scheduled", "queued", "2026-12-09T09:00:00Z", 2},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				url, pool := stoppedWorkerServer(t)
 				host := seedNamedHost(t, pool, tc.host)
 				existing := seedActiveRun(t, pool, host, tc.trigger, tc.status, tc.queuedAt)
+				if tc.otherStatus != "" {
+					_ = seedActiveRun(t, pool, host, tc.otherTrigger, tc.otherStatus, tc.otherQueuedAt)
+				}
 				wantQueuedAt, _ := time.Parse(time.RFC3339, tc.queuedAt)
 
 				status, body, _ := sendSelection(t, selectionRequest(t, url, selCaller{role: auth.RoleOpsLead},
@@ -521,8 +531,12 @@ func TestHostSelectionScan_ActiveRunIsReportedNotRequeued(t *testing.T) {
 				if !r.queuedAt.Equal(wantQueuedAt) {
 					t.Errorf("queued_at is not the existing run's queued_at")
 				}
-				if n := runsForHost(t, pool, host); n != 1 {
-					t.Errorf("scan_runs rows for host = %d, want 1", n)
+				if n := runsForHost(t, pool, host); n != tc.rows {
+					t.Errorf("scan_runs rows for host = %d, want %d", n, tc.rows)
+				}
+				if n := countRows(t, pool, "named run",
+					`SELECT count(*) FROM scan_runs WHERE id = $1 AND status = $2`, existing, tc.status); n != 1 {
+					t.Errorf("the named run is not still %s", tc.status)
 				}
 				if n := scanJobsForHost(t, pool, host); n != 0 {
 					t.Errorf("scan jobs for host = %d, want 0 (none added)", n)

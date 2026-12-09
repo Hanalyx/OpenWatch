@@ -8,7 +8,10 @@ spec:
   # a later version after OW-96 lands on main, and both are required before
   # v0.9.0 releases. Until then the OpenAPI outcome enum has no ineligible
   # value.
-  version: "1.0.0"
+  # 1.1.0 (OW-101): C-05 and AC-04 state which run already_active names
+  # when a host has both a queued and a running run: the running one, the
+  # same run postHostScan's 409 names in error.detail (api-host-scan C-02).
+  version: "1.1.0"
   status: draft
   tier: 1
 
@@ -108,7 +111,9 @@ spec:
         Per-host single-flight. When the host has a scan_runs row with
         status queued or running, whatever its trigger_source, the entry
         is already_active with that run's id, status and queued_at, and
-        no job, row or scan.queued event is added for the host. The
+        no job, row or scan.queued event is added for the host. When the
+        host has more than one, the entry names the running run when there is one, even beside a newer queued run, else the queued run with the latest queued_at; postHostScan's
+        409 names the same run (api-host-scan C-02). The
         check and the insert run in one transaction under a per-host
         transaction advisory lock that postHostScan also takes
         (api-host-scan C-07), so concurrent requests from either operation
@@ -338,9 +343,11 @@ spec:
       description: >-
         A selected host that already has a queued or running scan_runs
         row answers already_active with that run's id, status and
-        queued_at; it still has exactly one scan_runs row and no job_queue
-        scan job is added, and no scan.queued event is emitted. Checked
-        for a running on-demand run and for a queued scheduled run.
+        queued_at; its scan_runs rows are untouched, no job_queue scan job
+        is added, and no scan.queued event is emitted. Checked for a
+        running on-demand run, for a queued scheduled run, and for a
+        running run beside a newer queued one, where the entry names the
+        running run.
       priority: critical
       references_constraints: [C-04, C-05, C-08]
       inputs:
@@ -355,6 +362,7 @@ spec:
               trigger_source: on_demand
               status: running
               queued_at: "2026-12-09T08:00:00Z"
+            scan_runs_rows: 1
           queued_scheduled:
             host: {id: {generated: hosts.id}, hostname: busy-b.ow101.example.org}
             existing_run:
@@ -362,6 +370,20 @@ spec:
               trigger_source: scheduled
               status: queued
               queued_at: "2026-12-09T08:05:00Z"
+            scan_runs_rows: 1
+          queued_and_running:
+            host: {id: {generated: hosts.id}, hostname: busy-c.ow101.example.org}
+            existing_run:
+              id: {generated: scan_runs.id}
+              trigger_source: on_demand
+              status: running
+              queued_at: "2026-12-09T08:30:00Z"
+            other_run:
+              id: {generated: scan_runs.id}
+              trigger_source: scheduled
+              status: queued
+              queued_at: "2026-12-09T09:00:00Z"
+            scan_runs_rows: 2
         request:
           method: POST
           path: /api/v1/hosts:scan
@@ -384,7 +406,8 @@ spec:
           job_queue:
             - {payload_host_id: $host.id, job_type: scan, rows: 0}
           scan_runs:
-            - {host_id: $host.id, rows: 1, id: $existing_run.id}
+            - {host_id: $host.id, rows: $scan_runs_rows}
+            - {id: $existing_run.id, status: $existing_run.status, rows: 1}
         audit:
           - action: scan.queued
             count: 0
