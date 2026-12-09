@@ -58,7 +58,7 @@ func getPlanAs(t *testing.T, url string, id uuid.UUID) planResponse {
 	return out
 }
 
-func jsonType(raw json.RawMessage) string {
+func rawJSONType(raw json.RawMessage) string {
 	if len(raw) == 0 {
 		return "absent"
 	}
@@ -81,7 +81,7 @@ func jsonType(raw json.RawMessage) string {
 func wantField(t *testing.T, fields map[string]json.RawMessage, name, typ string, want any) {
 	t.Helper()
 	raw := fields[name]
-	if got := jsonType(raw); got != typ {
+	if got := rawJSONType(raw); got != typ {
 		t.Errorf("field %s has JSON type %s, want %s", name, got, typ)
 		return
 	}
