@@ -10,6 +10,7 @@
 //	AC-20  TestOutcome_RefusedWithHostChangedEscalates
 //	AC-21  TestOutcome_HeldHostErroredStaysFailed
 //	AC-22  TestOutcome_ErroredHostNotProvenUnchangedEscalates
+//	AC-23  TestOutcome_SuccessWithNoticeKeepsSuccessCopy
 package remediation
 
 import (
@@ -482,6 +483,41 @@ func TestOutcome_ErroredHostNotProvenUnchangedEscalates(t *testing.T) {
 			if reason != c.wantReason {
 				t.Errorf("%s: roll-up reason = %q, want %q", c.name, reason, c.wantReason)
 			}
+		}
+	})
+}
+
+// @ac AC-23
+// AC-23: a success that carries an Error keeps the success copy and appends
+// Kensa's text. Kensa can commit or stage a change and still report an issue
+// beside it (for example a safety record it could not clear). Before this the
+// roll-up took the first Error as the whole reason, so an executed request
+// read as a bare error message and the operator could not tell it had worked.
+func TestOutcome_SuccessWithNoticeKeepsSuccessCopy(t *testing.T) {
+	t.Run("api-remediation/AC-23", func(t *testing.T) {
+		const notice = "deadman: the timer record could not be cleared"
+		cases := []struct {
+			name   string
+			txn    ExecTxn
+			status Status
+		}{
+			{"committed", ExecTxn{TxnID: uuid.New(), Status: "committed", Err: notice}, StatusExecuted},
+			{"staged", ExecTxn{TxnID: uuid.New(), Status: "staged", Err: notice}, StatusStaged},
+		}
+		for _, c := range cases {
+			final, reason := rollUpOutcome(context.Background(), []ExecTxn{c.txn})
+			if final != c.status {
+				t.Errorf("%s: roll-up = %q, want %q", c.name, final, c.status)
+			}
+			want := outcomeReason(c.status) + " Kensa reported: " + notice
+			if reason != want {
+				t.Errorf("%s: roll-up reason = %q, want %q", c.name, reason, want)
+			}
+		}
+		// Without an Error the success copy stands alone, unchanged.
+		if _, reason := rollUpOutcome(context.Background(),
+			[]ExecTxn{{TxnID: uuid.New(), Status: "committed"}}); reason != outcomeReason(StatusExecuted) {
+			t.Errorf("committed without an Error: reason = %q, want the success copy alone", reason)
 		}
 	})
 }

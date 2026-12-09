@@ -945,3 +945,47 @@ spec:
           host_rule_state_row_for_rule: absent
           first_reversible_txn: none
           job_status: completed
+    - id: AC-23
+      description: >
+        v1.10.0 - a success that carries an Error is still a success. Kensa
+        can commit or stage a change and report an issue beside it. The
+        roll-up keeps the success copy for executed or staged and appends
+        Kensa's text after it, rather than replacing the copy with the text;
+        without an Error the success copy stands alone. Through the worker, a
+        real Kensa result committed with an Error ends executed, flips the
+        rule to pass, carries both texts in the review note, and raises no
+        failure notification.
+      priority: high
+      references_constraints: [C-09]
+      inputs:
+        notice: "deadman: the timer record could not be cleared"
+        cases:
+          committed:
+            function: remediation.rollUpOutcome
+            transaction: {status: committed, err: $notice}
+            expected_status: executed
+            expected_reason: "Fix applied and validated on the host. Kensa reported: $notice"
+          staged:
+            function: remediation.rollUpOutcome
+            transaction: {status: staged, err: $notice}
+            expected_status: staged
+            expected_reason: "Change written and staged. It takes effect after the host reboots; a re-scan reports this rule as still failing until then. You can roll it back. Kensa reported: $notice"
+          committed_without_error:
+            function: remediation.rollUpOutcome
+            transaction: {status: committed, err: ""}
+            expected_status: executed
+            expected_reason: "Fix applied and validated on the host."
+          worker:
+            function: RemediationWorker.ProcessJob on one HMAC-signed execute job for an approved request on rule auditd-enabled
+            executor: Kensa remediate stubbed to return kensa.NewRemediationRunResult over one kensaapi.TransactionResult with Status committed, CommittedAt set and Error $notice
+            governance_notifier: a recorder of RemediationFailed calls
+            expected_status: executed
+            expected_reason: "Fix applied and validated on the host. Kensa reported: $notice"
+      expected_output:
+        roll_up_status: $expected_status
+        roll_up_reason: $expected_reason
+        worker:
+          request_status: executed
+          review_note: $expected_reason
+          host_rule_state_for_rule: pass
+          failure_notifications: []

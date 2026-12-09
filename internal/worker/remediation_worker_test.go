@@ -7,6 +7,7 @@
 //	AC-07  TestRemediationWorker_HMACMismatch_DeadLettered_NoExecutorCall
 //	AC-21  TestRemediationWorker_HeldHostIsAFailureThatNotifies
 //	AC-22  TestRemediationWorker_ErroredHostNotProvenUnchangedEscalates
+//	AC-23  TestRemediationWorker_CommittedWithNoticeIsASuccess
 
 package worker
 
@@ -676,6 +677,73 @@ func TestRemediationWorker_ErroredHostNotProvenUnchangedEscalates(t *testing.T) 
 		}
 		if js := jobStatus(t, pool, jobID); js != queue.StatusCompleted {
 			t.Errorf("job status = %q, want completed", js)
+		}
+	})
+}
+
+// @ac AC-23
+// AC-23, through the worker: a committed transaction that carries an Error is
+// still a success. The request is executed, the rule flips to pass, the review
+// note holds the success copy and Kensa's text, and no failure notification
+// is raised.
+func TestRemediationWorker_CommittedWithNoticeIsASuccess(t *testing.T) {
+	t.Run("api-remediation/AC-23", func(t *testing.T) {
+		pool := freshPool(t)
+		user := seedUser(t, pool)
+		hostID := seedHost(t, pool, user)
+		const ruleID = "auditd-enabled"
+		const notice = "deadman: the timer record could not be cleared"
+
+		rec := &emitRecorder{}
+		svc := recordingSvc(pool, rec)
+		reqID := seedApprovedRequest(t, pool, svc, hostID, ruleID)
+
+		committedWithNotice := func(ctx context.Context, h uuid.UUID, r string) (*kensa.RemediationRunResult, kensa.FailureReason, error) {
+			now := time.Now().UTC()
+			res := &kensaapi.RemediationResult{Transactions: []kensaapi.TransactionResult{{
+				TransactionID: uuid.Must(uuid.NewV7()),
+				Status:        kensaapi.StatusCommitted,
+				StartedAt:     now,
+				FinishedAt:    now,
+				CommittedAt:   &now,
+				Error:         errors.New(notice),
+			}}}
+			return kensa.NewRemediationRunResult(h, r, now, now, res), "", nil
+		}
+		exec := kensa.NewExecutor(stubBridge{plain: []byte("x")}, rec.executorEmit()).
+			WithRemediateFunc(committedWithNotice, noopRollback())
+		key := remediationKey(t)
+		gov := &govRecorder{}
+		rw := NewRemediationWorker(RemediationConfig{
+			Pool: pool, Executor: exec, Service: svc,
+			Writer:   transactionlog.NewWriter(pool, rec.writerEmit()),
+			QueueKey: key, Emit: rec.Emit(), Governance: gov,
+		})
+
+		enqueueRemediationJob(t, pool, key, reqID, hostID, ruleID)
+		job, jobCtx, err := queue.Dequeue(context.Background(), pool)
+		if err != nil {
+			t.Fatalf("dequeue: %v", err)
+		}
+		rw.ProcessJob(jobCtx, job)
+
+		if st := requestStatus(t, pool, reqID); st != "executed" {
+			t.Errorf("request status = %q, want executed", st)
+		}
+		if st, ok := ruleStateStatus(t, pool, hostID, ruleID); !ok || st != "pass" {
+			t.Errorf("host_rule_state = (%q, %v), want (pass, true)", st, ok)
+		}
+		var note string
+		if err := pool.QueryRow(context.Background(),
+			`SELECT coalesce(review_note, '') FROM remediation_requests WHERE id = $1`, reqID).Scan(&note); err != nil {
+			t.Fatalf("read review_note: %v", err)
+		}
+		const wantNote = "Fix applied and validated on the host. Kensa reported: " + notice
+		if note != wantNote {
+			t.Errorf("review_note = %q, want %q", note, wantNote)
+		}
+		if len(gov.calls) != 0 {
+			t.Errorf("failure notifications = %v, want none for a success", gov.calls)
 		}
 	})
 }

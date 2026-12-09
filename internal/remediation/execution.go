@@ -411,6 +411,12 @@ func rollUpOutcome(ctx context.Context, txns []ExecTxn) (Status, string) {
 	if final == StatusPartiallyApplied && unconfirmed {
 		return final, withKensaNotice(unconfirmedHostReason, reason)
 	}
+	// A success can carry an Error too: Kensa committed or staged the change
+	// and reported an issue beside it. The success copy stays first, so the
+	// request does not read as a failure, and Kensa's text follows (AC-23).
+	if (final == StatusExecuted || final == StatusStaged) && reason != "" {
+		return final, withKensaNotice(outcomeReason(final), reason)
+	}
 	if reason == "" {
 		if final == StatusNotApplied && allAlreadyCompliant {
 			reason = "The host already satisfied this rule. Nothing was changed, " +
