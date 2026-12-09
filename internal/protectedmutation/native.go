@@ -199,24 +199,8 @@ func runNative(ctx context.Context, o *Operation) (*mutationresult.ApplyResult, 
 		}
 		result := &mutationresult.ApplyResult{HostID: o.HostID(), RuleID: s.claim.state.payload.RuleID, StartedAt: started, CompletedAt: time.Now().UTC()}
 		for _, t := range raw.Transactions {
-			evidence, ee := json.Marshal(t.Envelope)
+			txn, ee := nativeApplyTransaction(t)
 			e = errors.Join(e, ee)
-			if t.Envelope == nil {
-				evidence = []byte(`{}`)
-			}
-			txn := mutationresult.Transaction{TxnID: t.TransactionID, Status: string(t.Status), Evidence: evidence, HostUnchanged: t.HostUnchanged, AlreadyCompliant: t.AlreadyCompliant, StartedAt: t.StartedAt, FinishedAt: t.FinishedAt}
-			if t.CommittedAt != nil {
-				txn.CommittedAt = *t.CommittedAt
-			}
-			if t.Error != nil {
-				txn.Err = t.Error.Error()
-			}
-			for _, step := range t.Steps {
-				txn.Steps = append(txn.Steps, mutationresult.Step{Index: step.StepIndex, Mechanism: step.Mechanism, Detail: step.Detail, Success: step.Success, Capturable: step.Capturable, Staged: step.Staged, Stranded: step.Stranded})
-			}
-			for _, pre := range t.PreStates {
-				txn.PreStates = append(txn.PreStates, mutationresult.PreState{Index: pre.StepIndex, Mechanism: pre.Mechanism, Capturable: pre.Capturable, Data: pre.Data, Summary: pkgkensa.DescribePreState(pre)})
-			}
 			result.Transactions = append(result.Transactions, txn)
 		}
 		return result, nil, e
@@ -277,4 +261,33 @@ func equalJSON(a, b []byte) bool {
 	}
 	y, e := json.Marshal(right)
 	return e == nil && bytes.Equal(x, y)
+}
+
+// nativeApplyTransaction copies one engine transaction into the mutation
+// result. Evidence is the envelope's JSON, or {} when the engine returned none.
+// EnvelopeRaw holds the same serialized envelope bytes, the ones the journal
+// stores unchanged, as the legacy adapter does (system-remediation-evidence
+// C-01); it is nil without an envelope.
+func nativeApplyTransaction(t kensaapi.TransactionResult) (mutationresult.Transaction, error) {
+	evidence, e := json.Marshal(t.Envelope)
+	var envelope []byte
+	if t.Envelope == nil {
+		evidence = []byte(`{}`)
+	} else if e == nil {
+		envelope = bytes.Clone(evidence)
+	}
+	txn := mutationresult.Transaction{TxnID: t.TransactionID, Status: string(t.Status), Evidence: evidence, EnvelopeRaw: envelope, HostUnchanged: t.HostUnchanged, AlreadyCompliant: t.AlreadyCompliant, StartedAt: t.StartedAt, FinishedAt: t.FinishedAt}
+	if t.CommittedAt != nil {
+		txn.CommittedAt = *t.CommittedAt
+	}
+	if t.Error != nil {
+		txn.Err = t.Error.Error()
+	}
+	for _, step := range t.Steps {
+		txn.Steps = append(txn.Steps, mutationresult.Step{Index: step.StepIndex, Mechanism: step.Mechanism, Detail: step.Detail, Success: step.Success, Capturable: step.Capturable, Staged: step.Staged, Stranded: step.Stranded})
+	}
+	for _, pre := range t.PreStates {
+		txn.PreStates = append(txn.PreStates, mutationresult.PreState{Index: pre.StepIndex, Mechanism: pre.Mechanism, Capturable: pre.Capturable, Data: pre.Data, Summary: pkgkensa.DescribePreState(pre)})
+	}
+	return txn, e
 }

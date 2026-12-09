@@ -85,11 +85,25 @@ func (s *Service) RecordMutationWith(ctx context.Context, db DBTX, in MutationRe
 		if a.HostID != in.HostID || a.RuleID != in.RuleID {
 			return effects, errors.New("remediation: engine result target differs")
 		}
+		// Envelope bytes must belong to the transaction they are journaled
+		// under; check every one before writing anything
+		// (system-remediation-evidence C-06).
+		for _, t := range a.Transactions {
+			if err := envelopeBelongsTo(t.EnvelopeRaw, t.TxnID); err != nil {
+				return effects, err
+			}
+		}
 		for i, t := range a.Transactions {
 			if t.TxnID == uuid.Nil {
 				return effects, errors.New("remediation: engine transaction missing identity")
 			}
+			// With envelope bytes, both stored forms come from them: the bytes
+			// go in unchanged and the projection is their JSONB parse, in this
+			// same INSERT (system-remediation-evidence C-01).
 			evidence := t.Evidence
+			if len(t.EnvelopeRaw) > 0 {
+				evidence = json.RawMessage(t.EnvelopeRaw)
+			}
 			if len(evidence) == 0 {
 				evidence = json.RawMessage(`{}`)
 			}
@@ -112,7 +126,7 @@ func (s *Service) RecordMutationWith(ctx context.Context, db DBTX, in MutationRe
 			if len(t.Steps) > 0 {
 				mechanism = t.Steps[0].Mechanism
 			}
-			tag, e := db.Exec(ctx, `INSERT INTO remediation_transactions (id,request_id,ordinal,rule_id,kensa_txn_id,mechanism,phase_result,evidence,steps,pre_state,kensa_version,dry_run,applied_at,mutation_action_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8::jsonb,$9::jsonb,$10::jsonb,$11,false,$12,$13)`, id, in.RequestID, i, in.RuleID, t.TxnID.String(), nullIfEmpty(mechanism), phaseResult(ExecTxn{TxnID: t.TxnID, Status: t.Status, AlreadyCompliant: t.AlreadyCompliant, HostUnchanged: t.HostUnchanged}), evidence, steps, pre, in.EngineVersion, in.Execution.CompletedAt, in.ActionID)
+			tag, e := db.Exec(ctx, `INSERT INTO remediation_transactions (id,request_id,ordinal,rule_id,kensa_txn_id,mechanism,phase_result,evidence,steps,pre_state,kensa_version,dry_run,applied_at,mutation_action_id,evidence_envelope_raw) VALUES($1,$2,$3,$4,$5,$6,$7,$8::jsonb,$9::jsonb,$10::jsonb,$11,false,$12,$13,$14::bytea)`, id, in.RequestID, i, in.RuleID, t.TxnID.String(), nullIfEmpty(mechanism), phaseResult(ExecTxn{TxnID: t.TxnID, Status: t.Status, AlreadyCompliant: t.AlreadyCompliant, HostUnchanged: t.HostUnchanged}), evidence, steps, pre, in.EngineVersion, in.Execution.CompletedAt, in.ActionID, t.EnvelopeRaw)
 			if e != nil {
 				return effects, e
 			}

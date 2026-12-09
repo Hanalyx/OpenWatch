@@ -28,8 +28,10 @@ type Transaction struct {
 	Evidence json.RawMessage
 	// EnvelopeRaw is the serialized signed evidence envelope, nil when the
 	// transaction has none. The journal stores it unchanged beside the JSONB
-	// projection (spec system-remediation-evidence).
-	EnvelopeRaw json.RawMessage
+	// projection (spec system-remediation-evidence). It is a byte string, so
+	// JSON carries it base64-encoded: a JSONB parse of a document holding it
+	// cannot respell its numbers.
+	EnvelopeRaw []byte `json:"envelope_raw,omitempty"`
 	Err         string
 	// HostUnchanged mirrors api.TransactionResult.HostUnchanged: true if and
 	// only if Kensa can prove the host is in its pre-transaction state.
