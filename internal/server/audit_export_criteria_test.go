@@ -190,7 +190,7 @@ func TestAPI_AuditEvents_ExportRefusesUndeclaredParameter(t *testing.T) {
 				noAttachment(t, tc.name, resp)
 				wantEnvelope(t, tc.name, resp, body,
 					http.StatusBadRequest, "request.unknown_parameter", "client", nil)
-				env, _ := decodeObject(t, tc.name, body)["error"].(map[string]any)
+				env, _ := decodeAuditObject(t, tc.name, body)["error"].(map[string]any)
 				if hm, _ := env["human_message"].(string); !strings.Contains(hm, tc.unknown) {
 					t.Errorf("%s: error.human_message does not name %s", tc.name, tc.unknown)
 				}

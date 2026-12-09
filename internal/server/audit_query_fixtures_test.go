@@ -159,8 +159,8 @@ func fetch(t *testing.T, req *http.Request) (*http.Response, []byte) {
 	return resp, body
 }
 
-// decodeObject decodes a JSON object body, failing on any other JSON type.
-func decodeObject(t *testing.T, what string, body []byte) map[string]any {
+// decodeAuditObject decodes a JSON object body, failing on any other JSON type.
+func decodeAuditObject(t *testing.T, what string, body []byte) map[string]any {
 	t.Helper()
 	var top any
 	if err := json.Unmarshal(bytes.TrimSpace(body), &top); err != nil {
@@ -197,7 +197,7 @@ func auditPage(t *testing.T, baseURL string, role auth.RoleID, query string) (it
 		t.Fatalf("%s status = %d, want 200", what, resp.StatusCode)
 	}
 	wantMediaType(t, what, resp, "application/json")
-	page = decodeObject(t, what, body)
+	page = decodeAuditObject(t, what, body)
 	rawItems, ok := page["items"].([]any)
 	if !ok {
 		t.Fatalf("%s: items is %s, want an array", what, jsonKind(page["items"]))
@@ -264,7 +264,7 @@ func wantEnvelope(t *testing.T, what string, resp *http.Response, body []byte, s
 		t.Fatalf("%s status = %d, want %d", what, resp.StatusCode, status)
 	}
 	wantMediaType(t, what, resp, "application/json")
-	top := decodeObject(t, what, body)
+	top := decodeAuditObject(t, what, body)
 	if _, leaked := top["items"]; leaked {
 		t.Errorf("%s: an error body carries an items key", what)
 	}

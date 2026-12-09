@@ -159,7 +159,7 @@ func TestAPI_AuditEvents_LimitBelowOneRejected(t *testing.T) {
 					t.Fatalf("%s: reading the body failed", what)
 				}
 				wantEnvelope(t, what, resp, body, http.StatusBadRequest, "pagination.limit_exceeded", "client", nil)
-				env, _ := decodeObject(t, what, body)["error"].(map[string]any)
+				env, _ := decodeAuditObject(t, what, body)["error"].(map[string]any)
 				if hm, _ := env["human_message"].(string); hm != "limit must be between 1 and 200" {
 					t.Errorf("%s: error.human_message is not \"limit must be between 1 and 200\"", what)
 				}
