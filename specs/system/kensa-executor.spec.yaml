@@ -1,7 +1,7 @@
 spec:
   id: system-kensa-executor
   title: Kensa executor wrapper
-  version: "2.14.0"
+  version: "2.15.0"
   status: approved
   tier: 1
 
@@ -171,7 +171,7 @@ spec:
 
 
     - id: C-17
-      description: "The P6-03a command catalog inventories the pinned engine, full packaged corpus and OpenWatch command sources. Source locks bind exact engine/module/corpus inputs and reviewed entry semantics. A generator is not an approval mechanism. Unknown strings, stale source pins, generated values and forged labels cannot gain password eligibility. Direct password checks/probes are excluded. Source counts distinguish nodes, call sites and runtime coverage. P6-04c admits only reviewed read entries under C-18 through C-23; the inventory itself grants no execution authority. Legacy mutation paths remain separate. OpenWatch provenance names a full source commit. Every listed input must match both that commit and actual candidate bytes. Generated lock/catalog pins are excluded from their own inputs. Changed digests invalidate descriptors/profiles without automatic trust migration."
+      description: "The P6-03a command catalog inventories the pinned engine, full packaged corpus and OpenWatch command sources. Source locks bind exact engine/module/corpus inputs and reviewed entry semantics. A generator is not an approval mechanism. Unknown strings, stale source pins, generated values and forged labels cannot gain password eligibility. Direct password checks/probes are excluded. Source counts distinguish nodes, call sites and runtime coverage. P6-04c admits only reviewed read entries under C-18 through C-23; the inventory itself grants no execution authority. Legacy mutation paths remain separate. Every listed input is bound by the SHA-256 of its exact bytes and must match the actual candidate bytes; the source pin must be the one those digests produce. The OpenWatch commit in the lock is a label and need not exist in history; review provenance lives in the pull request and the tracker, and a change to any bound file regenerates the lock in the same pull request. Generated lock/catalog pins are excluded from their own inputs. Changed digests invalidate descriptors/profiles without automatic trust migration."
       type: technical
       enforcement: error
 
@@ -318,7 +318,7 @@ spec:
       references_constraints: [C-16]
 
     - id: AC-24
-      description: "Real compiled source locks match engine/module checksum, full corpus and OpenWatch source inputs. Real catalog validation/lookup refuses changed pins, unknown/generated strings, unreviewed mappings and forged labels before password admission. Report explicit unsupported coverage; do not infer expanded runtime coverage from static counts. OpenWatch provenance names a full source commit. Every listed input must match both that commit and actual candidate bytes. Generated lock/catalog pins are excluded from their own inputs. Changed digests invalidate descriptors/profiles without automatic trust migration."
+      description: "Real compiled source locks match engine/module checksum, full corpus and OpenWatch source inputs. Real catalog validation/lookup refuses changed pins, unknown/generated strings, unreviewed mappings and forged labels before password admission. Report explicit unsupported coverage; do not infer expanded runtime coverage from static counts. Every listed input is bound by the SHA-256 of its exact bytes and must match the actual candidate bytes; the source pin must be the one those digests produce. The OpenWatch commit in the lock is a label and need not exist in history; review provenance lives in the pull request and the tracker, and a change to any bound file regenerates the lock in the same pull request. Generated lock/catalog pins are excluded from their own inputs. Changed digests invalidate descriptors/profiles without automatic trust migration."
       priority: critical
       references_constraints: [C-17]
     - id: AC-25
@@ -391,3 +391,24 @@ spec:
       expected_output:
         fixture_references_found: 2
         repository_references_found: 0
+    - id: AC-40
+      description: >
+        The OpenWatch source lock binds by content (C-17). A source whose
+        commit label names no object, checked outside any git repository,
+        passes when every listed file's bytes match its digest and the pin is
+        the one those digests produce. One changed byte in a bound file, a
+        file dropped from the list under the old pin, a forged pin over
+        correct digests, or a listed file that does not exist each fail. The
+        lock never lists itself as an input.
+      priority: critical
+      references_constraints: [C-17]
+      inputs:
+        root: a temporary directory that is not a git repository, holding cmd/a.go and cmd/b.go
+        source: {kind: openwatch, commit: forty zeros, files: both files with their SHA-256, pin: computed by sourcePin}
+        variants: [one byte of cmd/a.go changed, cmd/b.go dropped from the list with the pin unchanged, pin replaced by an openwatch pin with a different hash, an extra listed file that does not exist]
+        real_lock: internal/ssh/sudo_sources.json
+      expected_output:
+        control: accepted
+        each_variant: refused
+        real_lock: every listed input matches the working tree and each pin matches its digests, with no git lookup
+        real_lock_self_listed: false

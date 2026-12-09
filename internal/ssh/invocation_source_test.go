@@ -46,7 +46,7 @@ func TestInvocationSourceLock(t *testing.T) {
 				}
 			}
 			files := make(map[string]bool)
-			if err := verifyInvocationSource(root, source); err != nil {
+			if err := checkInvocationSource(root, source); err != nil {
 				t.Fatal(err)
 			}
 			for _, f := range source.Files {
@@ -65,6 +65,11 @@ func TestInvocationSourceLock(t *testing.T) {
 					if !files[path] {
 						t.Fatal("missing pinned mutation authority", path)
 					}
+				}
+				// The generated lock carries the pins, so it is never one of its
+				// own inputs.
+				if files["internal/ssh/sudo_sources.json"] {
+					t.Fatal("source lock lists itself as an input")
 				}
 			}
 			if source.Kind == "kensa" {
@@ -146,20 +151,12 @@ func TestInvocationSourceLock(t *testing.T) {
 	})
 }
 
-// verifyInvocationSource is the source gate shared by the lock and its negative controls.
+// verifyInvocationSource is the source gate shared by the lock and its
+// negative controls. It binds every listed input by the SHA-256 of its exact
+// candidate bytes. The openwatch commit is a label and is not looked up: review
+// provenance lives in the pull request and the tracker, and a squash merge
+// leaves no such commit on main (system-kensa-executor C-17).
 func verifyInvocationSource(root string, source pinnedSource) error {
-	if source.Kind == "openwatch" {
-		decoded, err := hex.DecodeString(source.Commit)
-		if err != nil || len(decoded) != 20 {
-			return fmt.Errorf("invalid full source commit")
-		}
-		c := exec.Command("git", "--no-replace-objects", "cat-file", "-t", source.Commit)
-		c.Dir = root
-		kind, err := c.Output()
-		if err != nil || string(kind) != "commit\n" {
-			return fmt.Errorf("source commit unavailable: %s", source.Commit)
-		}
-	}
 	for _, f := range source.Files {
 		raw, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(f.Path)))
 		if err != nil {
@@ -169,89 +166,85 @@ func verifyInvocationSource(root string, source pinnedSource) error {
 		if hex.EncodeToString(h[:]) != f.SHA256 {
 			return fmt.Errorf("source drift: %s", f.Path)
 		}
-		if source.Kind == "openwatch" {
-			c := exec.Command("git", "--no-replace-objects", "cat-file", "blob", source.Commit+":"+f.Path)
-			c.Dir = root
-			committed, err := c.Output()
-			if err != nil {
-				return fmt.Errorf("source blob unavailable: %s", f.Path)
-			}
-			sum := sha256.Sum256(committed)
-			if hex.EncodeToString(sum[:]) != f.SHA256 {
-				return fmt.Errorf("source commit drift: %s", f.Path)
-			}
-		}
+	}
+	return nil
+}
+
+// checkInvocationSource is verifyInvocationSource plus the pin: the stored pin
+// must be the one the listed digests produce.
+func checkInvocationSource(root string, source pinnedSource) error {
+	if err := verifyInvocationSource(root, source); err != nil {
+		return err
+	}
+	pin, err := sourcePin(source)
+	if err != nil {
+		return err
+	}
+	if pin != source.Pin {
+		return fmt.Errorf("source pin does not match its inputs")
 	}
 	return nil
 }
 
 // @spec system-kensa-executor
-// @ac AC-24
-func TestInvocationSourceCommitBinding(t *testing.T) {
-	t.Run("system-kensa-executor/AC-24", func(t *testing.T) {
-		repository := "../.."
-		git := func(args ...string) []byte {
-			t.Helper()
-			c := exec.Command("git", args...)
-			c.Dir = repository
-			b, e := c.Output()
-			if e != nil {
-				t.Fatal(e)
-			}
-			return b
-		}
-		commit := strings.TrimSpace(string(git("rev-parse", "HEAD")))
-		gitDir := strings.TrimSpace(string(git("rev-parse", "--absolute-git-dir")))
+// @ac AC-40
+func TestInvocationSourceContentBinding(t *testing.T) {
+	t.Run("system-kensa-executor/AC-40", func(t *testing.T) {
 		root := t.TempDir()
-		// Read existing objects through a temporary work tree. This creates no
-		// commit and does not depend on the candidate remaining uncommitted.
-		if err := os.WriteFile(filepath.Join(root, ".git"), []byte("gitdir: "+gitDir+"\n"), 0600); err != nil {
-			t.Fatal(err)
-		}
-		path := "go.mod"
-		raw := git("show", commit+":"+path)
-		if err := os.WriteFile(filepath.Join(root, path), raw, 0600); err != nil {
-			t.Fatal(err)
-		}
-		sum := sha256.Sum256(raw)
-		source := pinnedSource{Kind: "openwatch", Commit: commit, Files: []sourceArtifact{{Path: path, SHA256: hex.EncodeToString(sum[:])}}}
-		var err error
-		if err = verifyInvocationSource(root, source); err != nil {
-			t.Fatal("exact commit/working-tree control", err)
-		}
-		for _, c := range []string{strings.Repeat("0", 40), "not-a-commit"} {
-			t.Run("missing-commit-"+c[:4], func(t *testing.T) {
-				bad := source
-				bad.Commit = c
-				if verifyInvocationSource(root, bad) == nil {
-					t.Error("accepted source bytes without their claimed commit")
-				}
-			})
-		}
-		t.Run("working-tree-rehash-is-not-provenance", func(t *testing.T) {
-			bad := source
-			// Rehashing edited bytes cannot attribute them to the old commit.
-			changed := append(append([]byte{}, raw...), []byte("\n// edited source\n")...)
-			if err := os.WriteFile(filepath.Join(root, path), changed, 0600); err != nil {
+		files := map[string][]byte{"cmd/a.go": []byte("package a\n"), "cmd/b.go": []byte("package b\n")}
+		var artifacts []sourceArtifact
+		for path, raw := range files {
+			full := filepath.Join(root, filepath.FromSlash(path))
+			if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
 				t.Fatal(err)
 			}
-			defer func() {
-				if err := os.WriteFile(filepath.Join(root, path), raw, 0600); err != nil {
-					t.Fatal(err)
-				}
-			}()
-			h := sha256.Sum256(changed)
-			bad.Files = []sourceArtifact{{Path: path, SHA256: hex.EncodeToString(h[:])}}
+			if err := os.WriteFile(full, raw, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			sum := sha256.Sum256(raw)
+			artifacts = append(artifacts, sourceArtifact{Path: path, SHA256: hex.EncodeToString(sum[:])})
+		}
+		// No git repository and a commit label that names no object: the
+		// binding is the content alone.
+		source := pinnedSource{Kind: "openwatch", Commit: strings.Repeat("0", 40), Files: artifacts}
+		pin, err := sourcePin(source)
+		if err != nil {
+			t.Fatal(err)
+		}
+		source.Pin = pin
+		if err := checkInvocationSource(root, source); err != nil {
+			t.Fatal("content-bound control refused", err)
+		}
 
-			if verifyInvocationSource(root, bad) == nil {
-				t.Error("accepted rehashed working-tree bytes under the wrong source commit")
+		t.Run("changed-byte", func(t *testing.T) {
+			path := filepath.Join(root, "cmd", "a.go")
+			if err := os.WriteFile(path, []byte("package A\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = os.WriteFile(path, files["cmd/a.go"], 0o600) }()
+			if checkInvocationSource(root, source) == nil {
+				t.Error("accepted a bound file with one changed byte")
 			}
 		})
-		t.Run("working-tree-mismatch", func(t *testing.T) {
+		t.Run("file-removed-from-lock", func(t *testing.T) {
 			bad := source
-			bad.Files = []sourceArtifact{{Path: path, SHA256: strings.Repeat("0", 64)}}
-			if verifyInvocationSource(root, bad) == nil {
-				t.Error("accepted changed working-tree bytes")
+			bad.Files = source.Files[:1]
+			if checkInvocationSource(root, bad) == nil {
+				t.Error("accepted a lock missing one bound file under the old pin")
+			}
+		})
+		t.Run("forged-pin", func(t *testing.T) {
+			bad := source
+			bad.Pin = "openwatch:" + strings.Repeat("0", 40) + ":commands-sha256:" + strings.Repeat("a", 64)
+			if checkInvocationSource(root, bad) == nil {
+				t.Error("accepted a forged pin over correct file digests")
+			}
+		})
+		t.Run("missing-file", func(t *testing.T) {
+			bad := source
+			bad.Files = append(append([]sourceArtifact(nil), source.Files...), sourceArtifact{Path: "cmd/absent.go", SHA256: strings.Repeat("0", 64)})
+			if checkInvocationSource(root, bad) == nil {
+				t.Error("accepted a bound file that does not exist")
 			}
 		})
 	})
