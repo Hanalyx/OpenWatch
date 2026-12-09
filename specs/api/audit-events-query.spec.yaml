@@ -506,9 +506,36 @@ spec:
         absent:
           - should-be-redacted, anywhere in the body
     - id: AC-11
-      description: GET /audit/events with no session/credential (anonymous) returns 401 auth.required and no event body — the deny path runs before any query. A caller holding audit:read returns 200. (A role lacking audit:read is denied by the same auth.EnforcePermission mechanism, covered generically by system-rbac.)
+      description: >
+        v1.6.0 concrete form. GET /api/v1/audit/events (getAuditEvents)
+        with no session cookie and no Authorization header returns 401
+        with the canonical error envelope: error.code "auth.required",
+        error.fault "client", error.retryable false and
+        error.detail.required_permission "audit:read", and no items. The
+        deny path runs before any query. Through 1.5.0 this criterion also
+        held the 200 for a caller with audit:read, now AC-20.
       priority: critical
       references_constraints: [C-06]
+      inputs:
+        operation: getAuditEvents
+        request:
+          method: GET
+          path: /api/v1/audit/events
+          credentials: none
+        caller: anonymous
+      expected_output:
+        status: 401
+        schema: ErrorEnvelope
+        content_type: application/json
+        body:
+          error:
+            code: auth.required
+            fault: client
+            retryable: false
+            detail:
+              required_permission: "audit:read"
+        absent:
+          - items
     - id: AC-12
       description: >
         v1.2.0, concrete form in v1.6.0. GET /api/v1/audit/events
@@ -857,3 +884,74 @@ spec:
         body:
           items:
             ids_in_order: $expected_ids_in_order
+    - id: AC-20
+      description: >
+        v1.6.0, split from AC-11. GET /api/v1/audit/events (getAuditEvents)
+        called by each built-in role, every one of which holds audit:read,
+        returns 200 with an AuditEventsPage holding the stored event.
+      priority: critical
+      references_constraints: [C-06]
+      inputs:
+        operation: getAuditEvents
+        request:
+          method: GET
+          path: /api/v1/audit/events
+          credentials: openwatch_session cookie of the seeded fixture user for $role
+        stored_events:
+          - id: "00000000-0000-7000-8000-000000002001"
+            occurred_at: "2026-05-07T00:01:00Z"
+        cases:
+          viewer:
+            role: viewer
+          auditor:
+            role: auditor
+          ops_lead:
+            role: ops_lead
+          security_admin:
+            role: security_admin
+          admin:
+            role: admin
+      expected_output:
+        status: 200
+        schema: AuditEventsPage
+        content_type: application/json
+        body:
+          items:
+            ids_in_order:
+              - "00000000-0000-7000-8000-000000002001"
+    - id: AC-31
+      description: >
+        v1.6.0. GET /api/v1/audit/events (getAuditEvents) called by an
+        authenticated user whose only role is a custom role without
+        audit:read returns 403 with the canonical error envelope:
+        error.code "authz.permission_denied", error.fault "policy",
+        error.retryable false and error.detail.required_permission
+        "audit:read", and no items, although an event is stored.
+      priority: critical
+      references_constraints: [C-06]
+      inputs:
+        operation: getAuditEvents
+        request:
+          method: GET
+          path: /api/v1/audit/events
+          credentials: openwatch_session cookie issued for the caller
+        caller:
+          username: auditblind
+          role: audit_blind
+          role_permissions: ["host:read"]
+        stored_events:
+          - id: "00000000-0000-7000-8000-000000003101"
+            occurred_at: "2026-05-08T00:01:00Z"
+      expected_output:
+        status: 403
+        schema: ErrorEnvelope
+        content_type: application/json
+        body:
+          error:
+            code: authz.permission_denied
+            fault: policy
+            retryable: false
+            detail:
+              required_permission: "audit:read"
+        absent:
+          - items

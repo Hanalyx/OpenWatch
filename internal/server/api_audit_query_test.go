@@ -568,6 +568,13 @@ func TestAPI_AuditEvents_RequiresAuditRead(t *testing.T) {
 		if ok.StatusCode != http.StatusOK {
 			t.Errorf("auditor GET /audit/events = %d, want 200", ok.StatusCode)
 		}
+
+		// v1.6.0: the whole 401 envelope, naming audit:read, and no items.
+		t.Run("anonymous_envelope", func(t *testing.T) {
+			resp, body := fetch(t, asRole(t, "GET", url+"/api/v1/audit/events", "", nil))
+			wantEnvelope(t, "anonymous GET /api/v1/audit/events", resp, body,
+				http.StatusUnauthorized, "auth.required", "client", map[string]string{"required_permission": "audit:read"})
+		})
 	})
 }
 

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/Hanalyx/openwatch/internal/auth"
+	"github.com/google/uuid"
 )
 
 // @ac AC-26
@@ -82,5 +83,48 @@ func TestAPI_AuditEvents_ListResourceFilters(t *testing.T) {
 				wantIDsInOrder(t, tc.name, itemIDs(t, tc.name, items), tc.want)
 			})
 		}
+	})
+}
+
+// @ac AC-20
+// api-audit-events-query/AC-20 (v1.6.0, split from AC-11): every built-in
+// role holds audit:read, and each gets 200 with the stored event (C-06).
+func TestAPI_AuditEvents_ListAllowedForAuditReadRoles(t *testing.T) {
+	t.Run("api-audit-events-query/AC-20", func(t *testing.T) {
+		url, pool := freshAPIServer(t)
+		clearAuditEvents(t, pool)
+		seedAuditRows(t, pool, storedAuditEvent{ID: fixtureID(2001), Action: "fixture.access.read", OccurredAt: fixtureTime(t, "2026-05-07T00:01:00Z")})
+		for _, role := range []auth.RoleID{auth.RoleViewer, auth.RoleAuditor, auth.RoleOpsLead, auth.RoleSecurityAdmin, auth.RoleAdmin} {
+			t.Run(string(role), func(t *testing.T) {
+				items, _ := auditPage(t, url, role, "")
+				wantIDsInOrder(t, string(role), itemIDs(t, string(role), items), []string{fixtureID(2001)})
+			})
+		}
+	})
+}
+
+// @ac AC-31
+// api-audit-events-query/AC-31 (v1.6.0): an authenticated caller whose only
+// role lacks audit:read gets 403 naming audit:read and no events (C-06).
+func TestAPI_AuditEvents_ListDeniedWithoutAuditRead(t *testing.T) {
+	t.Run("api-audit-events-query/AC-31", func(t *testing.T) {
+		url, pool := freshAPIServer(t)
+		createCustomRole(t, url, "audit_blind", []string{"host:read"})
+		created := createUser(t, url, "auditblind")
+		uid := uuid.MustParse(responseID(t, "created user", created, "id"))
+		assignRole(t, url, uid, "audit_blind")
+		cookie := sessionCookieFor(t, pool, uid)
+
+		clearAuditEvents(t, pool)
+		seedAuditRows(t, pool, storedAuditEvent{ID: fixtureID(3101), Action: "fixture.access.denied", OccurredAt: fixtureTime(t, "2026-05-08T00:01:00Z")})
+
+		req, err := http.NewRequest("GET", url+"/api/v1/audit/events", nil)
+		if err != nil {
+			t.Fatalf("building GET /api/v1/audit/events failed")
+		}
+		req.AddCookie(cookie)
+		resp, body := fetch(t, req)
+		wantEnvelope(t, "GET /api/v1/audit/events without audit:read", resp, body,
+			http.StatusForbidden, "authz.permission_denied", "policy", map[string]string{"required_permission": "audit:read"})
 	})
 }
