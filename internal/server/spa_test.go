@@ -9,9 +9,12 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 	"testing/fstest"
+
+	"github.com/Hanalyx/openwatch/internal/config"
 )
 
 // spaFixture is a self-contained in-memory SPA tree. The static-delivery
@@ -295,47 +298,89 @@ func cacheDirectives(v string) map[string]bool {
 }
 
 // @ac AC-17
-// AC-17: every response carries the security headers (HSTS, CSP, nosniff,
-// frame-deny, referrer-policy); /docs gets a Swagger-compatible CSP that
-// still denies framing. Regression guard for the pre-release finding that
-// the server set NO security headers at all.
+// AC-17: every response from the router New builds carries the security
+// headers: HSTS with max-age of at least a year and includeSubDomains,
+// nosniff, X-Frame-Options DENY, Referrer-Policy no-referrer, and a CSP
+// that denies framing. The app CSP restricts default-src to 'self' and
+// allows no inline script; the /docs CSP relaxes script and style to
+// 'unsafe-inline' for Swagger UI. Three named cases, one of them an error.
 func TestSecurityHeaders(t *testing.T) {
 	t.Run("system-http-server/AC-17", func(t *testing.T) {
-		next := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
-		h := securityHeaders(next)
+		s := New(config.Defaults(), nil)
 
-		rec := httptest.NewRecorder()
-		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/dashboard", nil))
-		hd := rec.Header()
-		if !strings.Contains(hd.Get("Strict-Transport-Security"), "includeSubDomains") {
-			t.Errorf("HSTS = %q", hd.Get("Strict-Transport-Security"))
+		cases := []struct {
+			name, path string
+			docs       bool
+		}{
+			{"spa_route", "/dashboard", false},
+			{"unmatched_api_path", "/api/v1/definitely-not-a-route", false},
+			{"docs", "/docs", true},
 		}
-		if hd.Get("X-Content-Type-Options") != "nosniff" {
-			t.Errorf("X-Content-Type-Options = %q, want nosniff", hd.Get("X-Content-Type-Options"))
-		}
-		if hd.Get("X-Frame-Options") != "DENY" {
-			t.Errorf("X-Frame-Options = %q, want DENY", hd.Get("X-Frame-Options"))
-		}
-		if hd.Get("Referrer-Policy") != "no-referrer" {
-			t.Errorf("Referrer-Policy = %q, want no-referrer", hd.Get("Referrer-Policy"))
-		}
-		csp := hd.Get("Content-Security-Policy")
-		if !strings.Contains(csp, "frame-ancestors 'none'") || !strings.Contains(csp, "default-src 'self'") {
-			t.Errorf("app CSP missing frame-ancestors/default-src: %q", csp)
-		}
-		if strings.Contains(csp, "script-src 'self' 'unsafe-inline'") {
-			t.Errorf("app CSP must not allow inline scripts: %q", csp)
-		}
+		for _, c := range cases {
+			t.Run(c.name, func(t *testing.T) {
+				rec := httptest.NewRecorder()
+				s.router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, c.path, nil))
+				hd := rec.Header()
 
-		// /docs gets a relaxed (Swagger-compatible) CSP, still no framing.
-		rec2 := httptest.NewRecorder()
-		h.ServeHTTP(rec2, httptest.NewRequest(http.MethodGet, "/docs", nil))
-		dcsp := rec2.Header().Get("Content-Security-Policy")
-		if !strings.Contains(dcsp, "script-src 'self' 'unsafe-inline'") {
-			t.Errorf("/docs CSP should relax script-src: %q", dcsp)
-		}
-		if !strings.Contains(dcsp, "frame-ancestors 'none'") {
-			t.Errorf("/docs CSP must still deny framing: %q", dcsp)
+				hsts := cacheDirectives(strings.ReplaceAll(hd.Get("Strict-Transport-Security"), ";", ","))
+				maxAge := -1
+				for d := range hsts {
+					if v, ok := strings.CutPrefix(d, "max-age="); ok {
+						maxAge, _ = strconv.Atoi(v)
+					}
+				}
+				if maxAge < 31536000 || !hsts["includesubdomains"] {
+					t.Errorf("Strict-Transport-Security lacks max-age of at least 31536000 or includeSubDomains")
+				}
+				if hd.Get("X-Content-Type-Options") != "nosniff" {
+					t.Errorf("X-Content-Type-Options is not nosniff")
+				}
+				if hd.Get("X-Frame-Options") != "DENY" {
+					t.Errorf("X-Frame-Options is not DENY")
+				}
+				if hd.Get("Referrer-Policy") != "no-referrer" {
+					t.Errorf("Referrer-Policy is not no-referrer")
+				}
+
+				csp := cspDirectives(hd.Get("Content-Security-Policy"))
+				if got := csp["frame-ancestors"]; len(got) != 1 || got[0] != "'none'" {
+					t.Errorf("CSP frame-ancestors is not exactly 'none'")
+				}
+				if got := csp["default-src"]; len(got) != 1 || got[0] != "'self'" {
+					t.Errorf("CSP default-src is not exactly 'self'")
+				}
+				inline := func(name string) bool {
+					for _, v := range csp[name] {
+						if v == "'unsafe-inline'" {
+							return true
+						}
+					}
+					return false
+				}
+				if _, ok := csp["script-src"]; !ok {
+					t.Errorf("CSP has no script-src")
+				}
+				if c.docs {
+					if !inline("script-src") || !inline("style-src") {
+						t.Errorf("/docs CSP does not relax script-src and style-src to 'unsafe-inline'")
+					}
+				} else if inline("script-src") {
+					t.Errorf("app CSP allows inline scripts")
+				}
+			})
 		}
 	})
+}
+
+// cspDirectives splits a Content-Security-Policy into directive name and
+// source list.
+func cspDirectives(v string) map[string][]string {
+	out := map[string][]string{}
+	for _, d := range strings.Split(v, ";") {
+		f := strings.Fields(d)
+		if len(f) > 0 {
+			out[strings.ToLower(f[0])] = f[1:]
+		}
+	}
+	return out
 }

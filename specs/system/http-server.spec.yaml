@@ -535,17 +535,111 @@ spec:
         status: 200
         headers: $case.headers
     - id: AC-17
-      description: Every response carries Strict-Transport-Security (max-age >= 1 year, includeSubDomains), Content-Security-Policy (with frame-ancestors 'none' and default-src 'self'), X-Content-Type-Options nosniff, X-Frame-Options DENY, and Referrer-Policy no-referrer. A request under /docs gets a CSP that relaxes script/style to 'unsafe-inline' (for Swagger UI) but still denies framing.
+      description: >-
+        v1.7.0 concrete form. Every response from the router New builds
+        carries Strict-Transport-Security with max-age of at least 31536000
+        and includeSubDomains, X-Content-Type-Options nosniff,
+        X-Frame-Options DENY, Referrer-Policy no-referrer, and a
+        Content-Security-Policy whose frame-ancestors is exactly 'none' and
+        whose default-src is exactly 'self'. The app CSP's script-src does
+        not allow 'unsafe-inline'; under /docs, script-src and style-src
+        allow 'unsafe-inline' for Swagger UI and framing is still denied.
+        Three named cases, one of them a 404.
       priority: high
       references_constraints: [C-12]
+      inputs:
+        config: config.Defaults()
+        construct: server.New(config, nil)
+        cases:
+          spa_route:
+            request: {method: GET, path: /dashboard, credentials: none}
+            script_src_unsafe_inline: false
+            style_src_unsafe_inline: not checked
+          unmatched_api_path:
+            request: {method: GET, path: /api/v1/definitely-not-a-route, credentials: none}
+            script_src_unsafe_inline: false
+            style_src_unsafe_inline: not checked
+          docs:
+            request: {method: GET, path: /docs, credentials: none}
+            script_src_unsafe_inline: true
+            style_src_unsafe_inline: true
+      expected_output:
+        headers:
+          Strict-Transport-Security:
+            max_age_at_least: 31536000
+            includeSubDomains: present
+          X-Content-Type-Options: nosniff
+          X-Frame-Options: DENY
+          Referrer-Policy: no-referrer
+          Content-Security-Policy:
+            frame-ancestors: ["'none'"]
+            default-src: ["'self'"]
+            script_src_unsafe_inline: $case.script_src_unsafe_inline
+            style_src_unsafe_inline: $case.style_src_unsafe_inline
     - id: AC-18
-      description: The rateLimiter allows up to its limit within the window and denies the limit+1th attempt for the same key (a different key is independent). After the per-IP login budget is exhausted, POST /api/v1/auth/login returns 429 with a Retry-After header.
+      description: >-
+        v1.7.0 concrete form. The rateLimiter allows up to its limit within
+        the window and denies the next attempt for the same key, while a
+        different key is independent: with a limit of 3 a minute, attempts
+        1 to 3 for ip-a are allowed, the fourth is denied, and the first
+        for ip-b is allowed. Through 1.6.0 this criterion also held the
+        HTTP 429 for the login, now AC-28.
       priority: high
       references_constraints: [C-13]
+      inputs:
+        limiter: newRateLimiter(3, 1 minute)
+        attempts: [ip-a, ip-a, ip-a, ip-a, ip-b]
+      expected_output:
+        allowed: [true, true, true, false, true]
     - id: AC-19
-      description: A cookie-authenticated unsafe request (session cookie present) with no X-CSRF-Token, or a header that does not match the XSRF-TOKEN cookie, returns 403 authz.csrf_invalid; the same request with a matching X-CSRF-Token proceeds. A request carrying no session cookie, or an Authorization (Bearer) header, or to an /api/v1/auth/* path, is exempt. POST /auth/login Set-Cookies a non-HttpOnly XSRF-TOKEN.
+      description: >-
+        v1.7.0 concrete form. A cookie-authenticated unsafe request, the
+        viewer's session cookie on POST /api/v1/diagnostics:echo, whose
+        X-CSRF-Token is missing or does not match the XSRF-TOKEN cookie
+        returns 403 with the canonical error envelope (error.code
+        authz.csrf_invalid, error.fault client, error.retryable false), and
+        the handler does not run: no integration.plugin.executed event is
+        recorded for the request. Three named cases. Through 1.6.0 this
+        criterion also held the matching pair, the exemptions and the
+        cookie's issue, now AC-29, AC-30 and AC-31.
       priority: critical
       references_constraints: [C-14]
+      inputs:
+        operation: postDiagnosticsEcho
+        caller:
+          role: viewer
+        request:
+          method: POST
+          path: /api/v1/diagnostics:echo
+          credentials: the viewer's openwatch_session cookie
+          headers:
+            Idempotency-Key: $case.correlation_id
+            X-Correlation-Id: $case.correlation_id
+          body: {message: ac19 <case name>}
+        cases:
+          header_missing:
+            xsrf_cookie: ac19-token
+            x_csrf_token: none
+            correlation_id: ac19-header_missing
+          header_mismatched:
+            xsrf_cookie: ac19-token
+            x_csrf_token: ac19-other
+            correlation_id: ac19-header_mismatched
+          cookie_missing:
+            xsrf_cookie: none
+            x_csrf_token: ac19-token
+            correlation_id: ac19-cookie_missing
+      expected_output:
+        status: 403
+        schema: ErrorEnvelope
+        body:
+          error:
+            code: authz.csrf_invalid
+            fault: client
+            retryable: false
+        audit:
+          - action: integration.plugin.executed
+            count: 0
     - id: AC-20
       description: >-
         GET an unmatched /api/ path returns 404 with the envelope
@@ -814,3 +908,170 @@ spec:
       expected_output:
         status: 304
         body_bytes: 0
+    - id: AC-28
+      description: >-
+        v1.7.0, split from AC-18. Once one client address has made 20
+        authentication attempts in a minute, the next POST to
+        /api/v1/auth/login or /api/v1/auth/mfa:verify returns 429 with a
+        Retry-After of a whole number of seconds from 1 to 60 and the
+        canonical error envelope with error.fault client and
+        error.retryable true, and the credential check does not run: no
+        auth.login.failure event is recorded for it, while the twentieth
+        attempt recorded one. The budget is keyed on the connection's
+        address, so a different X-Forwarded-For on every attempt does not
+        reset it. Three named cases, each on a fresh server. The error
+        code is not promised here: the server sends rate.limited and
+        api/error_codes.yaml declares rate_limit.exceeded.
+      priority: high
+      references_constraints: [C-13, C-15]
+      inputs:
+        budget: 20 attempts a minute per client address
+        cases:
+          login_same_ip:
+            operation: postAuthLogin
+            request:
+              method: POST
+              path: /api/v1/auth/login
+              credentials: none
+              body: {username: nobody-ratelimit, password: whatever1234}  # pragma: allowlist secret
+            x_forwarded_for: none
+            login_failure_audit_for_attempt_20: 1
+          login_rotating_x_forwarded_for:
+            operation: postAuthLogin
+            request:
+              method: POST
+              path: /api/v1/auth/login
+              credentials: none
+              body: {username: nobody-ratelimit, password: whatever1234}  # pragma: allowlist secret
+            x_forwarded_for: 203.0.113.<attempt number>
+            login_failure_audit_for_attempt_20: 1
+          mfa_verify_same_ip:
+            operation: postAuthMFAVerify
+            request:
+              method: POST
+              path: /api/v1/auth/mfa:verify
+              credentials: none
+              body: {challenge_token: ac28-not-a-token, code: "000000"}
+            x_forwarded_for: none
+            login_failure_audit_for_attempt_20: not checked
+        attempts_1_to_20: any status but 429
+      expected_output:
+        status: 429
+        schema: ErrorEnvelope
+        headers:
+          Retry-After: a whole number of seconds from 1 to 60
+        body:
+          error:
+            fault: client
+            retryable: true
+        audit:
+          - action: auth.login.failure
+            count: 0
+            for: attempt 21, in the login cases
+    - id: AC-29
+      description: >-
+        v1.7.0, split from AC-19. The viewer's cookie-authenticated POST
+        /api/v1/diagnostics:echo with an X-CSRF-Token equal to its
+        XSRF-TOKEN cookie passes the check: 200 with the echoed message,
+        and one integration.plugin.executed event for the request.
+      priority: critical
+      references_constraints: [C-14]
+      inputs:
+        operation: postDiagnosticsEcho
+        caller:
+          role: viewer
+        message: ac29 matching pair
+        request:
+          method: POST
+          path: /api/v1/diagnostics:echo
+          credentials: the viewer's openwatch_session cookie, XSRF-TOKEN cookie ac29-token
+          headers:
+            X-CSRF-Token: ac29-token
+            Idempotency-Key: ac29-matching
+            X-Correlation-Id: ac29-matching
+          body: {message: $message}
+      expected_output:
+        status: 200
+        schema: EchoResponse
+        body:
+          echoed: $message
+        audit:
+          - action: integration.plugin.executed
+            count: 1
+    - id: AC-30
+      description: >-
+        v1.7.0, split from AC-19. An unsafe request with no X-CSRF-Token
+        passes the CSRF middleware and gets its handler's own response when
+        it carries no session cookie, when it carries an Authorization
+        Bearer header beside the session cookie, or when its path is under
+        /api/v1/auth/. A handler may still check the pair itself, as logout
+        does (system-auth-identity C-42); this criterion covers the
+        middleware. Three named cases.
+      priority: critical
+      references_constraints: [C-14]
+      inputs:
+        account:
+          username: ac30-viewer
+          role: viewer
+          password: {generated: users.password}
+        login:
+          request: POST /api/v1/auth/login as $account.username
+          session_cookie: {generated: postAuthLogin.openwatch_session}
+          refresh_cookie: {generated: postAuthLogin.openwatch_refresh}
+          access_token: {generated: postAuthLogin.access_token}
+        cases:
+          no_session_cookie:
+            request:
+              method: POST
+              path: /api/v1/diagnostics:echo
+              credentials: none
+              body: {message: ac30 anonymous}
+            status: 401
+            body: {error: {code: auth.required}}
+          bearer_token:
+            request:
+              method: POST
+              path: /api/v1/diagnostics:echo
+              credentials: $login.session_cookie, and Authorization Bearer $login.access_token
+              body: {message: ac30 bearer}
+            status: 200
+            body: {echoed: ac30 bearer}
+          auth_path:
+            request:
+              method: POST
+              path: /api/v1/auth/refresh-cookie
+              credentials: $login.session_cookie and $login.refresh_cookie
+            status: 200
+            body: not checked
+      expected_output:
+        status: $case.status
+        body: $case.body
+    - id: AC-31
+      description: >-
+        v1.7.0, split from AC-19. A successful POST /api/v1/auth/login, and
+        a POST /api/v1/auth/refresh-cookie with the login's refresh cookie,
+        each Set-Cookie an XSRF-TOKEN the SPA can read: not HttpOnly,
+        Secure, SameSite Lax, Path /, and a value of 64 lowercase hex
+        digits. Two named cases.
+      priority: critical
+      references_constraints: [C-14]
+      inputs:
+        account:
+          username: ac31-signin
+          password: {generated: users.password}
+        cases:
+          login:
+            operation: postAuthLogin
+            request: {method: POST, path: /api/v1/auth/login, credentials: none, body: {username: $account.username, password: $account.password}}
+          refresh_cookie:
+            operation: postAuthRefreshCookie
+            request: {method: POST, path: /api/v1/auth/refresh-cookie, credentials: the login's openwatch_refresh cookie}
+      expected_output:
+        status: 200
+        set_cookie:
+          XSRF-TOKEN:
+            value: {generated: newCSRFToken, pattern: "^[0-9a-f]{64}$"}
+            HttpOnly: false
+            Secure: true
+            SameSite: Lax
+            Path: /
