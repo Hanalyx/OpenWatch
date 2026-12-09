@@ -1,7 +1,7 @@
 spec:
   id: api-remediation
   title: Remediation governance - request/approve lifecycle, projected lift, and queued single-rule execute/rollback (OpenWatch Core, free)
-  version: "1.8.0"
+  version: "1.9.0"
   status: approved
   tier: 1
 
@@ -124,9 +124,17 @@ spec:
         operator actions, and MUST NOT report a host as unchanged when it was
         changed. Every Kensa TransactionStatus maps to exactly one request
         status: committed->executed, staged->staged, rolled_back->reverted,
-        partially_applied->partially_applied, errored->failed; a transaction
-        that Kensa refused (Success=false with a detail, e.g. the audit-rule
-        duplicate-action guard) maps to not_applied. staged means the persist
+        recovered->reverted, partially_applied->partially_applied,
+        rollback_failed->partially_applied, errored->failed. v1.9.0 - refused
+        (Kensa v0.14.0 on, KN-OW-014: the engine declined at its first step,
+        e.g. the audit-rule duplicate-action guard) maps to not_applied when
+        HostUnchanged is true and to partially_applied when it is false.
+        HostUnchanged drives severity for refused alone: OpenWatch never
+        synthesizes a refused transaction, and Kensa's contract requires
+        HostUnchanged=true on one, so false is a contradiction from the engine
+        and escalates. For every other status HostUnchanged is evidence only,
+        because OpenWatch synthesizes errored transactions with it unset.
+        not_applied is never rollback-eligible. staged means the persist
         layer was written but the runtime has NOT converged: the host IS
         mutated, so the rule MUST NOT be flipped to pass in host_rule_state,
         and rollback MUST remain reachable. reverted means Kensa auto-restored
@@ -215,26 +223,64 @@ spec:
     - id: AC-10
       description: >
         The remaining Kensa outcomes map one-to-one and are individually
-        distinguishable. rolled_back (Kensa auto-restored pre-state after a
-        failed validation, host untouched) drives status=reverted, not failed.
-        partially_applied drives status=partially_applied. A transaction the
-        engine refused without mutating the host drives status=not_applied and
-        carries the refusal detail so the operator can tell it from a defect.
-        errored and host-unreachable still drive status=failed. Each status is
-        journalled with the matching phase_result rather than being collapsed
-        into skipped.
+        distinguishable. OutcomeOf maps each status below to its own request
+        status, marks it recognized, reports HostMutated as listed, and
+        phaseResult journals the matching phase_result rather than the
+        skipped catch-all. rolled_back and recovered (Kensa restored pre-state,
+        host untouched) are reverted, never failed. errored is failed whatever
+        HostUnchanged says. rollback_failed is partially_applied. v1.9.0 - the
+        refusal case moved to AC-19 and AC-20, because Kensa now reports it as
+        its own status.
       priority: critical
       references_constraints: [C-09]
+      inputs:
+        function: remediation.OutcomeOf, Status.HostMutated and remediation.phaseResult
+        transaction: ExecTxn with a fresh TxnID, AlreadyCompliant false, and the case's Status and HostUnchanged
+        cases:
+          committed: {status: committed, host_unchanged: false, expected_status: executed, expected_phase_result: committed, expected_host_mutated: true}
+          rolled_back: {status: rolled_back, host_unchanged: true, expected_status: reverted, expected_phase_result: reverted, expected_host_mutated: false}
+          recovered: {status: recovered, host_unchanged: true, expected_status: reverted, expected_phase_result: reverted, expected_host_mutated: false}
+          partially_applied: {status: partially_applied, host_unchanged: false, expected_status: partially_applied, expected_phase_result: partially_applied, expected_host_mutated: true}
+          errored_host_unchanged: {status: errored, host_unchanged: true, expected_status: failed, expected_phase_result: skipped, expected_host_mutated: false}
+          errored_host_unchanged_unset: {status: errored, host_unchanged: false, expected_status: failed, expected_phase_result: skipped, expected_host_mutated: false}
+          rollback_failed: {status: rollback_failed, host_unchanged: false, expected_status: partially_applied, expected_phase_result: partially_applied, expected_host_mutated: true}
+      expected_output:
+        recognized: true
+        request_status: $expected_status
+        phase_result: $expected_phase_result
+        host_mutated: $expected_host_mutated
+        rolled_back_status_differs_from_errored_status: true
     - id: AC-11
       description: >
         Negative path: an unrecognised Kensa TransactionStatus does not
-        degrade silently. Mapping an unknown status logs at WARN naming the
-        offending value, and the request is driven to failed (fail-closed,
-        never to a success-shaped outcome). This is the guard that the Kensa
-        v0.8.0 staged status defeated: a default branch absorbed a new
-        terminal state and reported a mutated host as unchanged.
+        degrade silently. OutcomeOf reports it as unrecognized and maps it to
+        failed, never to a success-shaped outcome or a host-mutated one, and
+        the roll-up that drives the request logs one WARN naming the offending
+        value and lands on failed. This is the guard that the Kensa v0.8.0
+        staged status defeated: a default branch absorbed a new terminal state
+        and reported a mutated host as unchanged. The same test reads every
+        TransactionStatus constant from the Kensa module pinned in go.mod and
+        requires each to be recognized, so a Kensa bump that adds a status
+        fails until the status is mapped. v1.9.0 - refused, which Kensa
+        v0.14.0 adds, is mapped (AC-19, AC-20) ahead of that bump.
       priority: critical
       references_constraints: [C-09]
+      inputs:
+        function: remediation.OutcomeOf, then remediation.rollUpOutcome over the same single transaction
+        transaction: {status: quarantined_pending_attestation, txn_id: fresh UUID}
+        logger: slog default replaced by a JSON handler at debug level for the roll-up call
+        module_sweep: every Status* TransactionStatus constant parsed from api/transaction.go in the Kensa module directory that go list -m reports
+      expected_output:
+        recognized: false
+        request_status: failed
+        forbidden_request_status: [executed, staged, reverted, not_applied]
+        host_mutated: false
+        roll_up_status: failed
+        warn_records_naming_status:
+          count: 1
+          level: WARN
+          kensa_status: quarantined_pending_attestation
+        module_statuses_unrecognized: []
     - id: AC-13
       description: >
         The plan endpoint previews a fix without changing the host, and fails
@@ -315,3 +361,61 @@ spec:
         rule.
       priority: high
       references_constraints: [C-07]
+    - id: AC-19
+      description: >
+        v1.9.0 - Kensa's refused status with HostUnchanged=true is not_applied.
+        OutcomeOf marks it recognized and maps it to not_applied, which is not
+        a host mutation and is not rollback-eligible even though Kensa captured
+        pre-states; phaseResult journals not_applied; and the roll-up yields
+        not_applied with the refusal sentence, not the already-compliant one.
+        Before this mapping the same transactions arrived as rollback_failed
+        and told the operator to inspect the host.
+      priority: critical
+      references_constraints: [C-09]
+      inputs:
+        function: remediation.OutcomeOf, Status.HostMutated, Status.RollbackEligible, remediation.phaseResult and remediation.rollUpOutcome
+        cases:
+          bare_status:
+            transaction: {status: refused, host_unchanged: true, already_compliant: false}
+          k3_shaped:
+            transaction:
+              status: refused
+              host_unchanged: true
+              already_compliant: false
+              err: ""
+              mechanism: audit_rule_set
+              steps:
+                - {index: 0, mechanism: audit_rule_set, success: false, capturable: true, staged: false, stranded: false, detail: "refused: an audit rule for this action already exists in another drop-in"}
+              pre_state:
+                - {index: 0, mechanism: audit_rule_set, capturable: true, data: {existed: false}}
+                - {index: 1, mechanism: command_exec, capturable: false}
+      expected_output:
+        recognized: true
+        request_status: not_applied
+        host_mutated: false
+        rollback_eligible: false
+        phase_result: not_applied
+        roll_up_status: not_applied
+        roll_up_reason: "No change made. The engine declined to apply this rule."
+    - id: AC-20
+      description: >
+        v1.9.0 - Kensa's refused status with HostUnchanged=false escalates to
+        partially_applied. Kensa's contract says refused always carries
+        HostUnchanged=true and OpenWatch never synthesizes refused, so false is
+        a contradiction about whether a root-run transaction touched the host.
+        OutcomeOf marks it recognized and maps it to partially_applied, which
+        is not rollback-eligible, and phaseResult journals partially_applied.
+      priority: critical
+      references_constraints: [C-09]
+      inputs:
+        function: remediation.OutcomeOf, Status.RollbackEligible and remediation.phaseResult
+        cases:
+          bare_status:
+            transaction: {status: refused, host_unchanged: false, already_compliant: false}
+          k3_shaped:
+            transaction: the AC-19 k3_shaped transaction with host_unchanged false
+      expected_output:
+        recognized: true
+        request_status: partially_applied
+        rollback_eligible: false
+        phase_result: partially_applied
