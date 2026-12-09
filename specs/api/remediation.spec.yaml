@@ -498,38 +498,500 @@ spec:
           host_rule_state_row_for_rule: absent
           job_status: completed
     - id: AC-22
-      description: "Authenticated real GET plan invokes protected capture and never mutation, even with apply-capable backend. Successful established capture maps the real plan; failed/absent capture returns no empty 200 substitute."
+      description: >
+        Authenticated real GET plan invokes protected capture and never
+        mutation, even with an apply-capable backend: any command outside the
+        three reviewed preview commands fails the test. Successful established
+        capture returns 200 with the request's rule, a non-empty captured
+        before-state and non-empty steps; a missing account, a changed account
+        or endpoint, a lost or denied command and an operation timeout return no
+        200 substitute.
       priority: critical
       references_constraints: [C-11]
+      inputs:
+        operation: GET /api/v1/remediation/requests/{id}/plan (handlers.GetRemediationPlan) with a ReadCoordinator wired by Server.WithProtectedRemediationPlan
+        caller: auth.RoleOpsLead (ops_lead)
+        request: seedPendingRemediation, status pending_approval, rule sysctl-net-ipv4-ip-forward, on a seedHostForIntel host
+        build_constraint: real-capture test file is protected_plan_real_linux_test.go (GOOS=linux by filename suffix, no //go:build line); both tests need the test database
+        cases:
+          missing_account: {test: TestProtectedPreviewHTTPRefusesMissingAccount, credential_row: none, plan_func: 'stub that counts calls and returns RemediationPlan{RuleID: sysctl-net-ipv4-ip-forward}'}
+          absent_request: {test: TestProtectedPreviewHTTPRefusesMissingAccount, request_id: fresh uuid with no row}
+          real_cases:
+            test: TestProtectedPreviewRealCaptureAndOrigin
+            transport: httptest.NewTLSServer over server.srv.Handler
+            host_endpoint: 127.0.0.1 and a gliderlabs SSH peer, host credential username operator, password auth fixture-preview-password
+            plan_func: kensa.NewProductionReadFuncs preview with RulesDir from the pinned Kensa module's rules
+            reviewed_commands: [/usr/bin/id probe, "sysctl -n 'net.ipv4.ip_forward'", "if [ -e '/etc/sysctl.d/99-kensa_net.ipv4.ip_forward.conf' ... capture"]
+            any_other_command: t.Errorf "preview attempted mutation or unreviewed command" and exit 99
+            modes:
+              capture: id prints 0 (root, apply-capable), capture prints __KENSA_ABSENT__
+              endpoint_changed: after the preview returns, UPDATE hosts SET port=port+1
+              account_aba: after the preview returns, credential username set to changed then back to operator
+              command_lost: SSH session closed during the id probe
+              cached_denial: "id prints 1000, then '/usr/bin/sudo' '-n' ... sysctl -n exits 1"
+              operation_timeout: ReadDependencies.PreviewCeiling 13s, capture blocks until the session ends
+      expected_output:
+        missing_account: {status: 503, body_contains: no_credential, plan_func_calls: 0}
+        absent_request: {status: 404}
+        capture: {status: 200, rule_id: sysctl-net-ipv4-ip-forward, before: non-empty, steps: non-empty, ssh_commands: 3, authentications: 1}
+        endpoint_changed: {status: 409, body_contains: account_changed, ssh_commands: 3, authentications: 1}
+        account_aba: {status: 409, body_contains: account_changed, ssh_commands: 3, authentications: 1}
+        command_lost: {status: 502, body_contains: execution_not_established, ssh_commands: 1, authentications: 1}
+        cached_denial: {status: 502, body_contains: execution_not_established, ssh_commands: 2, authentications: 1}
+        operation_timeout: {status: 504, body_contains: timeout, ssh_commands: 3, authentications: 1}
+        unreviewed_or_mutating_commands: 0
+        every_real_case:
+          protection_process_status_available: true
+          credprotect_submissions_for_host: {slot_held: 0, outcome_at_null: 0}
     - id: AC-23
-      description: "Refusal 409, unavailable 503, genuine failure 502 and operation timeout 504 carry safe closed reasons. No raw engine text, credentials, native owner or blocking IDs leak. Existing 403/404 and license behavior remain."
+      description: >
+        Refusal 409, unavailable 503, genuine failure 502 and operation timeout
+        504 carry safe closed reasons. No raw engine text, credentials,
+        native-owner notice or blocking submission IDs leak, and recovery detail
+        on a refusal changes neither status nor body. The endpoint keeps its
+        existing gates: an anonymous caller is refused with 401 or 403 before
+        any protected work, an absent request is 404, and with no license loaded
+        an authorized caller still reaches the protected read, because the
+        endpoint is free core and never license-gated.
       priority: critical
       references_constraints: [C-11]
+      inputs:
+        function: writePlanFailure(httptest.ResponseRecorder, err)
+        test: TestProtectedPreviewSafeFailures (protected_plan_test.go, no build tag, no database)
+        sentinel_error: a fixed fixture error whose text stands for a native owner, a credential and command output, wrapped as the cause in every AttemptFailure case
+        cases:
+          attempt_failures:
+            constructor: credprotect.NewAttemptFailure(reason, sentinel_error, nil)
+            refusal_409: [slot_busy, admission_expired, policy_refused, account_changed]
+            unavailable_503: [protection_unavailable, not_recorded]
+            genuine_failure_502: [transport, auth_unsuccessful]
+          plain_errors:
+            slot_busy_over_deadline: credprotect.NewAttemptFailure(FailureSlotBusy, context.DeadlineExceeded, nil)
+            deadline: context.DeadlineExceeded
+            canceled: context.Canceled
+            raw_engine_error: the sentinel error
+          forged_reason: an AttemptFailure built directly with the sentinel text as its Reason
+          recovery_detail:
+            test: TestProtectedPreviewFailureHidesRecoveryDetail
+            reasons: [blocked, slot_busy, recovery_required, not_recorded, transport]
+            recovery: {state: recovery_required, blocking: two fresh submission UUIDs, may_be_permanent: true, notice: a native-owner notice naming pid 4242 and machine fixture-host-9f3c}
+          http_gates:
+            test: TestProtectedPreviewKeepsAuthAndLicenseBehavior
+            server: freshAPIServerWithHandles after license.Reset, so every enabled feature is free tier; protected preview bound to a counting plan stub; request on sysctl-net-ipv4-ip-forward whose host has no credential
+            calls: [anonymous GET plan, viewer GET plan for an absent request, viewer GET plan]
+      expected_output:
+        attempt_failures:
+          refusal_409: {status: 409, body_contains: the reason string}
+          unavailable_503: {status: 503, body_contains: the reason string}
+          genuine_failure_502: {status: 502, body_contains: the reason string}
+        plain_errors:
+          slot_busy_over_deadline: {status: 409, body_contains: slot_busy}
+          deadline: {status: 504, body_contains: timeout}
+          canceled: {status: 409, body_contains: canceled}
+          raw_engine_error: {status: 502, body_contains: kensa_error}
+        forged_reason: {body_contains_sentinel: false}
+        every_case_body_contains_sentinel: false
+        recovery_detail: {status_and_body: identical to the same reason without recovery detail, body_contains_blocking_ids: false, body_contains_notice: false}
+        http_gates: {anonymous: 401 or 403, absent_request: 404, unlicensed_viewer: {status: 503, body_contains: no_credential, license_denial: none}, plan_stub_calls: 0}
     - id: AC-24
-      description: "Real TLS request canceled in TCP, handshake, admission wait and capture retains cancellation. No later launch; HTTP drain joins before closing process resources."
+      description: >
+        Real TLS request canceled in TCP, handshake, admission wait and capture
+        retains cancellation. No later launch; HTTP drain joins before closing
+        process resources.
       priority: critical
       references_constraints: [C-11]
+      inputs:
+        test: TestProtectedPreviewTLSCancellation (shares testProtectedPreviewReal with AC-22)
+        build_constraint: protected_plan_real_linux_test.go (GOOS=linux by filename suffix, no //go:build line); needs the test database and /proc/net/tcp
+        operation: GET /api/v1/remediation/requests/{id}/plan as auth.RoleOpsLead over TLS, client request context canceled by the test
+        request: seedPendingRemediation, rule sysctl-net-ipv4-ip-forward, host credential operator/password on a loopback endpoint
+        plan_func: kensa.NewProductionReadFuncs preview, wrapped to report its returned error
+        cases:
+          tcp_canceled: listen backlog 0 with one filler connection; cancel once /proc/net/tcp shows the endpoint in state 02 (SYN_SENT)
+          handshake_canceled: raw TCP peer accepts and discards bytes, never speaks SSH; cancel after accept
+          admission_canceled: a transaction holds LOCK TABLE credprotect_submissions IN ACCESS EXCLUSIVE MODE; cancel once pg_stat_activity shows a Lock wait on credprotect_submissions
+          capture_canceled: SSH peer answers id (0) and sysctl, then the capture command blocks until the session ends; cancel there
+          server_drain:
+            server: real Server.Run with a self-signed TLS certificate on a free loopback port
+            sequence: the id probe blocks; run context canceled; RegisterOnShutdown hook fires; 100ms later the probe is released and capture blocks; the plan func holds its return until the test releases it
+      expected_output:
+        client_canceled_cases:
+          applies_to: [tcp_canceled, handshake_canceled, admission_canceled, capture_canceled]
+          client_error: errors.Is context.Canceled within 3s
+          preview_error: errors.Is context.Canceled within 3s
+        server_drain:
+          preview_error: errors.Is context.Canceled within 35s, before Server.Run returns
+          before_release: {server_run_returned: false, protection_process_status_available: true, pool_ping: ok}
+          after_release: {server_run_error: errors.Is context.DeadlineExceeded within 3s, http_client_finished: within 3s}
+        later_launch:
+          tcp_canceled: {ssh_commands: 0, authentications: 0}
+          handshake_canceled: {ssh_commands: 0, authentications: 0}
+          admission_canceled: {ssh_commands: 0, authentications: 0}
+          capture_canceled: {ssh_commands: 3}
+          server_drain: {ssh_commands: 3}
+        handshake_peer_joined: within 3s at cleanup
+        every_case:
+          protection_process_status_available: true
+          credprotect_submissions_for_host: {slot_held: 0, outcome_at_null: 0}
     - id: AC-25
-      description: "Error plus committed-looking partial result records evidence and authoritative failure. No executed/rolled_back success, rule pass or success event. Unknown empty journal uses may-have-changed copy. Finish(nil) cannot erase a captured semantic engine error after complete commands; a dropped or edited partial view changes no evidence."
+      description: >
+        Error plus committed-looking partial result records the journal and an
+        authoritative failure: the request and queue fail, the rule is not
+        passed and nothing is projected. Finish(nil) cannot erase a captured
+        semantic engine error after complete commands, and editing the displayed
+        view of the partial result does not change the decision. Through the
+        protected worker, a complete apply is executed and a partial error is
+        failed, each with one journal row, receipt and entry, and a duplicate
+        enqueue reprocessed under a rebound claim runs no further commands.
       priority: critical
       references_constraints: [C-12]
+      inputs:
+        cases:
+          transport_fixture:
+            test: protectedmutation.TestMutationObservedCommandsCannotEraseEngineFailure
+            build_tag: openwatch_adapter_fixture
+            function: Coordinator.Apply, Operation.Finish(nil), Store.FreezeTerminal, Store.Finalize
+            fixture: real SSH server (readfixture) behind the protected transport; engine run stubbed to connect, run "cat /etc/os-release" once and return one transaction {status committed, evidence '{"fixture":true}'}
+            seeded_host_rule_state: {rule_id: mutation-fixture, current_status: fail, severity: critical, last_scan_id: prior scan UUID}
+            modes:
+              success: engine returns nil error
+              semantic_failure: engine returns the result plus sentinel "semantic validation failure after complete commands"; the caller then writes Status "committed" into the displayed Transactions[0]
+              stale_after_freeze: credentials.username set to 'changed' after FreezeTerminal, before Finalize
+              deleted_account: credentials row deleted after FreezeTerminal, before Finalize
+          worker_legacy_partial:
+            test: worker.TestMutationWorkerRetainsFailedPartial
+            function: RemediationWorker.ProcessJob on one HMAC-signed execute job for an approved request on rule mutation-fixture
+            executor: kensa remediate stubbed to return one transaction {status committed, evidence '{"returned_progress":1}'} with kensa.ReasonKensaError and error "engine failed after returning progress"
+          worker_owned:
+            test: worker.TestProtectedMutationWorkerOwnedOutcome
+            build_tag: openwatch_adapter_fixture
+            function: NewProtectedRemediationWorker then ProcessMutation on a Store.Enqueue apply job; then a duplicate Store.Enqueue and a second ProcessMutation under a rebound ReadSupervisor claim of the same job
+            modes:
+              complete: AdapterFixtureMutationComplete, one committed transaction and nil error
+              partial_error: AdapterFixtureMutationPartialError, the same committed transaction plus error "synthetic engine validation failure"
+      expected_output:
+        transport_fixture:
+          all_modes:
+            frozen_report: {remote_complete: true, recording_complete: true}
+            engine_calls: 1
+            network: {execs: 2, authentications: 1}
+            host_rule_state_unchanged: {last_scan_id: prior scan UUID, severity: critical}
+          success: {disposition: completed, project_current: true, current_status: pass, active_entry_id: "NULL (hold cleared)"}
+          semantic_failure: {apply_error: errors.Is sentinel, finish_error: errors.Is sentinel, queue_status: failed, project_current: false, current_status: fail}
+          stale_after_freeze_and_deleted_account: {queue_status: failed, project_current: false, current_status: fail, disposition: stale_origin, active_entry_id: non-null}
+        worker_legacy_partial:
+          engine_calls: 1
+          remediation_transactions_rows: 1
+          request_status: not executed (exact value not pinned)
+          host_rule_state_mutation_fixture: absent or not pass
+        worker_owned:
+          complete: {request_status: executed, job_queue_status: completed}
+          partial_error: {request_status: failed, job_queue_status: failed}
+          both_modes:
+            row_counts: {remediation_transactions: 1, mutation_receipts: 1, mutation_entries: 1}
+            duplicate_enqueue: {error: nil, existing: true, action_id: unchanged, job_id: unchanged}
+            after_rebound_process_mutation: {network_execs: 2, network_authentications: 1}
     - id: AC-26
-      description: "Two workers/processes, duplicate signed jobs, panic, lost entry reply, missing result, queue reclaims and restart never invoke an entered engine twice. A receipt read cannot mint another permit."
+      description: >
+        Duplicate enqueue returns the existing action and a second claim of the
+        same job is record-only; a budget canceled before binding grants no
+        authority. Process death after entry, a lost entry reply, a rolled-back
+        entry insert, and a committed entry whose permit expired or was canceled
+        never invoke the engine, and a later apply on the same claim cannot
+        either. Recovery after the bound records the outcome as unknown, and an
+        entry lookup cannot mint another permit.
       priority: critical
       references_constraints: [C-13]
+      inputs:
+        fixture: newStoreFixture, a fresh DB with one approved remediation_requests row on rule mutation-fixture and a Store whose catalog and dependency readiness are set on (package-private); fixtureOperation for Coordinator/Operation
+        cases:
+          duplicate_enqueue_and_rebind:
+            test: TestMutationDurableClaims
+            steps: Store.Enqueue once, then 4 concurrent Enqueue for the same request; Dequeue, VerifyJob, BindClaim; json.Marshal(Claim); BindClaim again on the same job with a fresh budget; BindClaim with a random LeaseToken
+          canceled_budget:
+            test: TestMutationCanceledBudgetCannotBindAuthority
+            steps: MutationBudget from a job context canceled before BindClaim; BindClaim called with a different, live context
+          process_death_after_entry:
+            test: TestMutationProcessDeathAfterEntry
+            steps: the test re-execs itself (OPENWATCH_MUTATION_CRASH_CONFIG) with an 11s ceiling; the child's enter wrapper commits the real entry, writes marker "committed-before-engine" and calls os.Exit(23); the engine stub would write "engine-ran". The parent calls Store.ReconcileUnknown(limit 10) before end_ns, after end_ns plus 20ms, and once more
+          entry_reply_lost:
+            test: TestMutationEntryReplyLossCannotMintExecution
+            steps: enter wrapper commits the real entry, then returns a permit holding only its id, state "unknown" and sentinel "reply lost after committed entry"; Finish(nil); FreezeTerminal; ResolveEntry under budget.Record; newMutationFactory; a second Apply; FreezeTerminal; RecordFrozen
+          entry_insert_rolled_back:
+            test: TestMutationKnownEntryRollbackSpendsAttempt
+            steps: BEFORE INSERT trigger fixture_entry_failure on mutation_entries raises 'entry insert failure'; Apply; drop the trigger; Apply again; Finish(ErrPreEntryBusy); FreezeTerminal; RecordFrozen
+          committed_entry_expired_permit:
+            test: TestMutationCommittedEntryCannotSpendExpiredPermit
+            modes:
+              deadline: 11s ceiling; enter wrapper waits until the budget PreEntry bound plus 1ms after the real commit
+              canceled: enter wrapper cancels the caller context after the real commit
+            steps: Apply; Apply again with a live context; Finish(nil); FreezeTerminal; Finalize
+      expected_output:
+        duplicate_enqueue_and_rebind:
+          duplicate_enqueue: {error: nil, existing: true, action_id: same, job_id: same}
+          first_bind: {error: nil, record_only: false}
+          claim_json_marshal: error (Claim.MarshalJSON returns protectedmutation.ErrInvalid)
+          second_bind: {error: nil, record_only: true, budget_bounds: equal to the first claim's}
+          stale_lease_bind: non-nil error
+          row_counts: {mutation_actions: 1, mutation_claims: 1, job_queue: 1}
+        canceled_budget: {bind: error or record_only true, mutation_actions_start_ns: "NULL"}
+        process_death_after_entry:
+          child_exit_code: 23
+          marker_after_crash: committed-before-engine
+          rows_after_crash: {mutation_entries: 1, mutation_receipts: 0, active_entry_id: non-null}
+          reconcile_before_end_ns: {recorded: 0}
+          reconcile_after_end_ns: {recorded: 1}
+          receipt: {decision: progress_unknown, reason: recording_unknown, job_queue_status: failed, active_entry_id: non-null}
+          reconcile_again: {recorded: 0}
+          marker_after_recovery: committed-before-engine
+        entry_reply_lost:
+          apply: {error: errors.Is sentinel, engine_calls: 0}
+          finish_error: errors.Is sentinel
+          freeze_before_resolution: non-nil error
+          resolve_entry: {entry_state: committed}
+          new_mutation_factory: non-nil error
+          second_apply: {error: non-nil, engine_calls: 0}
+          receipt: {decision: progress_unknown, reason: recording_unknown, clear_hold: false}
+        entry_insert_rolled_back:
+          first_apply: {error: non-nil, engine_calls: 0}
+          apply_after_trigger_dropped: {error: non-nil, engine_calls: 0}
+          outcome_deferrable: false
+          receipt_decision: not_started
+        committed_entry_expired_permit:
+          apply_error: {deadline: context.DeadlineExceeded, canceled: context.Canceled}
+          engine_calls: 0
+          second_apply: {error: non-nil, engine_calls: 0}
+          finalize_error: nil
+          mutation_entries_for_action: 1
+          active_entry_id: non-null
     - id: AC-27
-      description: "Concurrent same-target rollbacks cannot both enter. Only the explicit request/host/rule target is used. Partial/error/raw rollback evidence remains. Zero reversible steps or failed restore never becomes rolled_back. Original apply journal is unchanged."
+      description: >
+        A second claim of the same rollback job is record-only and cannot enter
+        while the first runs. A rollback uses only its own request's retained
+        journal: another request on the same host, with the same or another
+        rule, cannot name it explicitly or reach it by implicit selection, and
+        the refusal leaves no action, job or intent. Native rollback mapping
+        keeps partial and error results with their raw engine record. A changed
+        or missing native target, or zero reversible steps, refuses before
+        entry, and a failed or stale restore never becomes rolled_back. The
+        original apply journal is unchanged.
       priority: critical
       references_constraints: [C-14]
+      inputs:
+        rollback_fixture: preparedRollback, an SSH fixture (networkMutation) apply for rule mutation-fixture finalized with a synthetic native SQLite record (one capturable step 0, pre_state data {value original}); a rollback Store.Enqueue with TargetTxnID set to that transaction; claim bound and Coordinator.Prepare run with prepareNative unless stated
+        cases:
+          concurrent_rollback_claims:
+            test: TestMutationConcurrentRollbackClaims
+            build_tag: openwatch_adapter_fixture
+            steps: a second BindClaim on the same rollback job with a fresh budget, and Prepare of that claim; the original Rollback blocks inside the engine, which returns {status partially_restored, evidence '{"fixture_partial":true}'} and error "synthetic restore stopped"; the duplicate Rollback runs while the original is blocked
+          native_return_flags:
+            test: TestMutationNativeRollbackReturnFlags
+            function: mapNativeRollbackReturn
+            raw: kensaapi.RollbackResult {step_index 3, mechanism fixture, detail "operator attention", source manual}
+            cases: [{success: true, partial: false}, {success: false, partial: false}, {success: true, partial: true}, {success: false, partial: true}, nil]
+          native_target_changes:
+            test: TestMutationNativeRollbackTargetChanges
+            build_tag: openwatch_adapter_fixture
+            modes:
+              file_loss: native SQLite file renamed to .moved after Prepare
+              changed_prestate: pre_states.state_json set to '{"value":"redirected"}' after Prepare
+              changed_prestate_before_capture: same edit with Prepare not running prepareNative; prepareNative called afterwards
+              zero_reversible: the target's pre_states rows deleted after Prepare
+          stale_rollback:
+            test: TestMutationStaleRollbackPreservesApply
+            build_tag: openwatch_adapter_fixture
+            modes:
+              restored: engine runs one command and returns {status rolled_back, evidence '{"restored":true}'}, nil error
+              partial_error: >-
+                engine returns {status partially_restored, evidence ' { "partial" : true } '}
+                and sentinel "restore incomplete"
+              stale_success: as restored, then credentials.username set to 'changed' after FreezeTerminal, before Finalize
+          staged_rollback_entry:
+            test: TestMutationStagedRollbackEntry
+            build_tag: openwatch_adapter_fixture
+            steps: the apply transaction is recorded with status staged; the rollback engine returns error "synthetic restore stopped"
+          json_integer_identity:
+            test: TestMutationJSONEvidencePreservesIntegerIdentity
+            function: equalJSON
+            pairs:
+              - '{"value":9007199254740992} vs {"value":9007199254740993}'
+              - '{ "value" : 9007199254740993 } (extra whitespace) vs {"value":9007199254740993}'
+          other_requests_target:
+            test: TestMutationRollbackRefusesAnotherRequestsTarget
+            build_tag: openwatch_adapter_fixture
+            setup: preparedRollback, then a second request on the same host in status executed, with rule mutation-fixture or other-fixture-rule
+            calls: [the owning request's explicit rollback as a control, the second request's rollback naming the first request's target, the second request's implicit rollback]
+      expected_output:
+        concurrent_rollback_claims:
+          second_bind: {error: nil, record_only: true}
+          duplicate_prepare: returns a non-nil record-only Operation
+          duplicate_rollback_error: non-nil
+          original_rollback: {error: non-nil, engine_calls: 1}
+          finalize_error: nil
+          mutation_entries_for_action: 1
+          apply_journal_row: to_jsonb of the source_journal_id row identical before and after
+        native_return_flags:
+          status: {success_only: rolled_back, neither: failed, success_and_partial: partially_restored, partial_only: partially_restored}
+          evidence: unmarshals to a kensaapi.RollbackResult DeepEqual to the raw input
+          err_when_not_success: equals raw.Detail ("operator attention")
+          nil_input: {result: nil, error: nil}
+        native_target_changes:
+          file_loss_changed_prestate_zero_reversible: {rollback_error: non-nil, engine_calls: 0, mutation_entries_for_action: 0}
+          changed_prestate_before_capture: {prepare_native_error: non-nil}
+        stale_rollback:
+          restored: {disposition: restored, request_after: rolled_back}
+          partial_error: {rollback_error: errors.Is sentinel, queue_status: failed, request_after: executed}
+          stale_success: {queue_status: failed, request_after: executed, disposition: stale_origin, clear_hold: false}
+          all_modes: {apply_journal_row: row_to_json bytes of the request's remediation_transactions row unchanged, engine_calls: 1}
+        staged_rollback_entry: {engine_calls: 1, mutation_entries_for_action: 1}
+        json_integer_identity: {distinct_large_integers_equal: false, whitespace_only_difference_equal: true}
+        other_requests_target: {control: Existing true, explicit: error, implicit: error, second_request_actions: 0, remediation_jobs: unchanged, queued_rollback_intents: unchanged, first_request_journal: unchanged}
     - id: AC-28
-      description: "Every writer/affected-row failure rolls back the entire terminal bundle. Identical retry and lost commit acknowledgment resolve from exact input and stored decision; conflicting retry refuses and never calls engine. Stale account/endpoint after freeze retains history, suppresses projection and commits the exact stale decision; matching replay ignores later edits."
+      description: >
+        Every writer and affected-row failure rolls back the entire terminal
+        bundle. Identical retry and lost commit acknowledgment resolve from
+        exact input and stored decision; conflicting retry refuses and never
+        calls the engine. A stale account or endpoint after freeze retains
+        history, records no projection and commits the exact stale decision;
+        matching replay ignores later edits.
       priority: critical
       references_constraints: [C-15]
+      inputs:
+        function: protectedmutation Store.Finalize, Store.RecordFrozen (recordFrozen), Store.ReconcileUnknown, Store.ClaimSignals and remediation.Service.RecordMutationWith
+        fixture: newStoreFixture on a fresh test database; request on rule mutation-fixture in status approved, enqueued as apply, claimed and entered; engine run stubbed per case; output frozen with FreezeTerminal
+        build_tag: openwatch_adapter_fixture for concurrency_fixture_test.go and terminal_matrix_fixture_test.go (mutationTerminalFixture, loopback SSH); recovery_test.go, terminal_test.go and writer_failure_test.go have none
+        cases:
+          concurrent_finalize: {test: TestMutationConcurrentTerminalReceipt, engine_result: two committed transactions, callers: 8 goroutines calling Finalize on the same claim and frozen input at once}
+          writer_failure_matrix:
+            test: TestMutationAtomicFailureMatrix
+            engine_result: two committed transactions, run once without (failed=false) and once with (failed=true) a synthetic semantic error
+            injection: BEFORE row trigger that raises an exception, or returns NULL (zero affected rows); the commit point is a DEFERRABLE INITIALLY DEFERRED constraint trigger on mutation_receipts, raise only
+            points: [remediation_transactions INSERT, mutation_submission_links INSERT, remediation_requests UPDATE, audit_events INSERT, job_queue UPDATE, mutation_receipts INSERT, mutation_host_heads UPDATE, commit, host_rule_state UPDATE (failed=false only), transactions INSERT (failed=false only), notifications INSERT (failed=true only)]
+            after_matrix: triggers dropped, Finalize called twice
+          receipt_insert_failure: {test: TestMutationTerminalAtomicFailure, engine_result: one partially_applied transaction plus error, injection: BEFORE INSERT trigger on mutation_receipts raising "injected receipt writer failure", after_failure: trigger dropped and Finalize retried}
+          journal_zero_rows: {test: TestMutationJournalRequiresAffectedRow, function: RecordMutationWith on a transaction whose Exec returns tag "INSERT 0 0" for INSERT INTO remediation_transactions, engine_result: one partially_applied transaction plus error}
+          lost_commit_reply: {test: TestMutationLostTerminalCommitReply, engine_result: two committed transactions plus semantic error, finalizer: real Finalize that commits then returns ErrRecordingUnknown; called through recordFrozen inside budget.Record}
+          record_frozen_retry: {test: TestMutationRecordOnlyAndSignals, engine_result: 'nil result, error "uncertain remote result"', calls: [RecordFrozen twice inside budget.Record, ClaimSignals, Consume on the permit and on a copy of it, ClaimSignals again]}
+          conflicting_retry: {test: TestMutationExpiredEntryRecovery, ceiling: 12s, engine_result: 'nil result, error "completion unavailable"', calls: [ReconcileUnknown before the budget End, ReconcileUnknown after it, Finalize with the original frozen input, Apply again, ReconcileUnknown again]}
+          stale_origin:
+            test: TestMutationStaleTerminalReplay
+            engine_result: one partially_applied transaction, evidence {"progress":true}, error "engine stopped after progress"
+            edits_after_freeze: {account: credentials.username set to changed, endpoint: hosts.port set to 23, aba: username set to changed then back to ops}
+            replay: username set to later, then Finalize with the same frozen input
+      expected_output:
+        concurrent_finalize: {errors: 0, fresh: 1, replayed: 7, receipt_digest: identical for all 8, mutation_receipts: 1, remediation_transactions: 2, remediation_executed_audit_rows: 2}
+        writer_failure_matrix:
+          finalize_error: non-nil at every injection point
+          snapshot_unchanged: [remediation_requests row, job_queue row, mutation_host_heads row, remediation_transactions, mutation_receipts, mutation_submission_links, host_rule_state, transactions, audit_events, notifications]
+          after_matrix: {first_finalize: succeeds, second_finalize: Replayed true with equal Decision(), snapshot_after_replay: unchanged}
+        receipt_insert_failure: {finalize_error: non-nil, remediation_transactions: 0, mutation_receipts: 0, request_status: executing, job_queue_status: processing, retry_after_drop: succeeds}
+        journal_zero_rows: {record_mutation_error: 'non-nil ("remediation: mutation journal row missing")'}
+        lost_commit_reply: {error: nil, result_replayed: true, finalizer_calls: 1, remediation_transactions: 2, mutation_receipts: 1}
+        record_frozen_retry: {second_record_frozen_replayed: true, first_claim_signals: true, consume: {permit: true, copy: false, emitted: 1}, second_claim_signals: false, engine_calls: 1}
+        conflicting_retry:
+          reconcile_before_end: {recorded: 0}
+          reconcile_after_end: {recorded: 1, receipt_decision: progress_unknown, receipt_reason: recording_unknown, host_hold_retained: true}
+          late_finalize: ErrTerminalConflict
+          apply_again: {error: non-nil, engine_calls: 1}
+          reconcile_again: {recorded: 0}
+        stale_origin:
+          decision: {disposition: stale_origin, origin_disposition: account_changed for account and aba / endpoint_changed for endpoint, request_after: partially_applied, project_current: false, clear_hold: false}
+          terminal_audit_outcome: failure (audit_events id uuid.NewSHA1(action_id, "terminal-audit"))
+          stored: {remediation_requests.status: partially_applied, remediation_transactions.phase_result: partially_applied, mutation_host_heads.active_entry_id: not null}
+          replay_after_later_edit: {replayed: true, receipt_digest: equal to the first, remediation_transactions_for_action: 1}
     - id: AC-29
-      description: "Grants, v2 HMAC fields, actor type, fixed target, atomic intent/queue/audit and duplicate behavior are checked. Legacy v1 and missing metadata cannot launch; existing settlements/proofs remain usable."
+      description: >
+        Grants, v2 HMAC fields, actor type, fixed target and duplicate behavior
+        are checked; an accepted enqueue records exactly one action, job and
+        queued intent, and a refused one records none. Legacy v1 and missing
+        metadata cannot launch, and rejecting an entered job keeps its verified
+        claim and host hold. The store refuses enqueue while the reviewed
+        catalog or its dependencies are unavailable, and the API answers 503
+        when no protected mutation store is bound.
       priority: critical
       references_constraints: [C-16]
+      inputs:
+        signing: mutationjob.Marshal / mutationjob.Verify, domain "openwatch-remediation-v2\x00", envelope version 2 with 10 fields
+        build_tag: openwatch_adapter_fixture for enqueue_retry_fixture_test.go, api_mutation_fixture_test.go and api_rollback_retry_fixture_test.go
+        cases:
+          v2_payload: {test: TestMutationJobV2, key: 32 x 0x42, payload: 'Apply, rule_id rule-fixture, actor api_key with a UUID', fields_set_to_changed: [action_id, request_id, host_id, rule_id, actor_id, actor_type, kind], other_tampering: [duplicate action_id key, '"version":2 changed to "version":1', verify with key 32 x 0x41], rollback: Kind Rollback with TargetTxnID set and then uuid.Nil}
+          independent_vectors: {test: TestMutationJobIndependentVectors, file: internal/mutationjob/testdata/v2_vectors.json, vectors: [apply/system, apply/user, rollback/api_key, rollback/system], removal: each envelope field removed in turn}
+          catalog_gate: {tests: [TestMutationProductionCatalogUnavailable, TestMutationDependencyCannotBeImpliedByCatalog], function: Store.Enqueue apply with system actor, store_states: [catalogReady and dependencyReady both false, catalogReady true only]}
+          legacy_job: {test: TestMutationLegacyJobRefusesWithoutTrustingTarget, job: 'queue.Enqueue "remediation" {version: 1, host_id: random, request_id: the approved request}', calls: [VerifyJob, RejectJob(ErrInvalid)]}
+          linked_invalid_payload: {test: TestMutationRejectedLinkedJobIsRecordOnly, job: 'a v2 apply job dequeued with payload replaced by {}', calls: [VerifyJob, RejectJob(ErrInvalid)]}
+          entered_invalid_payload: {test: TestMutationRejectedEnteredJobPreservesHold, job: an entered apply whose engine returned an error, call: 'RejectJob(ErrInvalid) with payload {}'}
+          rollback_implicit_retry: {test: TestMutationRollbackImplicitRetry, fixture: preparedRollback with a retained committed or staged journal, calls: explicit-target Enqueue; 3 implicit (TargetTxnID nil); implicit with a user actor; explicit with a random target}
+          concurrent_implicit_rollback: {test: TestMutationConcurrentRollbackImplicitEnqueue, fixture: mutationTerminalFixture finalized, callers: 2 implicit rollback Enqueue calls held behind a FOR UPDATE on remediation_requests and then released}
+          rollback_lock_order: {test: TestMutationRollbackRetryLocksQueueBeforeRequest, setup: existing rollback job_queue row locked FOR UPDATE elsewhere, calls: [implicit rollback Enqueue, remediation_requests FOR UPDATE NOWAIT from another transaction while it waits]}
+          api_execute: {test: TestAPIMutationV2EnqueueAndDuplicate, endpoint: 'POST /api/v1/remediation/requests/{id}:execute on an approved request', callers: 'viewer once, security_admin twice, then GET /api/v1/remediation/requests/{id} as viewer'}
+          api_unavailable: {test: TestAPIMutationRefusesUnavailableProductionCatalog, server: freshAPIServer with no mutation store bound, calls: ':execute on approved and :rollback on staged as security_admin'}
+          api_rollback_lost_response: {test: TestAPIMutationRollbackLostResponseRetry, fixture: one protected synthetic apply recorded over loopback SSH, calls: 'viewer :rollback; security_admin :rollback with the response discarded after the server answers; 6 concurrent security_admin retries; one admin call'}
+          worker_legacy: {test: TestProtectedMutationWorkerRejectsLegacy, function: ProtectedRemediationWorker.ProcessMutation, store: protectedmutation.New with the ProductionCatalog binding, job: legacy MarshalRemediationJob execute payload signed with the queue key, executor: Kensa remediate/rollback stubs counting calls}
+      expected_output:
+        v2_payload: {roundtrip: equal payload, every_tamper: Verify error, rollback_with_target: round-trips unchanged, rollback_without_target: Marshal error}
+        independent_vectors: {verify: accepted, signed_bytes_and_sha256: equal to bytes_hex and sha256, remarshal: byte-identical envelope, any_field_removed: Verify error}
+        catalog_gate: {neither_ready: ErrCatalogUnavailable with mutation_actions 0, catalog_only: ErrDependencyUnavailable}
+        legacy_job: {verify: error, job_queue_status: failed, request_status: approved, mutation_actions: 0, credprotect_submissions: 0}
+        linked_invalid_payload: {verify: error, claim_verification: rejected, job_queue_status: failed, receipt_decision: not_started, mutation_entries: 0}
+        entered_invalid_payload: {reject_error: nil, job_queue_status: processing, claim_verification: verified, host_hold_retained: true, mutation_receipts: 0}
+        rollback_implicit_retry: {explicit: Existing true, implicit_x3: Existing true with the same action_id and job_id, different_actor: ErrTerminalConflict, foreign_target: error, job_payload: unchanged, rollback_actions: 1, remediation_jobs: 2, rolled_back_queued_intents: 1}
+        concurrent_implicit_rollback: {lock_waiters: 2, errors: 0, results: 2 with one Existing false and the same ids, target_txn_id: first committed apply transaction TxnID, rollback_actions: 1, queued_intents: 1, mutation_entries: 1, mutation_receipts: 1}
+        rollback_lock_order: {enqueue_waits_on: 'SELECT id FROM job_queue WHERE id=$1 FOR UPDATE', request_nowait_lock: acquired, enqueue_after_release: nil error}
+        api_execute:
+          viewer: 403
+          security_admin: '202 {status: queued} both times, same job_id'
+          payload: {request_id: the request, actor_type: user, actor_id: security_admin user id, action_id: non-nil, target_txn_id: nil}
+          counts: {mutation_actions: 1, remediation_jobs: 1, remediation_executed_queued_intents: 1}
+          get_protected_mutation: {keys: 7, disposition: queued}
+          get_body_excludes: [source_pin, submission_id, fingerprint, native_bytes, owner_pid]
+        api_unavailable: {execute: 503, rollback: 503, remediation_jobs: 0, mutation_actions: 0}
+        api_rollback_lost_response:
+          viewer: 403
+          lost_first_call: server answered 202; stored payload verifies with target_txn_id, action_id and actor_id of security_admin
+          retries: '6 x 202 {status: queued} with the original job_id'
+          admin: 409
+          counts: {rollback_actions: 1, remediation_jobs: 2, rolled_back_queued_intents: 1, mutation_entries: 1, payload_unchanged: true, ssh_execs: 2, ssh_authentications: 1}
+        worker_legacy: {foreign_executor: NewProtectedRemediationWorker error, job_queue_status: failed, mutation_actions: 0, engine_calls: 0}
     - id: AC-30
-      description: "Actual stored summaries keep failed/unknown/not_recorded distinct. Cancellation cannot erase not_recorded. Existing NULL is unknown. Safe 409/503 and unchanged free-core grants leak no raw evidence, native owner, fingerprint or submission IDs. Stale disposition/primary and origin reasons come from the committed decision even when rollback keeps an older executed/staged lifecycle."
+      description: >
+        Stored summaries keep completed, failed and not_recorded distinct, and
+        cancellation cannot erase not_recorded. An existing NULL is unknown. The
+        request read and list expose only the seven closed summary keys, and
+        they, the 409 refusal and the 503 refusal carry none of the mutation's
+        stored internals: submission, claim, lease and entry identities, the
+        native owner, the source and engine pins, or the journal's raw evidence.
+        Free-core grants are unchanged: a viewer reads and lists requests.
       priority: critical
       references_constraints: [C-17]
+      inputs:
+        test: TestMutationStoredSafeSummary
+        function: remediation.Service.Get and Service.ListRequests, reading protected_mutation through mutationSummarySQL and parseMutationSummary
+        fixture: newStoreFixture on a fresh test database; one approved request on rule mutation-fixture; fixtureOperation enqueues and claims an apply
+        engine_result: nil result, error errors.Join(owssh.ErrNotRecorded, context.Canceled)
+        checkpoints:
+          before_action: request row with protected_mutation NULL and no mutation action
+          queued: after enqueue and claim, before Apply (no mutation_entries row)
+          in_progress: after Apply (entry exists, no receipt)
+          terminal: after Finish, FreezeTerminal and Finalize
+        http:
+          test: TestAPIMutationSummaryLeaksNoInternals
+          build_tag: openwatch_adapter_fixture
+          fixture: protectedApplyAPIFixture, one protected synthetic apply recorded over loopback SSH
+          modes: {completed: AdapterFixtureMutationComplete, failed: AdapterFixtureMutationPartialError}
+          internals: every stored value of 8 or more characters among credprotect_submissions id, owner_machine and owner_start; the action's submission-link submission, profile and evidence ids; its source_pin, engine_pin and engine_module_sum; its entry id, claim_id and lease_token; its receipt lease_token; and the journal's evidence text and keys
+          calls: [viewer GET the request, viewer GET the list, 'security_admin POST :execute', 'security_admin POST :rollback after the mutation store is unbound']
+      expected_output:
+        before_action: {protected_mutation: nil}
+        queued: {disposition: queued}
+        in_progress: {disposition: in_progress}
+        terminal: {disposition: not_recorded, reason: not_recorded, unresolved: true}
+        list_matches_get: ListRequests returns 1 item whose protected_mutation equals Get's
+        http:
+          completed: {request_status: executed, disposition: completed}
+          failed: {request_status: failed, disposition: failed}
+          summary_keys: [disposition, kind, origin_disposition, progress, reason, unresolved, version]
+          viewer_read_and_list: 200
+          execute_on_terminal: 409
+          rollback_without_store: 503 in completed mode
+          internals_collected: at least 5
+          internals_in_any_body: none
