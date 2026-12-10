@@ -60,20 +60,44 @@ type visibilityKernel struct {
 	owner  Owner
 }
 
+// Container start and the test body have separate budgets. Under load a bare
+// docker run has taken 7 to 27 s before the container runs anything, and one
+// shared 45 s budget let a slow start consume the body's time: run 8 failed
+// with EOF and no output at 45.98 s. The body keeps its 45 s once the helper
+// is ready.
+var (
+	visibilityDocker        = "docker"
+	visibilityStartupBudget = 120 * time.Second
+	visibilityBodyBudget    = 45 * time.Second
+)
+
 func startVisibilityKernel(t *testing.T, mode string) *visibilityKernel {
+	t.Helper()
+	k, err := startVisibilityKernelE(t, mode)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return k
+}
+
+// startVisibilityKernelE starts the helper container and waits for its ready
+// line. A startup failure reports how long it waited, whether docker created
+// the container, and the container's state, so a slow start can be told apart
+// from a helper that started and failed.
+func startVisibilityKernelE(t *testing.T, mode string) (*visibilityKernel, error) {
 	t.Helper()
 	dir := t.TempDir()
 	machine := filepath.Join(dir, "machine-id")
 	if err := os.WriteFile(machine, []byte("00112233445566778899aabbccddeeff\n"), 0o644); err != nil {
-		t.Fatal(err)
+		return nil, err
 	}
 	binary, err := os.Executable()
 	if err != nil {
-		t.Fatal(err)
+		return nil, err
 	}
 	cidfile := filepath.Join(dir, "cid")
-	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
-	run := exec.CommandContext(ctx, "docker", "run", "--rm", "-i", "--network=none",
+	ctx, cancel := context.WithCancel(context.Background())
+	run := exec.CommandContext(ctx, visibilityDocker, "run", "--rm", "-i", "--network=none",
 		"--label=openwatch.test=credprotect-visibility", "--cidfile", cidfile,
 		"--cap-add=SYS_ADMIN", "--cap-drop=SYS_PTRACE", "--security-opt=apparmor=unconfined",
 		"--mount", "type=bind,source="+binary+",target=/visibility.test,readonly",
@@ -83,25 +107,43 @@ func startVisibilityKernel(t *testing.T, mode string) *visibilityKernel {
 	input, err := run.StdinPipe()
 	if err != nil {
 		cancel()
-		t.Fatal(err)
+		return nil, err
 	}
 	output, err := run.StdoutPipe()
 	if err != nil {
 		cancel()
-		t.Fatal(err)
+		return nil, err
 	}
 	stderr := &bytes.Buffer{}
 	run.Stderr = stderr
+	started := time.Now()
+	startup := time.AfterFunc(visibilityStartupBudget, cancel)
 	if err := run.Start(); err != nil {
+		startup.Stop()
 		cancel()
-		t.Fatal(err)
+		return nil, err
+	}
+	containerState := func() string {
+		b, err := os.ReadFile(cidfile)
+		if err != nil || len(bytes.TrimSpace(b)) == 0 {
+			return "cidfile absent: docker had not created the container"
+		}
+		cid := strings.TrimSpace(string(b))
+		inspectCtx, stop := context.WithTimeout(context.Background(), 10*time.Second)
+		defer stop()
+		state, err := exec.CommandContext(inspectCtx, visibilityDocker, "inspect", "--format",
+			"{{.State.Status}} exit={{.State.ExitCode}} started={{.State.StartedAt}} error={{.State.Error}}", cid).CombinedOutput()
+		if err != nil {
+			return "cidfile present, container " + cid + " not inspectable: " + strings.TrimSpace(string(state))
+		}
+		return "cidfile present, container " + cid + ": " + strings.TrimSpace(string(state))
 	}
 	t.Cleanup(func() {
 		_ = input.Close()
 		if b, err := os.ReadFile(cidfile); err == nil {
 			cleanupCtx, stop := context.WithTimeout(context.Background(), 10*time.Second)
 			defer stop()
-			_ = exec.CommandContext(cleanupCtx, "docker", "rm", "-f", strings.TrimSpace(string(b))).Run()
+			_ = exec.CommandContext(cleanupCtx, visibilityDocker, "rm", "-f", strings.TrimSpace(string(b))).Run()
 		}
 		cancel()
 		_ = run.Wait()
@@ -109,18 +151,28 @@ func startVisibilityKernel(t *testing.T, mode string) *visibilityKernel {
 	k := &visibilityKernel{input: input, output: json.NewDecoder(output)}
 	var ready visibilityReply
 	if err := k.output.Decode(&ready); err != nil {
+		startup.Stop()
+		elapsed := time.Since(started).Round(10 * time.Millisecond)
+		state := containerState()
 		remaining, _ := io.ReadAll(io.MultiReader(k.output.Buffered(), output))
+		cancel()
 		_ = run.Wait()
-		t.Fatalf("visibility helper startup: %v: %s %s", err, stderr, remaining)
+		return nil, fmt.Errorf("visibility helper startup: %v after %v (startup budget %v); %s; stderr=%q stdout=%q",
+			err, elapsed, visibilityStartupBudget, state, stderr, remaining)
 	}
+	// The body's budget starts now, so a slow start cannot spend it.
+	if !startup.Stop() {
+		return nil, fmt.Errorf("visibility helper startup budget %v ran out as it became ready", visibilityStartupBudget)
+	}
+	time.AfterFunc(visibilityBodyBudget, cancel)
 	if ready.Error != "" {
-		t.Fatal(ready.Error)
+		return nil, errors.New(ready.Error)
 	}
 	k.owner = ready.Owner
 	if !k.owner.identityComplete() || !k.owner.sameDomain(ready.Observer) {
-		t.Fatalf("invalid fixture domain: %+v", ready)
+		return nil, fmt.Errorf("invalid fixture domain: %+v", ready)
 	}
-	return k
+	return k, nil
 }
 
 func (k *visibilityKernel) call(c visibilityCommand) (visibilityReply, error) {
