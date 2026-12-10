@@ -8,7 +8,30 @@ spec:
   # bugs/OW-056, reproduced 2026-09-19). Founder decision 2026-09-19: the
   # registry is the intent. viewer and ops_lead lose the export route and
   # keep the list. AC-16 is new; C-08 and AC-13 say audit:export.
-  version: "1.5.0"
+  #
+  # Version 1.6.0 (was 1.5.0). Minor: a JSON export whose filter matches no
+  # event returns the empty array [], never the literal null (CP
+  # bugs/OW-OW-166, tracker OW-88). AC-13 is narrowed to the JSON body's
+  # top-level array and carries concrete inputs and expected_output. AC-18
+  # is new: an empty CSV export keeps its header row. AC-19 carries the
+  # CSV, resource-filter and anonymous outcomes AC-13 held through 1.5.0,
+  # unchanged.
+  #
+  # The same 1.6.0 also gives every criterion concrete inputs and
+  # expected_output (OW-81). Criteria that held more than one outcome are
+  # split; each new outcome takes a new id from AC-20 on, and no id is
+  # renumbered. C-02's last clause now states the behavior the handler has
+  # always had for a cursor that is not the compound form.
+  #
+  # The backfill exposed four gaps, all fixed under the same unpublished
+  # 1.6.0. C-04 states the lower bound: limit=0 panicked the handler (CP
+  # bugs/OW-OW-180, AC-32). C-05 says detail is present only when the
+  # event recorded one, as the contract always had it (AC-33), and that
+  # redactions is [] rather than null when nothing was scrubbed (CP
+  # bugs/OW-OW-181, AC-34). C-02 says next_cursor is null when no more
+  # events follow, including on an exactly full last page (CP
+  # bugs/OW-OW-182, AC-08 case exactly_full, AC-35).
+  version: "1.6.0"
   status: approved
   tier: 2
 
@@ -23,15 +46,16 @@ spec:
 
   objective:
     summary: >
-      Make audit-as-API real: events are queryable from any authenticated
-      caller via the API surface, not via direct DB access.
+      Make audit-as-API real: events are queryable through the API by a
+      caller holding audit:read, and exportable by a caller holding
+      audit:export, not via direct DB access.
     scope:
       includes:
         - Cursor pagination (occurred_at DESC)
-        - "Filters: action, correlation_id, actor_type, since, until"
+        - "Filters: action, correlation_id, actor_type, resource_type, resource_id, since, until"
+        - "Export of the filtered trail as CSV or JSON (C-08, v1.3.0)"
       excludes:
         - Full DSL query (Stage 2)
-        - Export endpoints
 
   constraints:
     - id: C-01
@@ -39,7 +63,7 @@ spec:
       type: technical
       enforcement: error
     - id: C-02
-      description: 'Default sort MUST be occurred_at DESC, id DESC (stable tiebreak). v1.3.1 — the cursor MUST be the matching COMPOUND keyset "<RFC3339Nano occurred_at>|<id>", and the next-page predicate MUST be the row-value (occurred_at, id) < ($cursor_ts, $cursor_id) so a row sharing the boundary occurred_at is not dropped (a timestamp-only cursor with occurred_at < $cursor silently skipped boundary-tie rows). A legacy timestamp-only cursor (no "|") is rejected rather than degrading to the lossy predicate'
+      description: 'Default sort MUST be occurred_at DESC, id DESC (stable tiebreak). v1.3.1: the cursor MUST be the matching COMPOUND keyset "<RFC3339Nano occurred_at>|<id>", and the next-page predicate MUST be the row-value (occurred_at, id) < ($cursor_ts, $cursor_id) so a row sharing the boundary occurred_at is not dropped (a timestamp-only cursor with occurred_at < $cursor silently skipped boundary-tie rows). v1.6.0 wording: a cursor that does not parse as that compound form, such as a legacy timestamp-only cursor (no "|"), is not applied, so the request returns the page it returns with no cursor and never a page cut by the lossy timestamp-only predicate. Through 1.5.0 this clause said such a cursor is "rejected"; the handler has never answered it with an error, and parseAuditCursor documents the same not-applied behavior. v1.6.0: next_cursor is a string only when at least one more matching event follows the page, and JSON null otherwise, including when the page exactly fills the limit; the cursor format is unchanged. Through 1.5.0 the handler emitted a cursor whenever the page filled the limit, so an exactly full last page carried a cursor that led to an empty page (CP bugs/OW-OW-182).'
       type: technical
       enforcement: error
     - id: C-03
@@ -47,11 +71,11 @@ spec:
       type: technical
       enforcement: error
     - id: C-04
-      description: limit > 200 returns 400 pagination.limit_exceeded
+      description: 'A limit outside 1 to 200 returns 400 pagination.limit_exceeded with human_message "limit must be between 1 and 200", before any query runs. v1.6.0: the lower bound is new (CP bugs/OW-OW-180). Through 1.5.0 this constraint named only limit > 200, the handler accepted limit=0, and a request with limit=0 panicked the handler and closed the connection with no response. The contract has always declared minimum 1 for this parameter.'
       type: technical
       enforcement: error
     - id: C-05
-      description: Each item MUST include id, correlation_id, action, severity, actor_type, occurred_at, recorded_at, detail (redacted), redactions
+      description: 'Each item MUST include id, correlation_id, action, severity, actor_type, occurred_at, recorded_at and redactions, and detail (redacted), when the event recorded one. An event with no recorded detail omits the detail key; the contract does not list detail as required. redactions is always a JSON array, [] when the writer scrubbed nothing, as the contract declares it a non-nullable array. v1.6.0: through 1.5.0 this constraint listed detail unconditionally, which neither the contract nor the handler ever promised (reported with OW-88); and the handler sent redactions as null for an event with nothing scrubbed (CP bugs/OW-OW-181).'
       type: technical
       enforcement: error
     - id: C-06
@@ -69,81 +93,1562 @@ spec:
 
   acceptance_criteria:
     - id: AC-01
-      description: GET /audit/events (no params) returns 200 with up to 50 newest events ordered by occurred_at DESC.
+      description: >
+        v1.6.0 concrete form. GET /api/v1/audit/events (getAuditEvents) with
+        no query parameters, called by an auditor, returns 200 with an
+        AuditEventsPage whose items are the newest events, at most 50
+        (the default limit), ordered by occurred_at descending and then by
+        id descending for events that share an instant.
       priority: critical
       references_constraints: [C-01, C-02, C-03]
+      inputs:
+        operation: getAuditEvents
+        request:
+          method: GET
+          path: /api/v1/audit/events
+          query: none
+          credentials: openwatch_session cookie of the seeded auditor fixture user
+        caller:
+          role: auditor
+          permission: audit:read
+        cases:
+          three_events:
+            stored_events:
+              - id: "00000000-0000-7000-8000-000000000101"
+                occurred_at: "2026-02-01T10:00:00Z"
+              - id: "00000000-0000-7000-8000-000000000102"
+                occurred_at: "2026-02-01T11:00:00Z"
+              - id: "00000000-0000-7000-8000-000000000103"
+                occurred_at: "2026-02-01T11:00:00Z"
+            expected_count: 3
+            expected_ids_in_order:
+              - "00000000-0000-7000-8000-000000000103"
+              - "00000000-0000-7000-8000-000000000102"
+              - "00000000-0000-7000-8000-000000000101"
+          sixty_events:
+            stored_events:
+              count: 60
+              id: "00000000-0000-7000-8000-000000001NNN for N from 001 to 060"
+              occurred_at: "2026-02-01T00:00:00Z plus N minutes"
+            expected_count: 50
+            expected_ids_in_order: "fixtures 060 down to 011, one per item"
+      expected_output:
+        status: 200
+        schema: AuditEventsPage
+        content_type: application/json
+        body:
+          items:
+            count: $expected_count
+            ids_in_order: $expected_ids_in_order
     - id: AC-02
-      description: ?limit=10 returns at most 10 events.
+      description: >
+        v1.6.0 concrete form. GET /api/v1/audit/events?limit=N
+        (getAuditEvents) returns 200 with the newest min(N, matching)
+        events, newest first. limit=200, the maximum, is accepted.
       priority: high
+      references_constraints: [C-03]
+      inputs:
+        operation: getAuditEvents
+        request:
+          method: GET
+          path: /api/v1/audit/events
+          query:
+            limit: $limit
+          credentials: openwatch_session cookie of the seeded auditor fixture user
+        caller:
+          role: auditor
+          permission: audit:read
+        stored_events:
+          count: 15
+          id: "00000000-0000-7000-8000-0000000002NN for NN from 01 to 15"
+          occurred_at: "2026-02-02T00:00:00Z plus NN minutes"
+        cases:
+          limit_10:
+            limit: 10
+            expected_count: 10
+            expected_ids_in_order: "fixtures 215 down to 206"
+          limit_200:
+            limit: 200
+            expected_count: 15
+            expected_ids_in_order: "fixtures 215 down to 201"
+      expected_output:
+        status: 200
+        schema: AuditEventsPage
+        content_type: application/json
+        body:
+          items:
+            count: $expected_count
+            ids_in_order: $expected_ids_in_order
     - id: AC-03
-      description: ?limit=500 returns 400 with error.code="pagination.limit_exceeded".
+      description: >
+        v1.6.0 concrete form. GET /api/v1/audit/events with a limit above
+        200 (getAuditEvents) returns 400 with the canonical error envelope:
+        error.code "pagination.limit_exceeded", error.fault "client",
+        error.retryable false, and no items.
       priority: high
       references_constraints: [C-04]
+      inputs:
+        operation: getAuditEvents
+        request:
+          method: GET
+          path: /api/v1/audit/events
+          query:
+            limit: $limit
+          credentials: openwatch_session cookie of the seeded auditor fixture user
+        caller:
+          role: auditor
+          permission: audit:read
+        cases:
+          limit_201:
+            limit: 201
+          limit_500:
+            limit: 500
+      expected_output:
+        status: 400
+        schema: ErrorEnvelope
+        content_type: application/json
+        body:
+          error:
+            code: pagination.limit_exceeded
+            fault: client
+            retryable: false
+        absent:
+          - items
     - id: AC-04
-      description: ?action=auth.login.success returns only events with that action.
+      description: >
+        v1.6.0 concrete form. GET /api/v1/audit/events?action=<a>
+        (getAuditEvents) returns 200 with exactly the stored events whose
+        action is <a>, newest first.
       priority: critical
+      references_constraints: [C-02]
+      inputs:
+        operation: getAuditEvents
+        request:
+          method: GET
+          path: /api/v1/audit/events
+          query:
+            action: fixture.filter.match
+          credentials: openwatch_session cookie of the seeded auditor fixture user
+        caller:
+          role: auditor
+          permission: audit:read
+        stored_events:
+          - id: "00000000-0000-7000-8000-000000000401"
+            action: fixture.filter.match
+            occurred_at: "2026-05-01T00:01:00Z"
+          - id: "00000000-0000-7000-8000-000000000402"
+            action: fixture.filter.match
+            occurred_at: "2026-05-01T00:02:00Z"
+          - id: "00000000-0000-7000-8000-000000000403"
+            action: fixture.filter.other
+            occurred_at: "2026-05-01T00:03:00Z"
+      expected_output:
+        status: 200
+        schema: AuditEventsPage
+        content_type: application/json
+        body:
+          items:
+            ids_in_order:
+              - "00000000-0000-7000-8000-000000000402"
+              - "00000000-0000-7000-8000-000000000401"
     - id: AC-05
-      description: ?correlation_id=<id> returns only events with that correlation_id.
+      description: >
+        v1.6.0 concrete form. GET /api/v1/audit/events?correlation_id=<c>
+        (getAuditEvents) returns 200 with exactly the stored events whose
+        correlation_id is <c>, newest first.
       priority: critical
+      references_constraints: [C-02]
+      inputs:
+        operation: getAuditEvents
+        request:
+          method: GET
+          path: /api/v1/audit/events
+          query:
+            correlation_id: fixture-corr-x
+          credentials: openwatch_session cookie of the seeded auditor fixture user
+        caller:
+          role: auditor
+          permission: audit:read
+        stored_events:
+          - id: "00000000-0000-7000-8000-000000000501"
+            correlation_id: fixture-corr-x
+            occurred_at: "2026-05-02T00:01:00Z"
+          - id: "00000000-0000-7000-8000-000000000502"
+            correlation_id: fixture-corr-x
+            occurred_at: "2026-05-02T00:02:00Z"
+          - id: "00000000-0000-7000-8000-000000000503"
+            correlation_id: fixture-corr-y
+            occurred_at: "2026-05-02T00:03:00Z"
+      expected_output:
+        status: 200
+        schema: AuditEventsPage
+        content_type: application/json
+        body:
+          items:
+            ids_in_order:
+              - "00000000-0000-7000-8000-000000000502"
+              - "00000000-0000-7000-8000-000000000501"
     - id: AC-06
-      description: ?since and ?until filter the window inclusively on since and exclusively on until.
-      priority: high
-    - id: AC-07
-      description: When >limit events match, response includes non-null next_cursor; follow-up call returns next page with no overlap.
-      priority: high
-    - id: AC-08
-      description: When page contains last matching rows, next_cursor is null.
-      priority: high
-    - id: AC-09
-      description: Each item carries id, correlation_id, action, severity, actor_type, occurred_at, recorded_at, detail, redactions.
-      priority: critical
-      references_constraints: [C-05]
-    - id: AC-10
-      description: Stored detail with redacted fields shows "<REDACTED>" placeholders; redactions lists scrubbed names.
-      priority: critical
-    - id: AC-11
-      description: GET /audit/events with no session/credential (anonymous) returns 401 auth.required and no event body — the deny path runs before any query. A caller holding audit:read returns 200. (A role lacking audit:read is denied by the same auth.EnforcePermission mechanism, covered generically by system-rbac.)
-      priority: critical
-      references_constraints: [C-06]
-    - id: AC-12
-      description: 'v1.2.0 — For a seeded audit event with action=host.created, actor_label="alice@example.com", resource_type="host", resource_id=<host uuid>, GET /audit/events returns that item with message="alice@example.com created a host" and actor_label="alice@example.com". GET /audit/events?resource_type=host&resource_id=<that uuid> returns only events for that resource (the seeded one present; an event for a different resource_id absent). The message is never the raw dotted action code.'
-      priority: high
-      references_constraints: [C-07]
-    - id: AC-13
-      description: 'v1.3.0 — GET /api/v1/audit/events/export (default csv) returns 200 with Content-Type text/csv and a Content-Disposition attachment; the body has the header row occurred_at,action,message,... and a data row whose message cell is the readable sentence (e.g. "alice@example.com created a host"), not the raw action code. ?format=json returns Content-Type application/json with the AuditEvent array. The resource_type/resource_id filters scope the export to one resource. An anonymous caller is denied (401/403) before any export. v1.4.0: the caller in this criterion holds audit:export (auditor).'
-      priority: high
-      references_constraints: [C-08]
-    - id: AC-14
-      description: 'v1.3.1 — csvSafe prefixes a single quote to any string beginning with =, +, -, @, tab, or CR and leaves other strings (and empty) unchanged. A CSV export of an audit event whose actor_label begins with "=" (a formula-injection attempt) writes the neutralized cell (prefixed with a quote), never a bare cell starting with the formula character. Behavioral test of csvSafe + an export integration assertion.'
-      priority: high
-      references_constraints: [C-08]
-    - id: AC-15
-      description: 'v1.3.1 — GET /api/v1/audit/events cursor pagination does NOT drop rows sharing the boundary occurred_at. Seeding four events at one identical instant and paging with limit=2 returns all four distinct ids across pages, none lost or duplicated. The emitted next_cursor is the compound "<ts>|<id>" form.'
+      description: >
+        v1.6.0 concrete form. GET /api/v1/audit/events?since=<s>&until=<u>
+        (getAuditEvents) returns 200 with exactly the stored events whose
+        occurred_at is at or after <s> and before <u>: an event at <s> is
+        included and an event at <u> is not.
       priority: high
       references_constraints: [C-02]
-    - id: AC-16
+      inputs:
+        operation: getAuditEvents
+        request:
+          method: GET
+          path: /api/v1/audit/events
+          query:
+            since: "2026-05-03T01:00:00Z"
+            until: "2026-05-03T03:00:00Z"
+          credentials: openwatch_session cookie of the seeded auditor fixture user
+        caller:
+          role: auditor
+          permission: audit:read
+        stored_events:
+          - id: "00000000-0000-7000-8000-000000000601"
+            occurred_at: "2026-05-03T00:00:00Z"
+          - id: "00000000-0000-7000-8000-000000000602"
+            occurred_at: "2026-05-03T01:00:00Z"
+          - id: "00000000-0000-7000-8000-000000000603"
+            occurred_at: "2026-05-03T02:00:00Z"
+          - id: "00000000-0000-7000-8000-000000000604"
+            occurred_at: "2026-05-03T03:00:00Z"
+      expected_output:
+        status: 200
+        schema: AuditEventsPage
+        content_type: application/json
+        body:
+          items:
+            ids_in_order:
+              - "00000000-0000-7000-8000-000000000603"
+              - "00000000-0000-7000-8000-000000000602"
+    - id: AC-07
       description: >
-        v1.4.0 — Export is gated on audit:export independently of reading.
-        A caller whose role grants audit:read but not audit:export
-        (ops_lead) gets 403 authz.permission_denied with
-        detail.required_permission audit:export from GET
-        /api/v1/audit/events/export and 200 from GET /api/v1/audit/events;
-        a caller whose role grants audit:export (auditor) gets 200 from
-        both. The contract's x-required-permission for the export operation
-        is audit:export, so system-rbac AC-18 binds the handler to that
-        constant.
+        v1.6.0 concrete form. When more events match than the limit,
+        GET /api/v1/audit/events (getAuditEvents) returns the newest page
+        with a string next_cursor, and a follow-up request with that cursor
+        returns the following events with no overlap.
+      priority: high
+      references_constraints: [C-02]
+      inputs:
+        operation: getAuditEvents
+        request:
+          method: GET
+          path: /api/v1/audit/events
+          query:
+            limit: 3
+          credentials: openwatch_session cookie of the seeded auditor fixture user
+        caller:
+          role: auditor
+          permission: audit:read
+        stored_events:
+          - id: "00000000-0000-7000-8000-000000000701"
+            occurred_at: "2026-03-01T00:01:00Z"
+          - id: "00000000-0000-7000-8000-000000000702"
+            occurred_at: "2026-03-01T00:02:00Z"
+          - id: "00000000-0000-7000-8000-000000000703"
+            occurred_at: "2026-03-01T00:03:00Z"
+          - id: "00000000-0000-7000-8000-000000000704"
+            occurred_at: "2026-03-01T00:04:00Z"
+          - id: "00000000-0000-7000-8000-000000000705"
+            occurred_at: "2026-03-01T00:05:00Z"
+      expected_output:
+        status: 200
+        schema: AuditEventsPage
+        content_type: application/json
+        body:
+          items:
+            ids_in_order:
+              - "00000000-0000-7000-8000-000000000705"
+              - "00000000-0000-7000-8000-000000000704"
+              - "00000000-0000-7000-8000-000000000703"
+          next_cursor:
+            json_type: string
+        then:
+          request:
+            method: GET
+            path: /api/v1/audit/events
+            query:
+              limit: 3
+              cursor: $response.body.next_cursor
+          status: 200
+          schema: AuditEventsPage
+          body:
+            items:
+              ids_in_order:
+                - "00000000-0000-7000-8000-000000000702"
+                - "00000000-0000-7000-8000-000000000701"
+    - id: AC-08
+      description: >
+        v1.6.0 concrete form. When the page holds the last matching
+        events, GET /api/v1/audit/events (getAuditEvents) returns them
+        with the required next_cursor key present and JSON null. That
+        holds when the page holds fewer events than the limit and, since
+        v1.6.0 (CP bugs/OW-OW-182), when the page exactly fills the limit.
+      priority: high
+      references_constraints: [C-02]
+      inputs:
+        operation: getAuditEvents
+        request:
+          method: GET
+          path: /api/v1/audit/events
+          query:
+            limit: $limit
+          credentials: openwatch_session cookie of the seeded auditor fixture user
+        caller:
+          role: auditor
+          permission: audit:read
+        cases:
+          two_events:
+            limit: 200
+            stored_events:
+              - id: "00000000-0000-7000-8000-000000000801"
+                occurred_at: "2026-03-02T00:01:00Z"
+              - id: "00000000-0000-7000-8000-000000000802"
+                occurred_at: "2026-03-02T00:02:00Z"
+            ids_in_order:
+              - "00000000-0000-7000-8000-000000000802"
+              - "00000000-0000-7000-8000-000000000801"
+          exactly_full:
+            limit: 3
+            stored_events:
+              - id: "00000000-0000-7000-8000-000000000811"
+                occurred_at: "2026-03-02T01:01:00Z"
+              - id: "00000000-0000-7000-8000-000000000812"
+                occurred_at: "2026-03-02T01:02:00Z"
+              - id: "00000000-0000-7000-8000-000000000813"
+                occurred_at: "2026-03-02T01:03:00Z"
+            ids_in_order:
+              - "00000000-0000-7000-8000-000000000813"
+              - "00000000-0000-7000-8000-000000000812"
+              - "00000000-0000-7000-8000-000000000811"
+      expected_output:
+        status: 200
+        schema: AuditEventsPage
+        content_type: application/json
+        body:
+          items:
+            ids_in_order: $case.ids_in_order
+          next_cursor: null
+    - id: AC-09
+      description: >
+        v1.6.0 concrete form. For a stored event with every column set,
+        GET /api/v1/audit/events (getAuditEvents) returns an item carrying
+        id, correlation_id, action, severity, actor_type, occurred_at,
+        recorded_at, detail and redactions with the stored values and the
+        contract's JSON types. An event with no recorded detail is covered
+        by AC-33. An event with nothing scrubbed is covered by AC-34.
       priority: critical
-      references_constraints: [C-08]
-    - id: AC-17
+      references_constraints: [C-05]
+      inputs:
+        operation: getAuditEvents
+        request:
+          method: GET
+          path: /api/v1/audit/events
+          query:
+            correlation_id: $stored_event.correlation_id
+          credentials: openwatch_session cookie of the seeded auditor fixture user
+        caller:
+          role: auditor
+          permission: audit:read
+        stored_event:
+          id: "00000000-0000-7000-8000-000000000901"
+          correlation_id: fixture-corr-shape
+          action: host.deleted
+          severity: warning
+          actor_type: user
+          actor_id: u-0901
+          actor_label: carol@example.org
+          resource_type: host
+          resource_id: res-0901
+          detail:
+            reason: retired
+          redactions: [token]
+          occurred_at: "2026-05-04T05:06:07Z"
+          recorded_at:
+            generated: audit_events.recorded_at
+      expected_output:
+        status: 200
+        schema: AuditEventsPage
+        content_type: application/json
+        body:
+          items:
+            - id: $stored_event.id
+              correlation_id: $stored_event.correlation_id
+              action: $stored_event.action
+              severity: $stored_event.severity
+              actor_type: $stored_event.actor_type
+              occurred_at: $stored_event.occurred_at
+              recorded_at:
+                json_type: string
+                format: date-time
+              detail: $stored_event.detail
+              redactions: $stored_event.redactions
+    - id: AC-10
       description: >
-        v1.5.0 — Export filter parity and no silent widening. With events
-        seeded under two correlation ids, GET
-        /api/v1/audit/events/export?correlation_id=<a> returns only the
-        rows for <a> in both csv and json; GET
-        /api/v1/audit/events/export?correlation_id=<a>&actr_type=user (a
-        misspelled filter) returns 400 request.unknown_parameter naming
-        actr_type and exports nothing; the same misspelling on GET
-        /api/v1/audit/events keeps the list endpoint's lenient behavior
-        (200), so the strictness is measurably confined to the export.
+        v1.6.0 concrete form. An event emitted through audit.Emit with a
+        sensitive detail key is stored redacted, and GET
+        /api/v1/audit/events (getAuditEvents) returns it with that key's
+        value "<REDACTED>", other keys unchanged, and redactions naming
+        exactly the scrubbed key. The secret value appears nowhere in the
+        response body.
+      priority: critical
+      references_constraints: [C-05]
+      inputs:
+        operation: getAuditEvents
+        request:
+          method: GET
+          path: /api/v1/audit/events
+          query:
+            correlation_id: redaction-test-corr
+          credentials: openwatch_session cookie of the seeded auditor fixture user
+        caller:
+          role: auditor
+          permission: audit:read
+        emitted_event:
+          via: audit.Emit
+          action: auth.login.success
+          actor_type: user
+          actor_id: test-user
+          correlation_id: redaction-test-corr
+          detail:
+            method: password
+            password: should-be-redacted  # pragma: allowlist secret
+      expected_output:
+        status: 200
+        schema: AuditEventsPage
+        content_type: application/json
+        body:
+          items:
+            - detail:
+                method: password
+                password: "<REDACTED>"
+              redactions: [password]
+        absent:
+          - should-be-redacted, anywhere in the body
+    - id: AC-11
+      description: >
+        v1.6.0 concrete form. GET /api/v1/audit/events (getAuditEvents)
+        with no session cookie and no Authorization header returns 401
+        with the canonical error envelope: error.code "auth.required",
+        error.fault "client", error.retryable false and
+        error.detail.required_permission "audit:read", and no items. The
+        deny path runs before any query. Through 1.5.0 this criterion also
+        held the 200 for a caller with audit:read, now AC-20.
+      priority: critical
+      references_constraints: [C-06]
+      inputs:
+        operation: getAuditEvents
+        request:
+          method: GET
+          path: /api/v1/audit/events
+          credentials: none
+        caller: anonymous
+      expected_output:
+        status: 401
+        schema: ErrorEnvelope
+        content_type: application/json
+        body:
+          error:
+            code: auth.required
+            fault: client
+            retryable: false
+            detail:
+              required_permission: "audit:read"
+        absent:
+          - items
+    - id: AC-12
+      description: >
+        v1.2.0, concrete form in v1.6.0. GET /api/v1/audit/events
+        (getAuditEvents) returns each item with message, the readable
+        sentence activity.FormatAudit builds from actor_label and action
+        (never the raw dotted action code), and with the stored
+        actor_label. Through 1.5.0 this criterion also held the resource
+        filters, now AC-22.
+      priority: high
+      references_constraints: [C-07]
+      inputs:
+        operation: getAuditEvents
+        request:
+          method: GET
+          path: /api/v1/audit/events
+          query: none
+          credentials: openwatch_session cookie of the seeded auditor fixture user
+        caller:
+          role: auditor
+          permission: audit:read
+        cases:
+          alice_host_created:
+            stored_event:
+              id: "00000000-0000-7000-8000-000000001201"
+              actor_type: user
+              actor_label: alice@example.com
+              action: host.created
+              resource_type: host
+              occurred_at: "2026-05-05T00:01:00Z"
+            expected_message: alice@example.com created a host
+          bob_credential_updated:
+            stored_event:
+              id: "00000000-0000-7000-8000-000000001202"
+              actor_type: user
+              actor_label: bob@example.org
+              action: credential.updated
+              resource_type: credential
+              occurred_at: "2026-05-05T00:02:00Z"
+            expected_message: bob@example.org updated a credential
+      expected_output:
+        status: 200
+        schema: AuditEventsPage
+        content_type: application/json
+        body:
+          items:
+            - id: $stored_event.id
+              message: $expected_message
+              actor_label: $stored_event.actor_label
+    - id: AC-13
+      description: >
+        v1.6.0 - GET /api/v1/audit/events/export?format=json
+        (getAuditEventsExport) called by an auditor, who holds audit:export,
+        returns 200 with media type application/json, a Content-Disposition
+        attachment named audit-log-<UTC timestamp>.json, and a body whose
+        top-level JSON value is an array holding exactly the events the
+        filter matches, newest first. A filter that matches no event
+        yields the empty array [], never the literal null (CP
+        bugs/OW-OW-166). Through 1.5.0 this criterion also held the CSV,
+        resource-filter and anonymous outcomes, now AC-19, AC-24 and
+        AC-25.
       priority: high
       references_constraints: [C-08]
+      inputs:
+        operation: getAuditEventsExport
+        request:
+          method: GET
+          path: /api/v1/audit/events/export
+          query:
+            format: json
+            action: $filter_action
+          credentials: openwatch_session cookie of the seeded auditor fixture user
+        caller:
+          role: auditor
+          permission: audit:export
+        unrelated_event:
+          action: fixture.export.unrelated
+          id:
+            generated: audit_events.id
+        cases:
+          zero_match:
+            filter_action: fixture.export.absent
+            matching_events: []
+            matching_count: 0
+          one_match:
+            filter_action: fixture.export.present
+            matching_events:
+              - action: fixture.export.present
+                id:
+                  generated: audit_events.id
+            matching_count: 1
+          three_match:
+            filter_action: fixture.export.ordered
+            matching_events:
+              - id: "00000000-0000-7000-8000-000000001303"
+                action: fixture.export.ordered
+                occurred_at: "2026-05-09T00:03:00Z"
+              - id: "00000000-0000-7000-8000-000000001302"
+                action: fixture.export.ordered
+                occurred_at: "2026-05-09T00:02:00Z"
+              - id: "00000000-0000-7000-8000-000000001301"
+                action: fixture.export.ordered
+                occurred_at: "2026-05-09T00:01:00Z"
+            matching_count: 3
+      expected_output:
+        status: 200
+        schema: array of AuditEvent
+        content_type: application/json
+        headers:
+          Content-Disposition:
+            type: attachment
+            filename: "audit-log-<UTC YYYYMMDD-HHMMSS within the request>.json"
+        body_json_type: array
+        body_length: $matching_count
+        body: $matching_events
+    - id: AC-14
+      description: >
+        v1.3.1, concrete form in v1.6.0. csvSafe prefixes a single quote to
+        a string whose first character is =, +, -, @, tab or CR, and
+        returns every other string, including the empty string, unchanged.
+        The export-level assertion this criterion also held through 1.5.0
+        is AC-23.
+      priority: high
+      references_constraints: [C-08]
+      inputs:
+        function: csvSafe (internal/server/audit_export_handler.go)
+        cases:
+          neutralized:
+            values: ["=cmd", "+1", "-1", "@x", "\tlead", "\rlead"]
+          unchanged:
+            values: ["", "alice@example.com created a host", "host.created", "2026-06-20T00:00:00Z"]
+      expected_output:
+        cases:
+          neutralized:
+            returns: "a single quote followed by the input, for each value"
+          unchanged:
+            returns: "the input, for each value"
+    - id: AC-15
+      description: >
+        v1.3.1, concrete form in v1.6.0. GET /api/v1/audit/events
+        (getAuditEvents) cursor pagination does not drop or repeat events
+        that share the boundary occurred_at. Four events stored at one
+        instant and paged with limit=2 come back as four distinct ids
+        across the pages, each once. Every non-null next_cursor is the
+        compound "<RFC3339Nano occurred_at>|<id>" of the last item on its
+        page.
+      priority: high
+      references_constraints: [C-02]
+      inputs:
+        operation: getAuditEvents
+        request:
+          method: GET
+          path: /api/v1/audit/events
+          query:
+            limit: 2
+            cursor: the previous page's next_cursor, absent on the first request
+          credentials: openwatch_session cookie of the seeded auditor fixture user
+        caller:
+          role: auditor
+          permission: audit:read
+        stored_events:
+          count: 4
+          action: system.startup
+          correlation_id: corr-tie
+          id:
+            generated: audit_events.id
+          occurred_at:
+            generated: test clock truncated to milliseconds, shared by all four
+      expected_output:
+        status: 200
+        schema: AuditEventsPage
+        content_type: application/json
+        body:
+          items_across_pages:
+            distinct_ids: 4
+            times_each_id_appears: 1
+          next_cursor:
+            form: "<RFC3339Nano occurred_at>|<id>"
+            occurred_at_part: $stored_events.occurred_at
+            id_part: id of the last item on the same page
+    - id: AC-16
+      description: >
+        v1.4.0, concrete form in v1.6.0. GET /api/v1/audit/events/export
+        (getAuditEventsExport) called by a role that holds audit:read but
+        not audit:export returns 403 with the canonical error envelope:
+        error.code "authz.permission_denied", error.fault "policy",
+        error.retryable false and error.detail.required_permission
+        "audit:export", with no Content-Disposition. The contract's
+        x-required-permission for the export operation is audit:export, so
+        system-rbac AC-18 binds the handler to that constant. Through 1.5.0
+        this criterion also held the 200 outcomes, now AC-20 (list) and
+        AC-21 (export).
+      priority: critical
+      references_constraints: [C-08]
+      inputs:
+        operation: getAuditEventsExport
+        request:
+          method: GET
+          path: /api/v1/audit/events/export
+          credentials: openwatch_session cookie of the seeded fixture user for $role
+        cases:
+          ops_lead:
+            role: ops_lead
+          viewer:
+            role: viewer
+      expected_output:
+        status: 403
+        schema: ErrorEnvelope
+        content_type: application/json
+        body:
+          error:
+            code: authz.permission_denied
+            fault: policy
+            retryable: false
+            detail:
+              required_permission: "audit:export"
+        absent:
+          - Content-Disposition header
+    - id: AC-17
+      description: >
+        v1.5.0, concrete form in v1.6.0. GET /api/v1/audit/events/export
+        (getAuditEventsExport) applies the list's filters: correlation_id
+        in both formats, actor_type, and the since/until window. It returns
+        200 with exactly the matching events, newest first. CSV rows carry
+        no id, so a CSV row is matched to its event by correlation_id and
+        occurred_at. Through 1.5.0 this criterion also held the
+        unknown-parameter outcomes, now AC-27 (export) and AC-28 (list).
+      priority: high
+      references_constraints: [C-08]
+      inputs:
+        operation: getAuditEventsExport
+        request:
+          method: GET
+          path: /api/v1/audit/events/export
+          query: $query
+          credentials: openwatch_session cookie of the seeded auditor fixture user
+        caller:
+          role: auditor
+          permission: audit:export
+        stored_events:
+          - id: "00000000-0000-7000-8000-000000001701"
+            correlation_id: fixture-corr-a
+            actor_type: user
+            occurred_at: "2026-05-11T00:01:00Z"
+          - id: "00000000-0000-7000-8000-000000001702"
+            correlation_id: fixture-corr-a
+            actor_type: system
+            occurred_at: "2026-05-11T00:02:00Z"
+          - id: "00000000-0000-7000-8000-000000001703"
+            correlation_id: fixture-corr-b
+            actor_type: user
+            occurred_at: "2026-05-11T00:03:00Z"
+        cases:
+          correlation_id_json:
+            query:
+              format: json
+              correlation_id: fixture-corr-a
+            expected_event_ids_in_order:
+              - "00000000-0000-7000-8000-000000001702"
+              - "00000000-0000-7000-8000-000000001701"
+          correlation_id_csv:
+            query:
+              format: csv
+              correlation_id: fixture-corr-b
+            expected_event_ids_in_order:
+              - "00000000-0000-7000-8000-000000001703"
+          actor_type_json:
+            query:
+              format: json
+              actor_type: user
+            expected_event_ids_in_order:
+              - "00000000-0000-7000-8000-000000001703"
+              - "00000000-0000-7000-8000-000000001701"
+          since_until_json:
+            query:
+              format: json
+              since: "2026-05-11T00:02:00Z"
+              until: "2026-05-11T00:03:00Z"
+            expected_event_ids_in_order:
+              - "00000000-0000-7000-8000-000000001702"
+      expected_output:
+        status: 200
+        body:
+          events_in_order: $expected_event_ids_in_order
+    - id: AC-18
+      description: >
+        v1.6.0 - GET /api/v1/audit/events/export?format=csv
+        (getAuditEventsExport) called by an auditor with a filter that
+        matches no event returns 200 with Content-Type
+        "text/csv; charset=utf-8", a Content-Disposition attachment named
+        audit-log-<UTC timestamp>.csv, and a body that is exactly the
+        header row and its line ending, with no data row.
+      priority: high
+      references_constraints: [C-08]
+      inputs:
+        operation: getAuditEventsExport
+        request:
+          method: GET
+          path: /api/v1/audit/events/export
+          query:
+            format: csv
+            action: fixture.export.absent
+          credentials: openwatch_session cookie of the seeded auditor fixture user
+        caller:
+          role: auditor
+          permission: audit:export
+        unrelated_event:
+          action: fixture.export.unrelated
+          id:
+            generated: audit_events.id
+      expected_output:
+        status: 200
+        schema: string
+        content_type: text/csv; charset=utf-8
+        headers:
+          Content-Disposition:
+            type: attachment
+            filename: "audit-log-<UTC YYYYMMDD-HHMMSS within the request>.csv"
+        body: "occurred_at,action,message,severity,actor_type,actor_label,actor_id,resource_type,resource_id,correlation_id\n"
+        data_rows: 0
+    - id: AC-19
+      description: >
+        v1.3.0, AC-13 through 1.5.0, concrete form in v1.6.0. GET
+        /api/v1/audit/events/export with no format parameter
+        (getAuditEventsExport), called by an auditor, returns CSV: 200,
+        Content-Type "text/csv; charset=utf-8", a Content-Disposition
+        attachment named audit-log-<UTC timestamp>.csv, the header row
+        occurred_at,action,message,severity,actor_type,actor_label,actor_id,resource_type,resource_id,correlation_id
+        and one data row per matching event, whose message cell is the
+        readable sentence, not the raw action code. The JSON, resource
+        filter, formula and anonymous outcomes this criterion held are
+        AC-13, AC-24, AC-23 and AC-25.
+      priority: high
+      references_constraints: [C-08]
+      inputs:
+        operation: getAuditEventsExport
+        request:
+          method: GET
+          path: /api/v1/audit/events/export
+          query:
+            correlation_id: $stored_event.correlation_id
+          credentials: openwatch_session cookie of the seeded auditor fixture user
+        caller:
+          role: auditor
+          permission: audit:export
+        stored_event:
+          id: "00000000-0000-7000-8000-000000001901"
+          correlation_id: fixture-corr-1901
+          action: host.created
+          severity: info
+          actor_type: user
+          actor_label: alice@example.com
+          actor_id: u-1901
+          resource_type: host
+          resource_id: res-1901
+          occurred_at: "2026-05-10T00:01:00Z"
+      expected_output:
+        status: 200
+        schema: string
+        content_type: text/csv; charset=utf-8
+        headers:
+          Content-Disposition:
+            type: attachment
+            filename: "audit-log-<UTC YYYYMMDD-HHMMSS within the request>.csv"
+        body:
+          header: [occurred_at, action, message, severity, actor_type, actor_label, actor_id, resource_type, resource_id, correlation_id]
+          rows:
+            - occurred_at: "the instant 2026-05-10T00:01:00Z in RFC 3339"
+              action: $stored_event.action
+              message: alice@example.com created a host
+              severity: $stored_event.severity
+              actor_type: $stored_event.actor_type
+              actor_label: $stored_event.actor_label
+              actor_id: $stored_event.actor_id
+              resource_type: $stored_event.resource_type
+              resource_id: $stored_event.resource_id
+              correlation_id: $stored_event.correlation_id
+    - id: AC-20
+      description: >
+        v1.6.0, split from AC-11. GET /api/v1/audit/events (getAuditEvents)
+        called by each built-in role, every one of which holds audit:read,
+        returns 200 with an AuditEventsPage holding the stored event.
+      priority: critical
+      references_constraints: [C-06]
+      inputs:
+        operation: getAuditEvents
+        request:
+          method: GET
+          path: /api/v1/audit/events
+          credentials: openwatch_session cookie of the seeded fixture user for $role
+        stored_events:
+          - id: "00000000-0000-7000-8000-000000002001"
+            occurred_at: "2026-05-07T00:01:00Z"
+        cases:
+          viewer:
+            role: viewer
+          auditor:
+            role: auditor
+          ops_lead:
+            role: ops_lead
+          security_admin:
+            role: security_admin
+          admin:
+            role: admin
+      expected_output:
+        status: 200
+        schema: AuditEventsPage
+        content_type: application/json
+        body:
+          items:
+            ids_in_order:
+              - "00000000-0000-7000-8000-000000002001"
+    - id: AC-21
+      description: >
+        v1.6.0, split from AC-16. GET /api/v1/audit/events/export?format=json
+        (getAuditEventsExport) called by each role that holds audit:export
+        (auditor, security_admin, admin) returns 200 with the stored event.
+      priority: critical
+      references_constraints: [C-08]
+      inputs:
+        operation: getAuditEventsExport
+        request:
+          method: GET
+          path: /api/v1/audit/events/export
+          query:
+            format: json
+            action: fixture.access.export
+          credentials: openwatch_session cookie of the seeded fixture user for $role
+        stored_events:
+          - id: "00000000-0000-7000-8000-000000002101"
+            action: fixture.access.export
+            occurred_at: "2026-05-13T00:01:00Z"
+        cases:
+          auditor:
+            role: auditor
+          security_admin:
+            role: security_admin
+          admin:
+            role: admin
+      expected_output:
+        status: 200
+        schema: array of AuditEvent
+        content_type: application/json
+        body:
+          ids_in_order:
+            - "00000000-0000-7000-8000-000000002101"
+    - id: AC-22
+      description: >
+        v1.6.0, split from AC-12. GET /api/v1/audit/events
+        (getAuditEvents) with resource_type, resource_id or both returns
+        200 with exactly the stored events matching every filter given,
+        newest first. The two filters are ANDed.
+      priority: high
+      references_constraints: [C-07]
+      inputs:
+        operation: getAuditEvents
+        request:
+          method: GET
+          path: /api/v1/audit/events
+          query: $query
+          credentials: openwatch_session cookie of the seeded auditor fixture user
+        caller:
+          role: auditor
+          permission: audit:read
+        stored_events:
+          - id: "00000000-0000-7000-8000-000000002201"
+            resource_type: host
+            resource_id: res-a
+            occurred_at: "2026-05-06T00:01:00Z"
+          - id: "00000000-0000-7000-8000-000000002202"
+            resource_type: host
+            resource_id: res-b
+            occurred_at: "2026-05-06T00:02:00Z"
+          - id: "00000000-0000-7000-8000-000000002203"
+            resource_type: credential
+            resource_id: res-a
+            occurred_at: "2026-05-06T00:03:00Z"
+        cases:
+          type_and_id:
+            query:
+              resource_type: host
+              resource_id: res-a
+            expected_ids_in_order:
+              - "00000000-0000-7000-8000-000000002201"
+          id_only:
+            query:
+              resource_id: res-a
+            expected_ids_in_order:
+              - "00000000-0000-7000-8000-000000002203"
+              - "00000000-0000-7000-8000-000000002201"
+          type_only:
+            query:
+              resource_type: host
+            expected_ids_in_order:
+              - "00000000-0000-7000-8000-000000002202"
+              - "00000000-0000-7000-8000-000000002201"
+      expected_output:
+        status: 200
+        schema: AuditEventsPage
+        content_type: application/json
+        body:
+          items:
+            ids_in_order: $expected_ids_in_order
+    - id: AC-23
+      description: >
+        v1.6.0, split from AC-14. A CSV export (getAuditEventsExport,
+        format=csv) of a stored event whose actor_label is "=danger" writes
+        that cell as "'=danger", and no cell of its data row begins with
+        =, +, -, @, tab or CR.
+      priority: high
+      references_constraints: [C-08]
+      inputs:
+        operation: getAuditEventsExport
+        request:
+          method: GET
+          path: /api/v1/audit/events/export
+          query:
+            format: csv
+            action: fixture.export.formula
+          credentials: openwatch_session cookie of the seeded auditor fixture user
+        caller:
+          role: auditor
+          permission: audit:export
+        stored_event:
+          id: "00000000-0000-7000-8000-000000002301"
+          action: fixture.export.formula
+          actor_type: user
+          actor_label: "=danger"
+          occurred_at: "2026-05-14T00:01:00Z"
+      expected_output:
+        status: 200
+        content_type: text/csv; charset=utf-8
+        body:
+          data_rows: 1
+          actor_label_cell: "'=danger"
+          cells_starting_with_a_formula_character: 0
+    - id: AC-24
+      description: >
+        v1.6.0, split from AC-13 through 1.5.0. GET
+        /api/v1/audit/events/export?format=json (getAuditEventsExport) with
+        resource_type, resource_id or both returns 200 with exactly the
+        stored events matching every filter given, newest first.
+      priority: high
+      references_constraints: [C-08]
+      inputs:
+        operation: getAuditEventsExport
+        request:
+          method: GET
+          path: /api/v1/audit/events/export
+          query: $query
+          credentials: openwatch_session cookie of the seeded auditor fixture user
+        caller:
+          role: auditor
+          permission: audit:export
+        stored_events:
+          - id: "00000000-0000-7000-8000-000000002401"
+            resource_type: host
+            resource_id: res-a
+            occurred_at: "2026-05-15T00:01:00Z"
+          - id: "00000000-0000-7000-8000-000000002402"
+            resource_type: host
+            resource_id: res-b
+            occurred_at: "2026-05-15T00:02:00Z"
+          - id: "00000000-0000-7000-8000-000000002403"
+            resource_type: credential
+            resource_id: res-a
+            occurred_at: "2026-05-15T00:03:00Z"
+        cases:
+          type_and_id:
+            query:
+              format: json
+              resource_type: host
+              resource_id: res-a
+            expected_ids_in_order:
+              - "00000000-0000-7000-8000-000000002401"
+          id_only:
+            query:
+              format: json
+              resource_id: res-a
+            expected_ids_in_order:
+              - "00000000-0000-7000-8000-000000002403"
+              - "00000000-0000-7000-8000-000000002401"
+          type_only:
+            query:
+              format: json
+              resource_type: host
+            expected_ids_in_order:
+              - "00000000-0000-7000-8000-000000002402"
+              - "00000000-0000-7000-8000-000000002401"
+      expected_output:
+        status: 200
+        schema: array of AuditEvent
+        content_type: application/json
+        body:
+          ids_in_order: $expected_ids_in_order
+    - id: AC-25
+      description: >
+        v1.6.0, split from AC-13 through 1.5.0. GET
+        /api/v1/audit/events/export (getAuditEventsExport) with no session
+        cookie and no Authorization header returns 401 with the canonical
+        error envelope: error.code "auth.required", error.fault "client",
+        error.retryable false and error.detail.required_permission
+        "audit:export", with no Content-Disposition.
+      priority: critical
+      references_constraints: [C-08]
+      inputs:
+        operation: getAuditEventsExport
+        request:
+          method: GET
+          path: /api/v1/audit/events/export
+          credentials: none
+        caller: anonymous
+      expected_output:
+        status: 401
+        schema: ErrorEnvelope
+        content_type: application/json
+        body:
+          error:
+            code: auth.required
+            fault: client
+            retryable: false
+            detail:
+              required_permission: "audit:export"
+        absent:
+          - Content-Disposition header
+    - id: AC-26
+      description: >
+        v1.6.0. GET /api/v1/audit/events (getAuditEvents) with a cursor that
+        is not the compound form returns 200 with the same page a request
+        without a cursor returns. It never applies a timestamp-only
+        predicate, which would return only the events older than the
+        legacy timestamp.
+      priority: high
+      references_constraints: [C-02]
+      inputs:
+        operation: getAuditEvents
+        request:
+          method: GET
+          path: /api/v1/audit/events
+          query:
+            limit: 2
+            cursor: $cursor
+          credentials: openwatch_session cookie of the seeded auditor fixture user
+        caller:
+          role: auditor
+          permission: audit:read
+        stored_events:
+          - id: "00000000-0000-7000-8000-000000002601"
+            occurred_at: "2026-04-01T00:00:00Z"
+          - id: "00000000-0000-7000-8000-000000002602"
+            occurred_at: "2026-04-01T00:01:00Z"
+          - id: "00000000-0000-7000-8000-000000002603"
+            occurred_at: "2026-04-01T00:02:00Z"
+        cases:
+          legacy_timestamp:
+            cursor: "2026-04-01T00:01:30Z"
+          malformed:
+            cursor: nonsense
+      expected_output:
+        status: 200
+        schema: AuditEventsPage
+        content_type: application/json
+        body:
+          items:
+            ids_in_order:
+              - "00000000-0000-7000-8000-000000002603"
+              - "00000000-0000-7000-8000-000000002602"
+          next_cursor:
+            json_type: string
+    - id: AC-27
+      description: >
+        v1.6.0, split from AC-17. GET /api/v1/audit/events/export
+        (getAuditEventsExport) with a query parameter the operation does
+        not declare returns 400 with the canonical error envelope:
+        error.code "request.unknown_parameter", error.fault "client",
+        error.retryable false, and an error.human_message naming the
+        parameter, with no Content-Disposition. The set of accepted
+        parameters equals the contract's declared parameters for the
+        operation.
+      priority: high
+      references_constraints: [C-08]
+      inputs:
+        operation: getAuditEventsExport
+        request:
+          method: GET
+          path: /api/v1/audit/events/export
+          query: $query
+          credentials: openwatch_session cookie of the seeded auditor fixture user
+        caller:
+          role: auditor
+          permission: audit:export
+        cases:
+          misspelled_filter:
+            query:
+              correlation_id: fixture-corr-a
+              actr_type: user
+            unknown_parameter: actr_type
+          list_only_parameter:
+            query:
+              limit: 5
+            unknown_parameter: limit
+      expected_output:
+        status: 400
+        schema: ErrorEnvelope
+        content_type: application/json
+        body:
+          error:
+            code: request.unknown_parameter
+            fault: client
+            retryable: false
+            human_message_contains: $unknown_parameter
+        absent:
+          - Content-Disposition header
+    - id: AC-28
+      description: >
+        v1.6.0, split from AC-17. GET /api/v1/audit/events (getAuditEvents)
+        with a query parameter it does not declare keeps its lenient
+        behavior: 200 with the page the request returns without that
+        parameter, so the export's strictness (AC-27) is confined to the
+        export route.
+      priority: high
+      references_constraints: [C-08]
+      inputs:
+        operation: getAuditEvents
+        request:
+          method: GET
+          path: /api/v1/audit/events
+          query:
+            actr_type: user
+          credentials: openwatch_session cookie of the seeded auditor fixture user
+        caller:
+          role: auditor
+          permission: audit:read
+        stored_events:
+          - id: "00000000-0000-7000-8000-000000002801"
+            actor_type: system
+            occurred_at: "2026-05-16T00:01:00Z"
+      expected_output:
+        status: 200
+        schema: AuditEventsPage
+        content_type: application/json
+        body:
+          items:
+            ids_in_order:
+              - "00000000-0000-7000-8000-000000002801"
+    - id: AC-29
+      description: >
+        v1.6.0. The audit routes accept GET only. A POST or DELETE to
+        /api/v1/audit/events, or a POST to /api/v1/audit/events/export, by an
+        auditor returns 405 with the canonical error envelope: error.code
+        "request.method_not_allowed", error.fault "client", error.retryable
+        false.
+      priority: high
+      references_constraints: [C-01]
+      inputs:
+        operation: none (the contract declares only GET on both paths)
+        request:
+          method: $method
+          path: $path
+          body: "{}"
+          credentials: openwatch_session cookie of the seeded auditor fixture user, with the CSRF double-submit pair
+        caller:
+          role: auditor
+          permissions: ["audit:read", "audit:export"]
+        cases:
+          post_list:
+            method: POST
+            path: /api/v1/audit/events
+          delete_list:
+            method: DELETE
+            path: /api/v1/audit/events
+          post_export:
+            method: POST
+            path: /api/v1/audit/events/export
+      expected_output:
+        status: 405
+        schema: ErrorEnvelope
+        content_type: application/json
+        body:
+          error:
+            code: request.method_not_allowed
+            fault: client
+            retryable: false
+    - id: AC-30
+      description: >
+        v1.6.0. When the filtered set reaches the 10000-row cap, GET
+        /api/v1/audit/events/export?format=json (getAuditEventsExport)
+        returns 200 with 10000 events, sets X-OpenWatch-Export-Truncated
+        "true", and logs one warning "audit export truncated at cap" with
+        cap=10000. With 9999 matching events it returns all 9999, without
+        the header and without the warning.
+      priority: high
+      references_constraints: [C-08]
+      inputs:
+        operation: getAuditEventsExport
+        request:
+          method: GET
+          path: /api/v1/audit/events/export
+          query:
+            format: json
+            action: fixture.export.cap
+          credentials: openwatch_session cookie of the seeded auditor fixture user
+        caller:
+          role: auditor
+          permission: audit:export
+        stored_events:
+          count: $stored_count
+          action: fixture.export.cap
+          id:
+            generated: audit_events.id
+          occurred_at: "2026-05-12T00:00:00Z minus N seconds, for N from 1 to the count"
+        cases:
+          at_cap:
+            stored_count: 10000
+            truncated_header: "true"
+            warnings_logged: 1
+          below_cap:
+            stored_count: 9999
+            truncated_header: absent
+            warnings_logged: 0
+      expected_output:
+        status: 200
+        schema: array of AuditEvent
+        content_type: application/json
+        headers:
+          X-OpenWatch-Export-Truncated: $truncated_header
+        body_length: $stored_count
+        log:
+          level: WARN
+          message: audit export truncated at cap
+          cap: 10000
+          count: $warnings_logged
+    - id: AC-31
+      description: >
+        v1.6.0. GET /api/v1/audit/events (getAuditEvents) called by an
+        authenticated user whose only role is a custom role without
+        audit:read returns 403 with the canonical error envelope:
+        error.code "authz.permission_denied", error.fault "policy",
+        error.retryable false and error.detail.required_permission
+        "audit:read", and no items, although an event is stored.
+      priority: critical
+      references_constraints: [C-06]
+      inputs:
+        operation: getAuditEvents
+        request:
+          method: GET
+          path: /api/v1/audit/events
+          credentials: openwatch_session cookie issued for the caller
+        caller:
+          username: auditblind
+          role: audit_blind
+          role_permissions: ["host:read"]
+        stored_events:
+          - id: "00000000-0000-7000-8000-000000003101"
+            occurred_at: "2026-05-08T00:01:00Z"
+      expected_output:
+        status: 403
+        schema: ErrorEnvelope
+        content_type: application/json
+        body:
+          error:
+            code: authz.permission_denied
+            fault: policy
+            retryable: false
+            detail:
+              required_permission: "audit:read"
+        absent:
+          - items
+    - id: AC-32
+      description: >
+        v1.6.0 (CP bugs/OW-OW-180). GET /api/v1/audit/events with a limit
+        below 1 (getAuditEvents), called by an auditor, gets an HTTP
+        response, not a closed connection: 400 with the canonical error
+        envelope, error.code "pagination.limit_exceeded", error.fault
+        "client", error.retryable false and error.human_message "limit
+        must be between 1 and 200", and no items.
+      priority: critical
+      references_constraints: [C-04]
+      inputs:
+        operation: getAuditEvents
+        request:
+          method: GET
+          path: /api/v1/audit/events
+          query:
+            limit: $limit
+          credentials: openwatch_session cookie of the seeded auditor fixture user
+        caller:
+          role: auditor
+          permission: audit:read
+        cases:
+          limit_0:
+            limit: 0
+          limit_negative:
+            limit: -1
+      expected_output:
+        transport: an HTTP response is received; the connection is not closed without one
+        status: 400
+        schema: ErrorEnvelope
+        content_type: application/json
+        body:
+          error:
+            code: pagination.limit_exceeded
+            fault: client
+            retryable: false
+            human_message: limit must be between 1 and 200
+        absent:
+          - items
+    - id: AC-33
+      description: >
+        v1.6.0 (spec correction, reported with OW-88). For an event that
+        recorded no detail, GET /api/v1/audit/events (getAuditEvents)
+        returns the item without a detail key, not with detail null or
+        an empty object, and still carries id, correlation_id, action,
+        actor_type, occurred_at, recorded_at and redactions. The case
+        covers an event written by the audit writer with no detail and a
+        stored row whose detail column is NULL.
+      priority: high
+      references_constraints: [C-05]
+      inputs:
+        operation: getAuditEvents
+        request:
+          method: GET
+          path: /api/v1/audit/events
+          query:
+            correlation_id: $event.correlation_id
+          credentials: openwatch_session cookie of the seeded auditor fixture user
+        caller:
+          role: auditor
+          permission: audit:read
+        cases:
+          emitted_without_detail:
+            event:
+              written_by: audit.EmitSync, the audit writer's redact-then-insert path
+              action: auth.login.success
+              actor_type: user
+              actor_id: u-3301
+              correlation_id: fixture-corr-nodetail-emitted
+              detail: not set
+          stored_null_detail:
+            event:
+              id: "00000000-0000-7000-8000-000000003302"
+              correlation_id: fixture-corr-nodetail-stored
+              action: fixture.item.nodetail
+              actor_type: system
+              detail: null
+              redactions: null
+              occurred_at: "2026-05-05T00:00:00Z"
+      expected_output:
+        status: 200
+        schema: AuditEventsPage
+        content_type: application/json
+        body:
+          items:
+            - correlation_id: $event.correlation_id
+              action: $event.action
+              actor_type: $event.actor_type
+              id:
+                json_type: string
+              occurred_at:
+                json_type: string
+                format: date-time
+              recorded_at:
+                json_type: string
+                format: date-time
+              redactions:
+                present: true
+          item_count: 1
+        absent:
+          - items[0].detail
+    - id: AC-34
+      description: >
+        v1.6.0 (CP bugs/OW-OW-181). For an event the audit writer scrubbed
+        nothing from, redactions is an empty JSON array, never null, both
+        in GET /api/v1/audit/events (getAuditEvents) and in the JSON
+        export (getAuditEventsExport, format=json). The cases cover an event
+        whose detail has no sensitive key and an event with no detail;
+        the writer's Redact returns no names for both, and the column is
+        stored NULL.
+      priority: high
+      references_constraints: [C-05]
+      inputs:
+        operations: [getAuditEvents, getAuditEventsExport]
+        request:
+          getAuditEvents:
+            method: GET
+            path: /api/v1/audit/events
+            query:
+              correlation_id: $event.correlation_id
+          getAuditEventsExport:
+            method: GET
+            path: /api/v1/audit/events/export
+            query:
+              format: json
+              correlation_id: $event.correlation_id
+          credentials: openwatch_session cookie of the seeded auditor fixture user
+        caller:
+          role: auditor
+          permissions: ["audit:read", "audit:export"]
+        cases:
+          no_sensitive_key:
+            event:
+              written_by: audit.EmitSync, the audit writer's redact-then-insert path
+              action: auth.login.success
+              actor_type: user
+              actor_id: u-3401
+              correlation_id: fixture-corr-unscrubbed-plain
+              detail:
+                method: password
+          no_detail:
+            event:
+              written_by: audit.EmitSync, the audit writer's redact-then-insert path
+              action: auth.login.success
+              actor_type: user
+              actor_id: u-3402
+              correlation_id: fixture-corr-unscrubbed-nodetail
+              detail: not set
+      expected_output:
+        getAuditEvents:
+          status: 200
+          schema: AuditEventsPage
+          content_type: application/json
+          body:
+            item_count: 1
+            items:
+              - correlation_id: $event.correlation_id
+                redactions: []
+        getAuditEventsExport:
+          status: 200
+          content_type: application/json
+          body:
+            element_count: 1
+            elements:
+              - correlation_id: $event.correlation_id
+                redactions: []
+    - id: AC-35
+      description: >
+        v1.6.0 (CP bugs/OW-OW-182). When exactly one more event matches
+        than the limit, GET /api/v1/audit/events (getAuditEvents) returns
+        the newest limit events with a string next_cursor in the compound
+        form "<RFC3339Nano occurred_at>|<id>" of the page's last item, and
+        a follow-up request with that cursor returns exactly the one
+        remaining event with next_cursor null.
+      priority: high
+      references_constraints: [C-02]
+      inputs:
+        operation: getAuditEvents
+        request:
+          method: GET
+          path: /api/v1/audit/events
+          query:
+            limit: 3
+          credentials: openwatch_session cookie of the seeded auditor fixture user
+        caller:
+          role: auditor
+          permission: audit:read
+        stored_events:
+          - id: "00000000-0000-7000-8000-000000003501"
+            occurred_at: "2026-03-05T00:01:00Z"
+          - id: "00000000-0000-7000-8000-000000003502"
+            occurred_at: "2026-03-05T00:02:00Z"
+          - id: "00000000-0000-7000-8000-000000003503"
+            occurred_at: "2026-03-05T00:03:00Z"
+          - id: "00000000-0000-7000-8000-000000003504"
+            occurred_at: "2026-03-05T00:04:00Z"
+      expected_output:
+        status: 200
+        schema: AuditEventsPage
+        content_type: application/json
+        body:
+          items:
+            ids_in_order:
+              - "00000000-0000-7000-8000-000000003504"
+              - "00000000-0000-7000-8000-000000003503"
+              - "00000000-0000-7000-8000-000000003502"
+          next_cursor:
+            form: "<RFC3339Nano occurred_at>|<id>"
+            occurred_at_part: the instant 2026-03-05T00:02:00Z, in any zone offset
+            id_part: "00000000-0000-7000-8000-000000003502"
+        then:
+          request:
+            method: GET
+            path: /api/v1/audit/events
+            query:
+              limit: 3
+              cursor: $response.body.next_cursor
+          status: 200
+          schema: AuditEventsPage
+          body:
+            items:
+              ids_in_order:
+                - "00000000-0000-7000-8000-000000003501"
+            next_cursor: null
