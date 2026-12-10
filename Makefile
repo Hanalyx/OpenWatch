@@ -64,7 +64,7 @@ $(DIST_DIR):
 
 .PHONY: test
 test: internal/server/openapi_embed.yaml $(SPA_DIR)/index.html
-	go test ./...
+	go test -tags=openwatch_adapter_fixture ./...
 
 # test-integration: runs the full suite (including DB-backed integration
 # tests) against a dedicated TEST database. The DSN is constructed here
@@ -83,7 +83,7 @@ test-integration: internal/server/openapi_embed.yaml $(SPA_DIR)/index.html
 	PASS="$${OPENWATCH_TEST_DB_PASS:-openwatch_secure_db_2025}"; \
 	DSN="postgres://$$USER:$$PASS@$$HOST:$$PORT/$$DB?sslmode=disable"; \
 	echo "Using test DB: $$DB on $$HOST:$$PORT"; \
-	OPENWATCH_TEST_DSN="$$DSN" go test -race -p 1 ./...
+	OPENWATCH_TEST_DSN="$$DSN" go test -tags=openwatch_adapter_fixture -race -p 1 ./...
 
 # test-db-create: provisions the test database (idempotent — exits 0
 # if it already exists) and applies all migrations.
@@ -166,9 +166,12 @@ vuln: internal/server/openapi_embed.yaml $(SPA_DIR)/index.html
 # test-race: full suite with the race detector. Slower than `make test`.
 # Integration tests still need OPENWATCH_TEST_DSN; without it they skip.
 # -p 1 serializes packages so they don't trample each other's DB state.
+# The go test targets pass -tags=openwatch_adapter_fixture, as CI does: most
+# of credprotect's tests, and all of its acceptance package, build only with
+# it. The tag reaches go test only; no build target sets it.
 .PHONY: test-race
 test-race: internal/server/openapi_embed.yaml $(SPA_DIR)/index.html
-	go test -race -p 1 ./...
+	go test -tags=openwatch_adapter_fixture -race -p 1 ./...
 
 # check: the single pre-push gate. Chains vet → lint → vuln → test-race.
 # First failure aborts the chain (make's default target dependency semantics).

@@ -856,7 +856,9 @@ spec:
       description: >-
         `make test-race` runs `go test -race -p 1 ./...` and exits 0 when the
         run passes. `-p 1` tests one package at a time, because the packages
-        share one test database.
+        share one test database. v1.72.0: it passes
+        -tags=openwatch_adapter_fixture, as CI does, and both credprotect
+        test packages hold tests in that build.
       priority: critical
       references_constraints: [C-04]
       inputs:
@@ -864,7 +866,8 @@ spec:
         go_test_exit_code: 0
       expected_output:
         exit_code: 0
-        commands_run: ["go test -race -p 1 ./..."]
+        commands_run: ["go test -tags=openwatch_adapter_fixture -race -p 1 ./..."]
+        credprotect_test_packages_with_tests: [internal/credprotect, internal/credprotect/acceptance]
     - id: AC-05
       description: >-
         `make check` runs vet, lint, vuln and test-race in that order, then
@@ -880,7 +883,7 @@ spec:
           - go vet ./...
           - golangci-lint run
           - govulncheck ./...
-          - go test -race -p 1 ./...
+          - go test -tags=openwatch_adapter_fixture -race -p 1 ./...
         last_stdout_line: "make check: all gates passed"
     - id: AC-06
       description: make help lists every gate target (vet, lint, vuln, test-race, check) with one-line descriptions so contributors discover them without reading the Makefile.

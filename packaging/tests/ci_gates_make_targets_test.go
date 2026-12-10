@@ -264,7 +264,7 @@ var gateCommands = []string{
 	"go vet ./...",
 	"golangci-lint run",
 	"govulncheck ./...",
-	"go test -race -p 1 ./...",
+	"go test -tags=openwatch_adapter_fixture -race -p 1 ./...",
 }
 
 // makeFailure is the status GNU make returns to its caller when a recipe
@@ -448,7 +448,7 @@ func TestCIGates_TestRaceTarget(t *testing.T) {
 		if res.exit != 0 {
 			t.Fatalf("make test-race exit = %d, want 0\nstdout:\n%s\nstderr:\n%s", res.exit, res.stdout, res.stderr)
 		}
-		if got, want := sb.ran(true), []string{"go test -race -p 1 ./..."}; !sameLines(got, want) {
+		if got, want := sb.ran(true), []string{"go test -tags=openwatch_adapter_fixture -race -p 1 ./..."}; !sameLines(got, want) {
 			t.Errorf("make test-race ran %q, want %q", got, want)
 		}
 	})
@@ -461,14 +461,14 @@ func TestCIGates_TestRaceTargetFailsWhenTheRunFails(t *testing.T) {
 		sb := newMakeSandbox(t)
 		sb.standIn("go")
 		// go test exits 1 for a failed test and for a detected data race.
-		res := sb.run("test-race", "go test -race -p 1 ./...", 1)
+		res := sb.run("test-race", "go test -tags=openwatch_adapter_fixture -race -p 1 ./...", 1)
 		if res.exit != makeFailure {
 			t.Fatalf("make test-race exit = %d, want %d\nstdout:\n%s\nstderr:\n%s",
 				res.exit, makeFailure, res.stdout, res.stderr)
 		}
 		// The failure must come from the gate command. A prerequisite that
 		// fails first also exits 2, and would pass a status-only check.
-		if got, want := sb.ran(true), []string{"go test -race -p 1 ./..."}; !sameLines(got, want) {
+		if got, want := sb.ran(true), []string{"go test -tags=openwatch_adapter_fixture -race -p 1 ./..."}; !sameLines(got, want) {
 			t.Errorf("make test-race ran %q, want %q", got, want)
 		}
 	})
