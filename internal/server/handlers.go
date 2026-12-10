@@ -544,21 +544,32 @@ func (h *handlers) GetAuditEvents(w http.ResponseWriter, r *http.Request, params
 	limit := int32(50)
 	if params.Limit != nil {
 		// Bound BEFORE narrowing to int32 — guards against negative or
-		// > 2B inputs that would overflow the conversion.
+		// > 2B inputs that would overflow the conversion. The contract's
+		// minimum is 1: limit=0 used to reach the cursor code with no rows
+		// and panic (spec api-audit-events-query C-04/AC-32, CP
+		// bugs/OW-OW-180).
 		v := *params.Limit
-		if v < 0 || v > 200 {
+		if v < 1 || v > 200 {
 			writeError(w, http.StatusBadRequest, "pagination.limit_exceeded", "client",
-				"limit must be between 0 and 200", false)
+				"limit must be between 1 and 200", false)
 			return
 		}
 		limit = int32(v)
 	}
 
-	rows, err := h.queryEvents(r.Context(), params, limit)
+	// Ask for one row past the page. The extra row is never returned; it
+	// only tells us another page exists, so an exactly full last page gets
+	// next_cursor null instead of a cursor to an empty page (spec
+	// api-audit-events-query C-02/AC-08/AC-35, CP bugs/OW-OW-182).
+	rows, err := h.queryEvents(r.Context(), params, limit+1)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "server.internal", "server",
 			"failed to query audit events", true)
 		return
+	}
+	hasMore := len(rows) > int(limit)
+	if hasMore {
+		rows = rows[:limit]
 	}
 
 	items := make([]api.AuditEvent, 0, len(rows))
@@ -567,10 +578,10 @@ func (h *handlers) GetAuditEvents(w http.ResponseWriter, r *http.Request, params
 	}
 
 	resp := api.AuditEventsPage{Items: items}
-	if len(rows) == int(limit) {
-		// More may exist; emit the compound keyset cursor "<ts>|<id>" so the
-		// next page resumes after the exact boundary row (not just its
-		// timestamp), matching the (occurred_at, id) ORDER BY.
+	if hasMore {
+		// Emit the compound keyset cursor "<ts>|<id>" of the last returned
+		// row so the next page resumes after the exact boundary row (not
+		// just its timestamp), matching the (occurred_at, id) ORDER BY.
 		boundary := rows[len(rows)-1]
 		last := boundary.OccurredAt.Format(time.RFC3339Nano) + "|" + boundary.Id.String()
 		resp.NextCursor = &last
@@ -696,6 +707,12 @@ WHERE 1=1
 			if err := json.Unmarshal(detailBytes, &d); err == nil {
 				ev.Detail = &d
 			}
+		}
+		// The column is NULL when the writer scrubbed nothing; the contract
+		// declares redactions a non-nullable array, so send [] rather than
+		// null (spec api-audit-events-query C-05/AC-34, CP bugs/OW-OW-181).
+		if redactions == nil {
+			redactions = []string{}
 		}
 		ev.Redactions = &redactions
 		out = append(out, ev)

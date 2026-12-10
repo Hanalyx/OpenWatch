@@ -1,7 +1,7 @@
 spec:
   id: api-remediation
   title: Remediation governance - request/approve lifecycle, projected lift, and queued single-rule execute/rollback (OpenWatch Core, free)
-  version: "1.9.0"
+  version: "1.9.1"
   status: approved
   tier: 1
 
@@ -26,6 +26,11 @@ spec:
       host and NEVER mutates host_rule_state or transactions: Request, Approve,
       Reject are pure state transitions over remediation_requests, and
       ProjectLift is a read-only projection over host_rule_state.
+
+      v1.9.1 - scope no longer lists an audit-events endpoint. It was never
+      served: GET /api/v1/remediation/requests/{id}/audit-events is absent
+      from api/openapi.yaml and has no handler. It appears only in the
+      skeleton api/remediation.yaml.
 
       OPEN-CORE BOUNDARY: read (remediation:read), request
       (remediation:request), approve/reject (remediation:approve), and the act
@@ -77,7 +82,7 @@ spec:
         - remediation_requests + remediation_transactions tables (migration 0037)
         - The free lifecycle service - Request / Approve / Reject / Get / ListRequests / ListSteps / ProjectLift
         - The execution service methods - MarkExecuting / RecordExecution / MarkRolledBack + the remediation_transactions journal
-        - The free HTTP endpoints (list, get, request, approve, reject, steps, audit-events)
+        - The free HTTP endpoints (list, get, request, approve, reject, steps)
         - The queued single-rule execute/rollback (Tier A free core) - HMAC-signed remediation job, worker dispatch by job_type, host_rule_state flip-to-pass on a committed run
       excludes:
         - :dry-run (returns 501, not yet built; no longer license-gated)
@@ -167,33 +172,178 @@ spec:
       description: 'Approval is conditional on the remediation track. A free-core Request (requiresApproval=false) is AUTO-APPROVED: it inserts an approved row (host_id, rule_id, requested_by, optional scan_run_id and projected-lift snapshot, reviewed_at set, reviewed_by NULL, an auto-approved review_note) and emits remediation.requested then remediation.approved. A requiresApproval=true Request (the licensed bulk/auto track) inserts pending_approval instead. A second Request for the same host+rule while one is open (pending_approval/approved/dry_run_complete/executing) returns ErrDuplicateOpen; an empty rule_id returns ErrInvalidInput; a fresh Request after the prior one reached a terminal state succeeds'
       priority: critical
       references_constraints: [C-02]
+      inputs:
+        function: remediation.Service.Request(ctx, host_id, rule_id, scan_run_id, requested_by, requires_approval)
+        host: one seeded host
+        cases:
+          free_core:
+            call: {rule_id: sshd-permit-root-no, requires_approval: false}
+            expected: {status: approved, reviewed_at: set, reviewed_by: null, review_note_contains: auto-approved, audit_codes_in_order: [remediation.requested, remediation.approved]}
+          approval_required:
+            call: {rule_id: needs-approval, requires_approval: true}
+            expected: {status: pending_approval}
+          duplicate_open:
+            existing_row_status: [pending_approval, approved, dry_run_complete, executing]
+            call: {same host_id and rule_id as the existing row}
+            expected: {error: ErrDuplicateOpen}
+          empty_rule:
+            call: {rule_id: "  "}
+            expected: {error: ErrInvalidInput}
+          reopen_after_terminal:
+            existing_row_status: [rejected, executed, rolled_back, failed, staged, reverted, not_applied, partially_applied]
+            call: {same host_id and rule_id as the existing row}
+            expected: {error: none}
+          with_scan_run:
+            call: {rule_id: rule-with-run, scan_run_id: the host's current scan run}
+            expected: {scan_run_id: the given scan run, stored: true}
+      expected_output:
+        result: $expected
     - id: AC-02
       description: 'Approve (requester != reviewer) moves pending_approval->approved, sets reviewed_by/reviewed_at, emits remediation.approved; Reject moves pending_approval->rejected and emits remediation.approved with detail.outcome=rejected. Approving or Rejecting a non-pending_approval row returns ErrWrongState'
       priority: critical
       references_constraints: [C-03]
+      inputs:
+        function: remediation.Service.Approve and remediation.Service.Reject(ctx, id, reviewer, note)
+        requests: two pending_approval requests raised by one user and reviewed by a different user
+        cases:
+          approve_pending: {call: Approve, row_status: pending_approval, expected: {status: approved, reviewed_by: the reviewer}}
+          approve_approved: {call: Approve, row_status: approved, expected: {error: ErrWrongState}}
+          reject_pending: {call: Reject, row_status: pending_approval, expected: {status: rejected}}
+          approve_rejected: {call: Approve, row_status: rejected, expected: {error: ErrWrongState}}
+          approve_missing: {call: Approve, row: a fresh UUID with no row, expected: {error: ErrNotFound}}
+      expected_output:
+        result: $expected
+        audit:
+          remediation.approved_count: 2
+          reject_event: remediation.approved with detail.outcome rejected
     - id: AC-03
       description: 'Approve and Reject with reviewer == requester return ErrSelfReview and leave the row unchanged'
       priority: critical
       references_constraints: [C-04]
+      inputs:
+        function: remediation.Service.Approve and remediation.Service.Reject
+        request: {status: pending_approval, requested_by: user U}
+        cases:
+          self_approve: {call: Approve, reviewer: U}
+          self_reject: {call: Reject, reviewer: U}
+      expected_output:
+        error: ErrSelfReview
+        row_status_after: pending_approval
     - id: AC-04
       description: 'No free remediation path writes host_rule_state or transactions, and no free path opens a host transport (source inspection of internal/remediation). ProjectLift returns per-framework deltas for a failing rule read from host_rule_state, and degrades to an empty projection (no error) when framework_refs is absent'
       priority: critical
       references_constraints: [C-01, C-07]
+      inputs:
+        dependency_scan: go list -deps of internal/remediation
+        forbidden_dependencies: [github.com/Hanalyx/openwatch/internal/ssh, github.com/Hanalyx/openwatch/internal/kensa, github.com/Hanalyx/kensa, golang.org/x/crypto/ssh]
+        host_rule_state:
+          rule-active: {status: fail, framework_refs: {cis_rhel9_v2: ["1.1"], stig_rhel9_v2r7: [V-1]}}
+          rule-b: {status: pass, framework_refs: {cis_rhel9_v2: ["1.2"]}}
+          rule-c: {status: fail, framework_refs: {cis_rhel9_v2: ["1.3"]}}
+          rule-d: {status: fail, framework_refs: {nist_800_53_r5: [AC-6]}}
+          rule-e: {status: pass, framework_refs: {stig_rhel9_v2r7: [V-2]}}
+        cases:
+          lift_failing_rule: {call: ProjectLift, rule_id: rule-active, expected: {cis: 33.33, stig: 50.0, nist: null}}
+          lift_passing_rule: {call: ProjectLift, rule_id: rule-b, expected: {cis: null, stig: null, nist: null}}
+          lift_unknown_rule: {call: ProjectLift, rule_id: rule-unknown, expected: {cis: null, error: none}}
+          request_snapshot: {call: Request (free core), rule_id: rule-active, expected: {projected_cis: 33.33}}
+          free_cycle: {call: Request, Approve, Request, Reject, expected: {transactions_rows_written: 0, host_rule_state_rule_free: fail}}
+      expected_output:
+        linked_forbidden_dependencies: []
+        result: $expected
+        host_rule_state_rule_active_after: fail
+        journal_steps_for_request: 0
     - id: AC-05
       description: 'Endpoint RBAC + lifecycle: POST /api/v1/remediation/requests requires remediation:request, 404s an unknown host_id, and (free core) returns the request AUTO-APPROVED; GET /requests, GET /requests/{id}, GET /requests/{id}/steps require remediation:read; POST :approve and :reject require remediation:approve and enforce separation of duties (the requester cannot approve their own request, 409); anonymous callers are rejected on all. The approve endpoint is exercised on an approval-required (pending_approval) request since the free-core request auto-approves'
       priority: critical
       references_constraints: [C-05, C-03]
+      inputs:
+        operations: [listRemediationRequests, requestRemediation, getRemediationRequest, listRemediationSteps, getRemediationPlan, approveRemediation, rejectRemediation, dryRunRemediation, executeRemediation, rollbackRemediation]
+        base_path: /api/v1/remediation/requests
+        credentials: openwatch_session cookie of the seeded fixture user for the role, or none for anonymous
+        cases:
+          anonymous_any:
+            caller: anonymous
+            request: each of the ten operations, with a seeded pending_approval request id where the path needs one
+            expected: {status: 401}
+          request_as_viewer: {caller: viewer, request: POST base_path with host_id and rule_id sshd-permit-root-no, expected: {status: 403}}
+          request_unknown_host: {caller: ops_lead, request: POST base_path with a fresh host_id, expected: {status: 404, error_code: hosts.not_found, remediation_rows_written: 0}}
+          request_as_ops_lead: {caller: ops_lead, request: POST base_path with host_id and rule_id sshd-permit-root-no, expected: {status: 201, body: {status: approved, rule_id: sshd-permit-root-no}}}
+          request_duplicate: {caller: ops_lead, request: the same POST again, expected: {status: 409}}
+          approve_without_permission: {caller: ops_lead, request: "POST <id>:approve on a pending_approval request ops_lead raised", expected: {status: 403}}
+          approve_by_other_reviewer: {caller: security_admin, request: "POST <id>:approve on that request", expected: {status: 200, body: {status: approved}}}
+          approve_again: {caller: security_admin, request: "POST <id>:approve on the same request", expected: {status: 409}}
+          approve_own_request: {caller: security_admin, request: "POST <id>:approve on a pending_approval request security_admin raised", expected: {status: 409}}
+          reject_without_permission: {caller: ops_lead, request: "POST <id>:reject on a pending_approval request", expected: {status: 403}}
+          reject_own_request: {caller: security_admin, request: "POST <id>:reject on a pending_approval request security_admin raised", expected: {status: 409, error_code: remediation.self_review}}
+          reject_by_other_reviewer: {caller: security_admin, request: "POST <id>:reject on a request ops_lead raised", expected: {status: 200, body: {status: rejected}}}
+          get_as_viewer: {caller: viewer, request: GET <id>, expected: {status: 200}}
+          steps_as_viewer: {caller: viewer, request: GET <id>/steps on a request with no journal, expected: {status: 200, body: {steps_count: 0}}}
+          list_as_viewer: {caller: viewer, request: GET base_path, expected: {status: 200, body: {requests_count_at_least: 1, first_host_name: non-empty}}}
+      expected_output:
+        response: $expected
     - id: AC-06
       description: 'Execute/rollback are FREE core: a caller WITH remediation:execute executing an approved request gets 202 and a remediation job is enqueued. A free-core request is auto-approved, so it executes directly with no separate approval step. A caller LACKING remediation:execute is 403; executing a non-approved (pending_approval) request is 409; rolling back (remediation:rollback) a request that is not rollback-eligible is 409 (eligibility is Status.RollbackEligible - executed OR staged - never a literal equality with executed; see AC-09). No remediation act endpoint returns 402. :dry-run returns 501. request/approve/reject and the GET reads return their normal status codes.'
       priority: critical
       references_constraints: [C-06]
+      inputs:
+        operations: [executeRemediation, rollbackRemediation, dryRunRemediation]
+        base_path: /api/v1/remediation/requests
+        credentials: openwatch_session cookie of the seeded fixture user for the role
+        cases:
+          execute_as_viewer: {caller: viewer, request: "POST <id>:execute on an approved request", expected: {status: 403}}
+          execute_pending: {caller: security_admin, request: "POST <id>:execute on a pending_approval request", expected: {status: 409}}
+          execute_approved: {caller: security_admin, request: "POST <id>:execute on the auto-approved request", expected: {status: 202, body: {status: queued, job_id: non-empty}, remediation_jobs_enqueued: 1}}
+          rollback_not_executed: {caller: security_admin, request: "POST <id>:rollback on a request that has not executed", expected: {status: 409}}
+          dry_run: {caller: security_admin, request: "POST <id>:dry-run on an approved request", expected: {status: 501, error_code: remediation.not_implemented}}
+          dry_run_as_viewer: {caller: viewer, request: "POST <id>:dry-run", expected: {status: 403}}
+      expected_output:
+        response: $expected
+        status_402_returned: never
     - id: AC-07
-      description: 'Worker execution path: a queued remediation job with a valid HMAC drives an approved request approved -> executing -> executed when the executor returns a committed transaction, writes a remediation_transactions journal row (kensa_txn_id, phase_result=committed), and flips the rule to pass in host_rule_state (the compliance score moves). A committed run that the executor reports as errored, or a host-side failure, transitions the request to failed and writes no flip. A job whose payload HMAC does not verify is dead-lettered (queue.Fail) with scheduler.job.hmac_rejected and no executor invocation.'
+      description: 'Worker execution path: a queued remediation job with a valid HMAC drives an approved request approved -> executing -> executed when the executor returns a committed transaction, writes a remediation_transactions journal row (kensa_txn_id, phase_result=committed), and flips the rule to pass in host_rule_state (the compliance score moves). An errored transaction, or an executor error that is not a lost race for the host (a host-side failure), transitions the request to failed and writes no flip. A job whose payload HMAC does not verify is dead-lettered (queue.Fail) with scheduler.job.hmac_rejected and no executor invocation.'
       priority: critical
       references_constraints: [C-08]
+      inputs:
+        function: RemediationWorker.ProcessJob on one execute job for an approved request
+        cases:
+          committed:
+            job: HMAC-signed with the worker's queue key, rule sshd-permit-root-no
+            executor: Kensa remediate stubbed to return one committed transaction with txn_id 0193a5c2-0000-7000-8000-000000000701
+            expected: {executor_calls: 1, request_status: executed, journal_rows: 1, phase_result: committed, kensa_txn_id: "0193a5c2-0000-7000-8000-000000000701", host_rule_state: pass, job_status: completed, remediation_executed_events: 1}
+          errored:
+            job: HMAC-signed with the worker's queue key, rule auditd-enabled
+            executor: Kensa remediate stubbed to return one errored transaction
+            expected: {request_status: failed, host_rule_state_row: absent}
+          host_side_failure:
+            job: HMAC-signed with the worker's queue key, rule auditd-enabled
+            executor: Kensa remediate stubbed to return reason kensa_error and an error
+            expected: {executor_calls: 1, request_status: failed, review_note: "Remediation did not complete. No host change was committed.", journal_rows: 0, host_rule_state_row: absent, job_status: completed}
+          hmac_mismatch:
+            job: signed with a different key, rule rule-z
+            executor: Kensa remediate stubbed to return committed
+            expected: {executor_calls: 0, job_status: failed, request_status: approved, scheduler_job_hmac_rejected_events: 1}
+      expected_output:
+        result: $expected
     - id: AC-08
       description: 'Per-host remediation serialization: HostHasExecuting(host) reports whether a request is in the executing state on the host; RevertToApproved(id) returns an executing request to approved (and is ErrWrongState otherwise). The worker uses these plus a backoff requeue (queue.EnqueueAfter) so a second concurrent execute/rollback on a busy host requeues and retries once the host frees, instead of colliding on the per-host SSH guard and being marked failed.'
       priority: high
+      inputs:
+        cases:
+          primitives:
+            function: remediation.Service.HostHasExecuting and RevertToApproved
+            sequence: [idle host, seed an executing request, RevertToApproved it, RevertToApproved it again]
+            expected: {busy_idle: false, busy_executing: true, reverted_status: approved, busy_after_revert: false, second_revert_error: ErrWrongState}
+          executing_request_on_host:
+            function: RemediationWorker.ProcessJob on an execute job for approved request R
+            host_state: another request on the same host is executing
+            expected: {executor_calls: 0, request_status: approved, original_job_status: completed, pending_remediation_jobs: 1, deferred_remediation_jobs: 1}
+          lost_race_for_host_guard:
+            function: RemediationWorker.ProcessJob on an execute job for approved request R
+            host_state: the executor's per-host guard is held by a concurrent Remediate call
+            expected: {executor_calls_for_R: 0, request_status: approved, original_job_status: completed, pending_remediation_jobs: 1, deferred_remediation_jobs: 1}
+      expected_output:
+        result: $expected
     - id: AC-09
       description: >
         Staged is a distinct terminal outcome and is never reported as a
@@ -207,6 +357,24 @@ spec:
         staged journal row as well as a committed one.
       priority: critical
       references_constraints: [C-09]
+      inputs:
+        cases:
+          mapping:
+            function: remediation.OutcomeOf, Status.HostMutated, Status.RollbackEligible, remediation.phaseResult and remediation.outcomeReason
+            transaction: {status: staged}
+            expected: {recognized: true, request_status: staged, host_mutated: true, rollback_eligible: true, phase_result: staged, reason_differs_from_failed: true, reason_excludes: "No host change was committed"}
+          worker_execute_then_rollback:
+            function: RemediationWorker.ProcessJob on an execute job, then a rollback job with no txn_id, for rule audit-immutable
+            executor: Kensa remediate stubbed to return one staged transaction with txn_id 0193a5c2-0000-7000-8000-000000000901
+            expected: {request_status_after_execute: staged, host_rule_state_row: absent, rollback_txn_id: "0193a5c2-0000-7000-8000-000000000901", request_status_after_rollback: rolled_back}
+          rollback_endpoint:
+            operation: rollbackRemediation
+            caller: security_admin
+            request: POST /api/v1/remediation/requests/<id>:rollback
+            row_status: [staged, not_applied, reverted, failed]
+            expected: {staged: 202, not_applied: 409, reverted: 409, failed: 409}
+      expected_output:
+        result: $expected
     - id: AC-12
       description: >
         The per-phase Kensa journal survives the boundary. Mapping a
@@ -220,6 +388,43 @@ spec:
         wrote it.
       priority: critical
       references_constraints: [C-09]
+      inputs:
+        cases:
+          mapping:
+            function: kensa.mapTxns
+            transaction:
+              status: rolled_back
+              steps:
+                - {index: 0, mechanism: config_set, capturable: true, success: true, detail: "captured /etc/login.defs PASS_MAX_DAYS 99999"}
+                - {index: 1, mechanism: config_set, capturable: true, success: false, detail: "validate failed: PASS_MAX_DAYS still 99999 after apply"}
+                - {index: 2, mechanism: service_enabled, capturable: false, success: true, staged: true, stranded: true, detail: "auditd immutable (enabled 2); persisted, reboot required"}
+              pre_states:
+                - {index: 0, mechanism: config_set, capturable: true, data: {line: PASS_MAX_DAYS 99999}}
+                - {index: 2, mechanism: service_enabled, capturable: false}
+          steps_endpoint:
+            operation: listRemediationSteps
+            caller: viewer
+            request: GET /api/v1/remediation/requests/<id>/steps
+            journal_row: {phase_result: reverted, mechanism: config_set, phases: the three steps above, pre_state: the two pre-states above}
+      expected_output:
+        mapping:
+          steps_count: 3
+          step_1: {detail: "validate failed: PASS_MAX_DAYS still 99999 after apply", success: false}
+          step_2: {staged: true, stranded: true, capturable: false}
+          pre_states_count: 2
+          pre_state_0_data_line: PASS_MAX_DAYS 99999
+          pre_state_1: {capturable: false, data: empty}
+          timings: {started_at: set, finished_at: set, committed_at: set}
+        steps_endpoint:
+          status: 200
+          schema: RemediationStepList
+          body:
+            steps_count: 1
+            "steps[0]": {phase_result: reverted, mechanism: config_set, phases_count: 3, pre_state_count: 2}
+            "steps[0].phases[1]": {detail: "validate failed: PASS_MAX_DAYS still 99999 after apply", success: false}
+            "steps[0].phases[2]": {staged: true, stranded: true, capturable: false}
+            "steps[0].pre_state[0].data.line": PASS_MAX_DAYS 99999
+            "steps[0].pre_state[1]": {capturable: false, data: empty}
     - id: AC-10
       description: >
         The remaining Kensa outcomes map one-to-one and are individually
@@ -295,6 +500,36 @@ spec:
         control-channel-sensitive flag.
       priority: critical
       references_constraints: [C-09]
+      inputs:
+        operation: getRemediationPlan
+        request: {method: GET, path: "/api/v1/remediation/requests/<id>/plan"}
+        caller: {role: viewer, permission: "remediation:read"}
+        remediation_request: {rule_id: sshd-permit-root-no, status: approved}
+        plan_from_engine:
+          rule_id: sshd-permit-root-no
+          steps:
+            - {index: 0, mechanism: config_set, summary: set PermitRootLogin no, capturable: true}
+            - {index: 1, mechanism: command_exec, summary: reload sshd, capturable: false}
+          checks: [{name: sshd_config, summary: PermitRootLogin is no}]
+          undo: [{index: 0, mechanism: config_set, summary: restore PermitRootLogin yes}]
+          can_undo: 1
+          transactional: true
+          control_channel_sensitive: true
+        cases:
+          no_plan_closure: {plan_closure: nil}
+          planned: {plan_closure: returns plan_from_engine}
+          second_read: {plan_closure: returns plan_from_engine with step 0 summary "set PermitRootLogin no (second read)" on its second call}
+          planning_timed_out: {plan_closure: returns reason timeout and an error}
+        source_inspection: GetRemediationPlan and planFailureMessage in internal/server/remediation_handlers.go
+      expected_output:
+        no_plan_closure: {status: 503, error_code: remediation.plan_unavailable}
+        planned:
+          status: 200
+          schema: RemediationPlan
+          body: {rule_id: sshd-permit-root-no, reversible_steps: 1, transactional: true, control_channel_sensitive: true, steps: [{summary: set PermitRootLogin no, capturable: true}, {summary: reload sshd, capturable: false}], checks: [{name: sshd_config, summary: PermitRootLogin is no}], undo: [{summary: restore PermitRootLogin yes}]}
+        second_read: {plan_closure_calls: 2, "steps[0].summary": "set PermitRootLogin no (second read)"}
+        planning_timed_out: {status: 502, error_code: remediation.plan_failed, human_message: "planning timed out reaching the host, so its current state is unknown"}
+        source_inspection: {enforces: auth.RemediationRead, contains_none_of: [cache, memo, ttl], failure_sentences_for: [not trusted, could not be decrypted, already running, timed out], default_branch_prefix: "could not plan against the host: "}
     - id: AC-14
       description: >
         An already-compliant run is never reported as a change. Kensa returns
@@ -306,11 +541,31 @@ spec:
         describing no change. The reason names the actual news, that the host
         already satisfied the rule, because "not applied" alone reads as an
         engine refusal. The field is consulted on the remediation path only:
-        Kensa leaves it false on the check-only transactions inside a scan
-        result, where every passing rule would otherwise look like a real
-        remediation.
+        OpenWatch reads AlreadyCompliant nowhere on the scan path, because on
+        a check-only transaction inside a scan result every passing rule
+        would otherwise look like a real remediation.
       priority: critical
       references_constraints: [C-09]
+      inputs:
+        cases:
+          already_compliant:
+            function: remediation.OutcomeOf and remediation.rollUpOutcome
+            transaction: {status: committed, already_compliant: true}
+            expected: {recognized: true, request_status: not_applied, roll_up_status: not_applied, reason_contains: [already satisfied, nothing to roll back], reason_excludes: declined}
+          real_commit:
+            function: remediation.OutcomeOf
+            transaction: {status: committed, already_compliant: false}
+            expected: {request_status: executed}
+          refusal_keeps_its_sentence:
+            function: remediation.rollUpOutcome
+            transaction: {status: refused, host_unchanged: true}
+            expected: {reason_contains: declined}
+          readers_of_the_field:
+            source_scan: every non-test .go file under internal/ and cmd/ that mentions AlreadyCompliant
+            expected: {files_outside_remediation_path: [], still_read_in: [internal/kensa/remediatefunc.go, internal/worker/remediation_worker.go]}
+      expected_output:
+        result: $expected
+        not_applied_differs_from: [executed, staged]
     - id: AC-15
       description: >
         The captured pre-state is rendered, and rendered as display text rather
@@ -324,6 +579,33 @@ spec:
         no Data key itself, in Go or in TypeScript.
       priority: critical
       references_constraints: [C-09]
+      inputs:
+        cases:
+          mapping:
+            function: kensa.mapPreStates
+            pre_states:
+              - {index: 0, mechanism: service_enabled, capturable: false}
+              - {index: 1, mechanism: file_permissions, capturable: true, data: {path: /etc/shadow, mode: "0640"}}
+          go_source:
+            file: internal/kensa/remediatefunc.go
+            forbidden: ['Data["prior_line"]', 'Data["prior_value"]', 'Data["content"]']
+          frontend_source:
+            files: every non-test .ts or .tsx file under frontend/src, outside the generated api folder, that mentions RemediationPreState or pre_state
+            forbidden_pattern: a keyed read of data, such as data.key, data?.key or data["key"]
+          persisted:
+            function: remediation.Service.RecordExecution on an executing request
+            transaction: {status: committed, kensa_version: v0.13.0, mechanism: config_set, pre_state: [{index: 0, mechanism: config_set, capturable: true, data: {line: PermitRootLogin yes}, summary: PermitRootLogin was yes}]}
+          plan_preview:
+            operation: getRemediationPlan
+            caller: viewer
+            plan_closure:
+              returns_before: [{index: 0, mechanism: config_set, summary: PermitRootLogin was yes}]
+      expected_output:
+        mapping: {non_capturable_summary: non-empty marker, non_capturable_capturable: false, capturable_data_path: /etc/shadow, capturable_summary: non-empty}
+        go_source: {forbidden_reads_found: []}
+        frontend_source: {files_scanned_at_least: 1, files_decoding: []}
+        persisted: {kensa_version: v0.13.0, "pre_state[0].summary": PermitRootLogin was yes, "pre_state[0].data.line": PermitRootLogin yes}
+        plan_preview: {status: 200, "before[0].summary": PermitRootLogin was yes, remediation_transactions_rows_written: 0}
     - id: AC-16
       description: >
         The terminal audit outcome mirrors the six-outcome status. Driven through
@@ -336,6 +618,19 @@ spec:
         transaction carries outcome "failed".
       priority: critical
       references_constraints: [C-09, C-10]
+      inputs:
+        function: RemediationWorker.ProcessJob on an execute job for an approved request on rule audit-sudo-log, signed with an actor
+        cases:
+          staged: {executor_status: staged, expected: {request_status: staged, outcome: staged, status: staged}}
+          committed: {executor_status: committed, expected: {request_status: executed, outcome: executed, status: executed}}
+          errored: {executor_status: errored, expected: {request_status: failed, outcome: failed, status: failed}}
+          rollback:
+            sequence: execute with executor_status staged, then a rollback job for the same request
+            expected: {request_status: rolled_back, rolled_back_event_outcome: rolled_back}
+      expected_output:
+        remediation_executed_events: 1
+        detail: {outcome: $expected.outcome, status: $expected.status}
+        staged_audited_as_failed: never
     - id: AC-17
       description: >
         User-initiated terminal events retain the initiating actor; system work
@@ -350,6 +645,34 @@ spec:
         shape) still verifies.
       priority: critical
       references_constraints: [C-08, C-10]
+      inputs:
+        actor: a user id U
+        cases:
+          execute_event_user:
+            function: RemediationWorker.ProcessJob on an execute job signed with actor U
+            executor_status: [committed, staged, errored]
+            expected: {remediation_executed_actor: {type: user, id: U}}
+          execute_event_system:
+            function: RemediationWorker.ProcessJob on an execute job signed with no actor
+            executor_status: committed
+            expected: {remediation_executed_actor: {type: system, id: ""}}
+          rollback_event_user:
+            function: RemediationWorker.ProcessJob on an execute job, then a rollback job, both signed with actor 0193a5c2-0000-7000-8000-000000001701
+            expected: {remediation_rolled_back_actor: {type: user, id: "0193a5c2-0000-7000-8000-000000001701"}}
+          rollback_event_system:
+            function: the same two jobs signed with no actor
+            expected: {remediation_rolled_back_actor: {type: system, id: ""}}
+          handlers:
+            operations: [executeRemediation, rollbackRemediation]
+            caller: security_admin
+            request: POST <id>:execute on an approved request, and POST <id>:rollback on an executed request
+            expected: {status: 202, queued_payload_actor_id: security_admin's user id, rollback_payload_action: rollback}
+          signature:
+            function: signRemediation, verifyRemediation, MarshalRemediationJob and parseRemediationPayload with one key
+            payload: {rule_id: audit-sudo-log, action: execute, actor_id: alice}
+            expected: {own_tag_verifies: true, actor_removed_verifies: false, actor_replaced_verifies: false, no_actor_payload_has_actor_id_key: false, legacy_payload_verifies: true, wire_actor_id: alice, round_trip_verifies: true, wire_actor_replaced_verifies: false}
+      expected_output:
+        result: $expected
     - id: AC-18
       description: >
         v1.8.0 - the nist projection counts NIST SP 800-53 only. On a host whose
@@ -361,6 +684,19 @@ spec:
         rule.
       priority: high
       references_constraints: [C-07]
+      inputs:
+        function: remediation.Service.ProjectLift(ctx, host_id, rule_id)
+        host_rule_state:
+          r53-fail: {status: fail, framework_refs: {nist_800_53: [AC-2]}}
+          r53-pass: {status: pass, framework_refs: {nist_800_53: [AC-3]}}
+          rboth-pass: {status: pass, framework_refs: {nist_800_53: [AC-6], nist_800_171: ["3.1.5[a]"]}}
+          r171-fail: {status: fail, framework_refs: {nist_800_171: ["3.13.9[c]"]}}
+        cases:
+          rule_mapped_to_800_53: {rule_id: r53-fail, expected: {nist: 33.33}}
+          rule_mapped_to_800_171_only: {rule_id: r171-fail, expected: {nist: null}}
+      expected_output:
+        nist: $expected.nist
+        forbidden_nist_for_r53_fail: 25
     - id: AC-19
       description: >
         v1.9.0 - Kensa's refused status with HostUnchanged=true is not_applied.

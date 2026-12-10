@@ -109,6 +109,13 @@ func (h *handlers) GetAuditEventsExport(w http.ResponseWriter, r *http.Request, 
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("Content-Disposition",
 			fmt.Sprintf("attachment; filename=%q", "audit-log-"+stamp+".json"))
+		// queryEvents returns a nil slice when nothing matches, and a nil
+		// slice encodes as null. The contract promises an AuditEvent array,
+		// so an empty result is [] (spec api-audit-events-query AC-13, CP
+		// bugs/OW-OW-166).
+		if rows == nil {
+			rows = []api.AuditEvent{}
+		}
 		w.WriteHeader(http.StatusOK)
 		enc := json.NewEncoder(w)
 		enc.SetIndent("", "  ")
