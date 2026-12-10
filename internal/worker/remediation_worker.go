@@ -113,7 +113,7 @@ func NewRemediationWorker(cfg RemediationConfig) *RemediationWorker {
 // error is logged, never propagated. reason is what the request records about
 // the failure (the review note for an execute, the rollback's own account for
 // a rollback), so the notification names why without the operator opening the
-// request; it is presented, never parsed (api-remediation AC-24).
+// request; it is presented, never parsed (api-remediation AC-27).
 func (w *RemediationWorker) notifyRemediationFailed(ctx context.Context, hostID uuid.UUID, ruleID, action, reason string) {
 	if w.gov == nil {
 		return

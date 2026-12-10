@@ -362,7 +362,7 @@ func rollUpOutcome(ctx context.Context, txns []ExecTxn) (Status, string) {
 	reason := ""
 	// unconfirmed: an errored transaction Kensa could not prove left the host
 	// unchanged. Its error text alone would read as a plain failure, so the
-	// reason leads with the instruction to inspect the host (AC-22).
+	// reason leads with the instruction to inspect the host (AC-25).
 	unconfirmed := false
 	// Already-compliant needs its own sentence. It maps to not_applied, which
 	// otherwise reads as "the engine declined" -- true but unhelpful when the
@@ -413,7 +413,7 @@ func rollUpOutcome(ctx context.Context, txns []ExecTxn) (Status, string) {
 	}
 	// A success can carry an Error too: Kensa committed or staged the change
 	// and reported an issue beside it. The success copy stays first, so the
-	// request does not read as a failure, and Kensa's text follows (AC-23).
+	// request does not read as a failure, and Kensa's text follows (AC-26).
 	if (final == StatusExecuted || final == StatusStaged) && reason != "" {
 		return final, withKensaNotice(outcomeReason(final), reason)
 	}
@@ -429,7 +429,7 @@ func rollUpOutcome(ctx context.Context, txns []ExecTxn) (Status, string) {
 }
 
 // unconfirmedHostReason leads the reason when Kensa reported an errored
-// transaction without proving the host unchanged (api-remediation AC-22).
+// transaction without proving the host unchanged (api-remediation AC-25).
 const unconfirmedHostReason = "Remediation did not complete, and Kensa could not confirm the host was left unchanged. Inspect this host."
 
 // withKensaNotice appends Kensa's own text to an OpenWatch sentence, so the

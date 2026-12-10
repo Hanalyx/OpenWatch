@@ -1,7 +1,7 @@
 spec:
   id: api-remediation
   title: Remediation governance - request/approve lifecycle, projected lift, and queued single-rule execute/rollback (OpenWatch Core, free)
-  version: "1.10.0"
+  version: "1.11.0"
   status: approved
   tier: 1
 
@@ -135,7 +135,7 @@ spec:
         audit-rule duplicate-action guard) maps to not_applied when
         HostUnchanged is true and to partially_applied when it is false;
         Kensa's contract requires HostUnchanged=true on refused, so false is a
-        contradiction from the engine and escalates. v1.10.0 - errored maps to
+        contradiction from the engine and escalates. v1.11.0 - errored maps to
         failed when HostUnchanged is true and to partially_applied when it is
         false, with a reason that tells the operator to inspect the host and
         carries Kensa's error text. Kensa defines false as "not provably
@@ -441,8 +441,8 @@ spec:
         host untouched) are reverted, never failed. errored with
         HostUnchanged=true is failed. rollback_failed is partially_applied.
         v1.9.0 - the refusal case moved to AC-19 and AC-20, because Kensa now
-        reports it as its own status. v1.10.0 - errored with
-        HostUnchanged=false is no longer failed and moved to AC-22.
+        reports it as its own status. v1.11.0 - errored with
+        HostUnchanged=false is no longer failed and moved to AC-25.
       priority: critical
       references_constraints: [C-09]
       inputs:
@@ -892,9 +892,9 @@ spec:
             fault: server
             retryable: true
             human_message: planning timed out reaching the host, so its current state is unknown
-    - id: AC-22
+    - id: AC-25
       description: >
-        v1.10.0 - errored with HostUnchanged=false is partially_applied. Kensa
+        v1.11.0 - errored with HostUnchanged=false is partially_applied. Kensa
         defines false as "not provably unchanged" and reports it on errored
         when the engine may have changed the host before failing, for example
         a signing failure after apply. OutcomeOf marks it recognized and maps
@@ -945,9 +945,9 @@ spec:
           host_rule_state_row_for_rule: absent
           first_reversible_txn: none
           job_status: completed
-    - id: AC-23
+    - id: AC-26
       description: >
-        v1.10.0 - a success that carries an Error is still a success. Kensa
+        v1.11.0 - a success that carries an Error is still a success. Kensa
         can commit or stage a change and report an issue beside it. The
         roll-up keeps the success copy for executed or staged and appends
         Kensa's text after it, rather than replacing the copy with the text;
@@ -989,9 +989,9 @@ spec:
           review_note: $expected_reason
           host_rule_state_for_rule: pass
           failure_notifications: []
-    - id: AC-24
+    - id: AC-27
       description: >
-        v1.10.0 - the remediation-failure notification carries the reason the
+        v1.11.0 - the remediation-failure notification carries the reason the
         request records. For an execute that ends failed or
         partially_applied it is the request's review note, so a held host's
         notification names Kensa's route and an unconfirmed host's names the

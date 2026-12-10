@@ -9,8 +9,8 @@
 //	AC-19  TestOutcome_KensaRefusedIsNotApplied
 //	AC-20  TestOutcome_RefusedWithHostChangedEscalates
 //	AC-21  TestOutcome_HeldHostErroredStaysFailed
-//	AC-22  TestOutcome_ErroredHostNotProvenUnchangedEscalates
-//	AC-23  TestOutcome_SuccessWithNoticeKeepsSuccessCopy
+//	AC-25  TestOutcome_ErroredHostNotProvenUnchangedEscalates
+//	AC-26  TestOutcome_SuccessWithNoticeKeepsSuccessCopy
 package remediation
 
 import (
@@ -102,7 +102,7 @@ func TestOutcome_RemainingKensaStatusesMapOneToOne(t *testing.T) {
 
 			// errored that Kensa proved left the host unchanged is a plain
 			// failure. v1.10.0 - errored with HostUnchanged=false is no longer
-			// failed; it escalates, and AC-22 owns that case.
+			// failed; it escalates, and AC-25 owns that case.
 			{"errored", true, StatusFailed, "skipped", false},
 
 			// rollback_failed: applied, then the reversal could not be
@@ -432,15 +432,15 @@ func TestOutcome_HeldHostErroredStaysFailed(t *testing.T) {
 // not prove an errored transaction left the host unchanged.
 const unconfirmedHostCopy = "Remediation did not complete, and Kensa could not confirm the host was left unchanged. Inspect this host."
 
-// @ac AC-22
-// AC-22: errored with HostUnchanged=false is partially_applied. Kensa sets
+// @ac AC-25
+// AC-25: errored with HostUnchanged=false is partially_applied. Kensa sets
 // HostUnchanged=true on every errored path it can prove left the host alone
 // (Kensa 4623e651), and defines false as "not provably unchanged"
 // (api/transaction.go). OpenWatch never synthesizes an errored transaction, so
 // false is Kensa's own claim and it decides severity: the operator is sent to
 // inspect the host, offered no rollback, and still given Kensa's reason.
 func TestOutcome_ErroredHostNotProvenUnchangedEscalates(t *testing.T) {
-	t.Run("api-remediation/AC-22", func(t *testing.T) {
+	t.Run("api-remediation/AC-25", func(t *testing.T) {
 		const kensaText = "audit-sudo-log: signer: key unavailable"
 		cases := []struct {
 			name       string
@@ -487,14 +487,14 @@ func TestOutcome_ErroredHostNotProvenUnchangedEscalates(t *testing.T) {
 	})
 }
 
-// @ac AC-23
-// AC-23: a success that carries an Error keeps the success copy and appends
+// @ac AC-26
+// AC-26: a success that carries an Error keeps the success copy and appends
 // Kensa's text. Kensa can commit or stage a change and still report an issue
 // beside it (for example a safety record it could not clear). Before this the
 // roll-up took the first Error as the whole reason, so an executed request
 // read as a bare error message and the operator could not tell it had worked.
 func TestOutcome_SuccessWithNoticeKeepsSuccessCopy(t *testing.T) {
-	t.Run("api-remediation/AC-23", func(t *testing.T) {
+	t.Run("api-remediation/AC-26", func(t *testing.T) {
 		const notice = "deadman: the timer record could not be cleared"
 		cases := []struct {
 			name   string

@@ -6,9 +6,9 @@
 //	AC-07  TestRemediationWorker_Execute_Errored_Failed_NoFlip
 //	AC-07  TestRemediationWorker_HMACMismatch_DeadLettered_NoExecutorCall
 //	AC-21  TestRemediationWorker_HeldHostIsAFailureThatNotifies
-//	AC-22  TestRemediationWorker_ErroredHostNotProvenUnchangedEscalates
-//	AC-23  TestRemediationWorker_CommittedWithNoticeIsASuccess
-//	AC-24  TestRemediationWorker_FailureNotificationCarriesReason
+//	AC-25  TestRemediationWorker_ErroredHostNotProvenUnchangedEscalates
+//	AC-26  TestRemediationWorker_CommittedWithNoticeIsASuccess
+//	AC-27  TestRemediationWorker_FailureNotificationCarriesReason
 
 package worker
 
@@ -140,7 +140,7 @@ func fakeRemediate(status string, calls *atomic.Int64) kensa.RemediateFunc {
 				Evidence: ev,
 				// An errored fixture stands for a plain failure, which Kensa
 				// reports with HostUnchanged=true. Unset, it would read as
-				// "not provably unchanged" and escalate (api-remediation AC-22).
+				// "not provably unchanged" and escalate (api-remediation AC-25).
 				HostUnchanged: status == "errored",
 			}},
 		}, "", nil
@@ -594,15 +594,15 @@ func TestRemediationWorker_HeldHostIsAFailureThatNotifies(t *testing.T) {
 	})
 }
 
-// @ac AC-22
-// AC-22, through the worker: a real Kensa result, errored with
+// @ac AC-25
+// AC-25, through the worker: a real Kensa result, errored with
 // HostUnchanged=false and no steps, goes through the production mapping
 // (mapTxns, then mapExecTxns), RecordExecution and finishExecute. The request
 // ends partially_applied with the inspect copy and Kensa's text as its review
 // note, one failure notification is raised, no rule is flipped, and no
 // rollback is offered.
 func TestRemediationWorker_ErroredHostNotProvenUnchangedEscalates(t *testing.T) {
-	t.Run("api-remediation/AC-22", func(t *testing.T) {
+	t.Run("api-remediation/AC-25", func(t *testing.T) {
 		pool := freshPool(t)
 		user := seedUser(t, pool)
 		hostID := seedHost(t, pool, user)
@@ -684,13 +684,13 @@ func TestRemediationWorker_ErroredHostNotProvenUnchangedEscalates(t *testing.T) 
 	})
 }
 
-// @ac AC-23
-// AC-23, through the worker: a committed transaction that carries an Error is
+// @ac AC-26
+// AC-26, through the worker: a committed transaction that carries an Error is
 // still a success. The request is executed, the rule flips to pass, the review
 // note holds the success copy and Kensa's text, and no failure notification
 // is raised.
 func TestRemediationWorker_CommittedWithNoticeIsASuccess(t *testing.T) {
-	t.Run("api-remediation/AC-23", func(t *testing.T) {
+	t.Run("api-remediation/AC-26", func(t *testing.T) {
 		pool := freshPool(t)
 		user := seedUser(t, pool)
 		hostID := seedHost(t, pool, user)
@@ -751,14 +751,14 @@ func TestRemediationWorker_CommittedWithNoticeIsASuccess(t *testing.T) {
 	})
 }
 
-// @ac AC-24
-// AC-24: the failure notification carries the reason the request records.
+// @ac AC-27
+// AC-27: the failure notification carries the reason the request records.
 // For an execute it is the request's review note, so a held host's
 // notification names Kensa's route, and an unconfirmed host's names the
 // instruction to inspect it. For a rollback that did not restore it is the
 // rollback's own account, including Kensa's detail.
 func TestRemediationWorker_FailureNotificationCarriesReason(t *testing.T) {
-	t.Run("api-remediation/AC-24", func(t *testing.T) {
+	t.Run("api-remediation/AC-27", func(t *testing.T) {
 		execCase := func(t *testing.T, txn kensaapi.TransactionResult) (*govRecorder, string) {
 			t.Helper()
 			pool := freshPool(t)

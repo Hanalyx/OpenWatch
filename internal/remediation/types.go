@@ -218,7 +218,7 @@ type ExecTxn struct {
 	//
 	//   - errored: true is a plain failure (failed); false escalates to
 	//     partially_applied, because Kensa could not prove it left the host
-	//     alone. api-remediation AC-21, AC-22.
+	//     alone. api-remediation AC-21, AC-25.
 	//   - refused: true is not_applied; false is a contradiction of Kensa's
 	//     refused contract (KN-OW-014, condition K1) and escalates to
 	//     partially_applied. api-remediation AC-19, AC-20.
@@ -326,7 +326,7 @@ func OutcomeOf(t ExecTxn) (Status, bool) {
 		// failed check): a failure the operator retries or unblocks. Without
 		// that proof the engine may have changed the host before it failed,
 		// so the operator must inspect it. See the HostUnchanged field.
-		// api-remediation AC-21, AC-22.
+		// api-remediation AC-21, AC-25.
 		if t.HostUnchanged {
 			return StatusFailed, true
 		}
