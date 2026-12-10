@@ -241,8 +241,9 @@ func cmdWorker(cfg *config.Config, args []string, stdout, stderr *os.File) int {
 	// needs a durable SQLite store for rollback pre-state.
 	remExecutor := executor
 	// The worker never serves the plan preview: that is a synchronous API
-	// read, so the closure is discarded here.
-	remFn, rbFn, _, remErr := kensa.NewProductionRemediateFunc(bootCtx, kensa.RemediateFuncDeps{
+	// read, so Plan is discarded here. Remediation is composed only with a
+	// checked evidence signing key (OW-106, system-kensa-evidence-key).
+	remWiring := kensa.NewProductionRemediation(bootCtx, kensa.RemediateFuncDeps{
 		Pool:        pool,
 		Credentials: credSvc,
 		RulesDir:    rulesDir,
@@ -258,13 +259,8 @@ func cmdWorker(cfg *config.Config, args []string, stdout, stderr *os.File) int {
 			return cfg.AllowCredentialSudoPassword, err
 		},
 		StorePath: kensaStorePath(bootCtx),
-	})
-	if remErr != nil {
-		slog.WarnContext(bootCtx, "kensa remediation wiring unavailable — remediation jobs claimed by this worker will fail",
-			slog.String("error", remErr.Error()))
-	} else {
-		remExecutor = remExecutor.WithRemediateFunc(remFn, rbFn)
-	}
+	}, cfg.Kensa.EvidenceSigningKeyFile, cfg.Kensa.EvidencePublicKeyDir)
+	remExecutor = applyRemediationWiring(bootCtx, remExecutor, remWiring)
 	// One in-app feed store, shared by the remediation-failure governance
 	// notifier and the scan worker's regression projector.
 	notifFeedStore := notifyfeed.NewStore(pool)

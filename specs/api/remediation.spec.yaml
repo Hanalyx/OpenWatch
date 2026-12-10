@@ -1,7 +1,7 @@
 spec:
   id: api-remediation
   title: Remediation governance - request/approve lifecycle, projected lift, and queued single-rule execute/rollback (OpenWatch Core, free)
-  version: "1.9.1"
+  version: "1.10.0"
   status: approved
   tier: 1
 
@@ -498,6 +498,8 @@ spec:
         carries Kensa's own step, validator and rollback summaries verbatim,
         the count of steps that actually captured pre-state, and the
         control-channel-sensitive flag.
+        Each refusal also has its own criterion, AC-22 to AC-24 (1.10.0,
+        OW-106).
       priority: critical
       references_constraints: [C-09]
       inputs:
@@ -803,3 +805,84 @@ spec:
           failure_notifications: [{action: execute, final_status: failed, host: the request's host, rule: audit-sudo-log}]
           host_rule_state_row_for_rule: absent
           job_status: completed
+    - id: AC-22
+      description: >
+        1.10.0 (OW-106, AC-19 before the merge with main 1.9.0).
+        When the rule corpus is not loaded, getRemediationPlan
+        returns 503 naming the corpus, rather than an empty plan, which would
+        read as "this fix does nothing".
+      priority: critical
+      references_constraints: [C-09]
+      inputs:
+        operation: getRemediationPlan
+        request:
+          method: GET
+          path: /api/v1/remediation/requests/{rid}/plan
+          credentials: session cookie of the caller
+        caller: {role: viewer, permission: "remediation:read"}
+        remediation_request: {rid: {generated: remediation_requests.id}, rule_id: etc-group-backup-permissions}
+        plan_func: nil
+        plan_unavailable_reason: rule_corpus_unavailable
+      expected_output:
+        status: 503
+        schema: ErrorEnvelope
+        body:
+          error:
+            code: remediation.plan_unavailable
+            fault: server
+            retryable: false
+            human_message: planning needs the Kensa rule corpus, which is not loaded on this server
+    - id: AC-23
+      description: >
+        1.10.0 (OW-106, AC-20 before the merge with main 1.9.0).
+        When the Kensa engine could not start,
+        getRemediationPlan returns 503 naming the engine, not the corpus. An
+        unusable evidence signing key is not this case: planning does not
+        sign, and the preview stays live (system-kensa-evidence-key AC-08).
+      priority: critical
+      references_constraints: [C-09]
+      inputs:
+        operation: getRemediationPlan
+        request:
+          method: GET
+          path: /api/v1/remediation/requests/{rid}/plan
+          credentials: session cookie of the caller
+        caller: {role: viewer, permission: "remediation:read"}
+        remediation_request: {rid: {generated: remediation_requests.id}, rule_id: etc-group-backup-permissions}
+        plan_func: nil
+        plan_unavailable_reason: engine_unavailable
+      expected_output:
+        status: 503
+        schema: ErrorEnvelope
+        body:
+          error:
+            code: remediation.plan_unavailable
+            fault: server
+            retryable: false
+            human_message: planning needs the Kensa engine, which could not start on this server
+    - id: AC-24
+      description: >
+        1.10.0 (OW-106, AC-21 before the merge with main 1.9.0).
+        When planning times out reaching the host,
+        getRemediationPlan returns 502 and says so, rather than a bare
+        failure. Planning reaches the host, so the failure is the host's.
+      priority: critical
+      references_constraints: [C-09]
+      inputs:
+        operation: getRemediationPlan
+        request:
+          method: GET
+          path: /api/v1/remediation/requests/{rid}/plan
+          credentials: session cookie of the caller
+        caller: {role: viewer, permission: "remediation:read"}
+        remediation_request: {rid: {generated: remediation_requests.id}, rule_id: etc-group-backup-permissions}
+        plan_func: "returns kensa.ReasonTimeout with error dial tcp 192.0.2.10:22: i/o timeout"
+      expected_output:
+        status: 502
+        schema: ErrorEnvelope
+        body:
+          error:
+            code: remediation.plan_failed
+            fault: server
+            retryable: true
+            human_message: planning timed out reaching the host, so its current state is unknown

@@ -262,8 +262,25 @@ func TestSource_NoDiskWriteOfCredentialBytes(t *testing.T) {
 			{`/tmp/`, "no path under /tmp may appear; keys live in memory only"},
 		}
 
+		// The one allowed disk write in this package, line for line. It is
+		// not an SSH credential: Kensa v0.12.0 loads its evidence signing
+		// key only from a path, so ComposeWithEvidenceKey hands it a 0600
+		// copy, in a new 0700 temporary directory, of the operator-provisioned
+		// key file it just checked, and removes the copy when composition
+		// returns (system-kensa-evidence-key C-03; owner decision
+		// 2026-12-04). Any other forbidden pattern in that file still fails.
+		allowed := map[string]string{
+			"evidencekey.go": "\tif err := os.WriteFile(staged, raw, 0o600); err != nil {\n",
+		}
+
 		for _, f := range files {
 			src := mustReadFile(t, f)
+			if line, ok := allowed[filepath.Base(f)]; ok {
+				if strings.Count(src, line) != 1 {
+					t.Errorf("%s: the allowed evidence-key copy line changed or repeats; review the exception", f)
+				}
+				src = strings.Replace(src, line, "", 1)
+			}
 			for _, p := range forbidden {
 				if strings.Contains(src, p.pattern) {
 					t.Errorf("%s contains forbidden pattern %q — AC-02: %s",

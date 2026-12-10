@@ -2602,7 +2602,7 @@ paths:
             application/json:
               schema: {$ref: '#/components/schemas/ErrorEnvelope'}
         '503':
-          description: Planning is unavailable because the Kensa rule corpus is not loaded
+          description: Planning is unavailable because the Kensa rule corpus is not loaded or the Kensa engine could not start. The body names which.
           content:
             application/json:
               schema: {$ref: '#/components/schemas/ErrorEnvelope'}

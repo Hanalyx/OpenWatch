@@ -8436,7 +8436,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description Planning is unavailable because the Kensa rule corpus is not loaded */
+            /** @description Planning is unavailable because the Kensa rule corpus is not loaded or the Kensa engine could not start. The body names which. */
             503: {
                 headers: {
                     [name: string]: unknown;
