@@ -400,8 +400,11 @@ func (w *RemediationWorker) processRollback(ctx context.Context, j *queue.Job, p
 			message = kensa.EngineUnavailableMessage
 		}
 		w.svc.EmitRollbackNotStarted(ctx, rq, payloadActor(p), unavailable.Code)
-		_ = queue.Fail(ctx, w.pool, j.ID, "rollback did not start: "+message)
-		w.notifyRemediationFailed(ctx, p.HostID, p.RuleID, RemediationActionRollback)
+		// The notification names the same reason the job fails with
+		// (api-remediation AC-27).
+		reason := "rollback did not start: " + message
+		_ = queue.Fail(ctx, w.pool, j.ID, reason)
+		w.notifyRemediationFailed(ctx, p.HostID, p.RuleID, RemediationActionRollback, reason)
 		slog.ErrorContext(ctx, "rollback did not start: remediation is unavailable on this process",
 			slog.String("request_id", p.RequestID.String()),
 			slog.String("code", unavailable.Code),

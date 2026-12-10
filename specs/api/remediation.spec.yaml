@@ -997,7 +997,10 @@ spec:
         notification names Kensa's route and an unconfirmed host's names the
         instruction to inspect it. For a rollback that did not restore it is
         "rollback did not restore: " and the rollback status, followed by
-        ": " and Kensa's detail when Kensa gave one. One notification per
+        ": " and Kensa's detail when Kensa gave one. For a rollback refused
+        because remediation is unavailable on the process
+        (system-kensa-evidence-key C-06) it is "rollback did not start: " and
+        the stable message, the text the job fails with. One notification per
         attempt; repeats are not suppressed (Kensa A1 or A2 first).
       priority: high
       references_constraints: [C-08, C-09]
@@ -1019,6 +1022,10 @@ spec:
             job: rollback of an executed request
             rollback_result: {status: failed, err: $restore_detail}
             expected_reason: "rollback did not restore: failed: $restore_detail"
+          rollback_not_started:
+            job: rollback of an executed request
+            executor: remediation unavailable with code rule_corpus_unavailable
+            expected_reason: "rollback did not start: the Kensa rule corpus is not loaded on this server"
       expected_output:
         notifications: 1
         notification_reason: $expected_reason
