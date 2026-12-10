@@ -1,3 +1,5 @@
+//go:build openwatch_adapter_fixture
+
 // @spec system-credential-protection
 //
 // Account scope: classes, laterals, directory admission, local

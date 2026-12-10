@@ -15,7 +15,7 @@ import (
 )
 
 // IssueMutationProfileForAdapter uses an authenticated synthetic source in the
-// real process Store. This helper exists only in the tagged package test binary.
+// real process Store. This helper exists only in fixture-tagged test builds.
 // It cannot register a source or issue evidence in an application build.
 func IssueMutationProfileForAdapter(t testing.TB, process *Process, account AccountSnapshot, d SudoDescriptor) SudoProfileReference {
 	t.Helper()

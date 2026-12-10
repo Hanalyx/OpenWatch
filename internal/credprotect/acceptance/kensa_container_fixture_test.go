@@ -1,4 +1,6 @@
-package credprotect_test
+//go:build openwatch_adapter_fixture
+
+package acceptance
 
 import (
 	"errors"
@@ -17,7 +19,7 @@ import (
 const kensaSSHDImage = "ow-sshd-faillock:test"
 
 var buildKensaSSHDImage = sync.OnceValue(func() error {
-	out, err := exec.Command("docker", "build", "-q", "-t", kensaSSHDImage, "../ssh/testdata/sshd-faillock").CombinedOutput()
+	out, err := exec.Command("docker", "build", "-q", "-t", kensaSSHDImage, "../../ssh/testdata/sshd-faillock").CombinedOutput()
 	if err != nil {
 		return errors.New(string(out))
 	}

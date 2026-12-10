@@ -1,3 +1,5 @@
+//go:build openwatch_adapter_fixture
+
 // @spec system-credential-protection
 //
 // The keyring check inside credprotect's own transactions (spec C-16), with

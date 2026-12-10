@@ -1,3 +1,5 @@
+//go:build openwatch_adapter_fixture
+
 package credprotect
 
 import (
@@ -10,7 +12,8 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-// SudoTransportFixture exists only in the test binary for external adapter tests.
+// SudoTransportFixture exists only in fixture-tagged test builds, for the
+// adapter acceptance tests in package acceptance.
 type SudoTransportFixture struct {
 	Store              *Store
 	Account            AccountSnapshot
@@ -31,10 +34,11 @@ func NewSudoTransportFixture(t *testing.T, ip string, port int) SudoTransportFix
 }
 
 // NewKensaKeyTransportFixture adds a synthetic key before evidence is issued.
-// It remains confined to this package's test binary.
+// It remains confined to fixture-tagged test builds.
 func NewKensaKeyTransportFixture(t *testing.T, ip string, port int, key string) SudoTransportFixture {
 	return newSudoTransportFixture(t, ip, port, key)
 }
+
 func newSudoTransportFixture(t *testing.T, ip string, port int, key string) SudoTransportFixture {
 	t.Helper()
 	sf := newSudoFixture(t)

@@ -1,3 +1,5 @@
+//go:build openwatch_adapter_fixture
+
 // @spec system-credential-protection
 //
 // Protection state and reservations against PostgreSQL, with a controlled

@@ -1,6 +1,6 @@
 //go:build openwatch_adapter_fixture
 
-package credprotect_test
+package acceptance
 
 import (
 	"context"

@@ -1,3 +1,5 @@
+//go:build openwatch_adapter_fixture
+
 package credprotect
 
 import (
@@ -22,18 +24,6 @@ func boundReserve(t *testing.T, f *fixture, p PreparedAuthentication, kind Kind)
 		t.Fatal(err)
 	}
 	return sub
-}
-func refreshAuth(t *testing.T, f *fixture, host, cred uuid.UUID) PreparedAuthentication {
-	t.Helper()
-	a, err := f.store.PrepareAccount(context.Background(), host, cred)
-	if err != nil {
-		t.Fatal(err)
-	}
-	p, err := f.store.PrepareAuthentication(context.Background(), a, SecretPassword, &fixtureKeyring.keyring)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return p
 }
 func exactMode(t *testing.T, f *fixture, p PreparedAuthentication) Mode {
 	t.Helper()

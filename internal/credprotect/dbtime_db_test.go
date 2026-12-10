@@ -1,3 +1,5 @@
+//go:build openwatch_adapter_fixture
+
 // @spec system-credential-protection
 
 package credprotect
@@ -99,14 +101,6 @@ func (f *fixture) untilDatabaseTime(ctx context.Context, at time.Time) {
 		case <-time.After(10 * time.Millisecond):
 		}
 	}
-}
-
-// boundedCtx is a context for one scenario, canceled at cleanup, so a stuck
-// operation fails the test instead of hanging it.
-func boundedCtx(t *testing.T) context.Context {
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	t.Cleanup(cancel)
-	return ctx
 }
 
 // receive waits for done within ctx.

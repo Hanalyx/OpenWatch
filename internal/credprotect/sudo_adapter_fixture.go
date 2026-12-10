@@ -1,3 +1,5 @@
+//go:build openwatch_adapter_fixture
+
 package credprotect
 
 import (
@@ -11,7 +13,7 @@ import (
 )
 
 // SudoAdapterFixture adds scoped controls to the authenticated test issuer.
-// It is compiled only in this package's test binary, never a service binary.
+// It is compiled only in fixture-tagged test builds, never a service binary.
 type SudoAdapterFixture struct {
 	Keyring fingerprint.Keyring
 	SudoTransportFixture

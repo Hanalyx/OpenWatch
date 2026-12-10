@@ -1,3 +1,5 @@
+//go:build openwatch_adapter_fixture
+
 package credprotect
 
 import (
