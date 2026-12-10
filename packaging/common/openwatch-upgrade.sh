@@ -5,12 +5,13 @@
 # fresh install has no database yet).
 #
 # Sequence (single-instance appliance model):
-#   1. confirm the DB is reachable + already initialized (else skip, warn)
-#   2. stop the service  -> never run the old binary against a new schema
-#   3. back up Kensa's remediation store (database, -wal, -shm) and ask the
+#   1. stop the service  -> never run the old binary against a new schema
+#   2. back up Kensa's remediation store (database, -wal, -shm) and ask the
 #      new binary whether its Kensa would refuse to migrate it
 #      (`openwatch kensa-store-check`); a refusal stops here, before
-#      PostgreSQL is touched, with the store unchanged
+#      PostgreSQL is touched, with the store unchanged. Needs no database.
+#   3. confirm the DB is reachable + already initialized (else warn, leave
+#      the service stopped, and exit 0 without migrating)
 #   4. `openwatch migrate --backup-dir`  -> pg_dump restore point, then apply
 #      (each migration is transactional; a failure rolls back atomically)
 #   5. success -> start the service
@@ -46,15 +47,6 @@ if ! command -v openwatch >/dev/null 2>&1; then
     exit 0
 fi
 
-# DB reachable + initialized? `migrate --status` exits 0 when it can connect.
-# If not (DB down / not yet provisioned), do NOT fail the package — warn and
-# let the operator migrate manually once the DB is up.
-if ! openwatch "${ow_env[@]}" migrate --status >/dev/null 2>&1; then
-    err "database not reachable — migrations were NOT applied."
-    err "once the database is up, run:  openwatch migrate  &&  systemctl restart openwatch"
-    exit 0
-fi
-
 log "stopping service for migration"
 systemctl stop openwatch.service >/dev/null 2>&1 || :
 
@@ -63,8 +55,9 @@ systemctl stop openwatch.service >/dev/null 2>&1 || :
 # then ask the NEW binary whether its Kensa would refuse to migrate it: a
 # store holding a transaction an earlier release left interrupted is refused
 # at start, which would leave remediation unavailable. Both happen before
-# PostgreSQL is touched, so stopping here leaves everything as it was.
-# Spec release-upgrade C-07.
+# PostgreSQL is touched, so stopping here leaves everything as it was. They
+# need no database, so they run before the reachability check below: an
+# unreachable database must not skip this gate. Spec release-upgrade C-07.
 if [ -f "$KENSA_STORE" ]; then
     kensa_backup="${BACKUP_DIR}/kensa-pre-upgrade-$(date -u +%Y%m%dT%H%M%SZ)"
     if ! mkdir -p "$kensa_backup" || ! cp -p "$KENSA_STORE" "$kensa_backup/"; then
@@ -88,6 +81,18 @@ if [ -f "$KENSA_STORE" ]; then
         err "    /usr/lib/openwatch/openwatch-upgrade.sh"
         exit 1
     fi
+fi
+
+# DB reachable + initialized? `migrate --status` exits 0 when it can connect.
+# If not (DB down / not yet provisioned), do NOT fail the package: warn, and
+# leave the service stopped rather than run the new binary against an
+# unmigrated schema. The operator migrates and starts it once the DB is up.
+if ! openwatch "${ow_env[@]}" migrate --status >/dev/null 2>&1; then
+    err "database not reachable: migrations were NOT applied, and the openwatch"
+    err "service has been left STOPPED so the new binary does not run against"
+    err "an unmigrated schema."
+    err "once the database is up, run:  openwatch migrate  &&  systemctl start openwatch"
+    exit 0
 fi
 
 args=()

@@ -237,11 +237,20 @@ sudo -u openwatch openwatch kensa-store-check \
 sudo systemctl start openwatch
 ```
 
-### When the helper skipped the check
+### When the database is down
 
-The helper checks nothing when it cannot reach the database: it skips the
-migration with a warning and does not fail the package. If the service then
-starts on a store its Kensa refuses, scans keep working, remediation is
+The store check needs no database, so it runs before the helper checks
+whether PostgreSQL is reachable, and a found transaction stops the upgrade
+the same way. If the store is clear and the database is unreachable, the
+helper skips the migration with a warning, does not fail the package, and
+leaves the service stopped. Once the database is up, run `openwatch migrate`
+as in the [upgrade procedure](UPGRADE_PROCEDURE.md), then
+`sudo systemctl start openwatch`.
+
+### If remediation is unavailable after an upgrade
+
+If the service starts on a store its Kensa refuses (for example, a store
+copied in after the upgrade), scans keep working, remediation is
 unavailable, `/api/v1/health` reports `degraded`, and the log names the
 refused transactions. Stop the service and follow
 [When the check stops the upgrade](#when-the-check-stops-the-upgrade) from

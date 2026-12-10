@@ -65,9 +65,12 @@ func kensaStoreWithOrphan(t *testing.T, path string, clean bool) *sql.DB {
 // about the target schema in TARGET_SCHEMA. A store holding an interrupted
 // transaction, checked against schema 4, stops the upgrade: exit 1, the
 // service left stopped and never started, no migrate, the store's files
-// byte-identical, a backup of all three, and the transaction named. The same
-// store against this binary's own schema, and an absent store, let the
-// upgrade migrate and start as before.
+// byte-identical, a backup of all three, and the transaction named. The check
+// runs before the database-reachability early exit, so the same store stops
+// the upgrade when the database is unreachable too; a clear store with the
+// database unreachable exits 0 with nothing migrated and the service left
+// stopped. The same store against this binary's own schema, and an absent
+// store, let the upgrade migrate and start as before.
 func TestUpgrade_KensaStoreCheckStopsBeforeMigrating(t *testing.T) {
 	t.Run("release-upgrade/AC-13", func(t *testing.T) {
 		root := appDir(t)
@@ -89,6 +92,7 @@ func TestUpgrade_KensaStoreCheckStopsBeforeMigrating(t *testing.T) {
 			"systemctl": "#!/bin/sh\necho \"systemctl $*\" >> " + calls + "\nexit 0\n",
 			"openwatch": "#!/bin/sh\necho \"openwatch $*\" >> " + calls + "\n" +
 				"if [ \"$1\" = kensa-store-check ]; then exec " + real + " \"$@\" ${TARGET_SCHEMA:+--target-schema $TARGET_SCHEMA}; fi\n" +
+				"if [ \"$1 $2\" = \"migrate --status\" ]; then exit ${MIGRATE_STATUS_EXIT:-0}; fi\n" +
 				"exit 0\n",
 		}
 		for name, body := range stub {
@@ -104,7 +108,7 @@ func TestUpgrade_KensaStoreCheckStopsBeforeMigrating(t *testing.T) {
 			calls  string
 			backup string
 		}
-		run := func(t *testing.T, store, target string) outcome {
+		run := func(t *testing.T, store, target string, dbReachable bool) outcome {
 			t.Helper()
 			_ = os.Remove(calls)
 			backups := filepath.Join(t.TempDir(), "backups")
@@ -119,6 +123,9 @@ func TestUpgrade_KensaStoreCheckStopsBeforeMigrating(t *testing.T) {
 				"OPENWATCH_UPGRADE_CONF=" + conf,
 				"OPENWATCH_SECRETS_ENV=" + filepath.Join(work, "no-secrets.env"),
 				"TARGET_SCHEMA=" + target,
+			}
+			if !dbReachable {
+				cmd.Env = append(cmd.Env, "MIGRATE_STATUS_EXIT=1")
 			}
 			out, _ := cmd.CombinedOutput()
 			c, _ := os.ReadFile(calls)
@@ -146,7 +153,7 @@ func TestUpgrade_KensaStoreCheckStopsBeforeMigrating(t *testing.T) {
 		if len(before) != 3 {
 			t.Fatalf("fixture has %d of the 3 store files", len(before))
 		}
-		got := run(t, store, "4")
+		got := run(t, store, "4", true)
 		if got.code != 1 {
 			t.Errorf("interrupted: exit %d, want 1\n%s", got.code, got.out)
 		}
@@ -180,8 +187,52 @@ func TestUpgrade_KensaStoreCheckStopsBeforeMigrating(t *testing.T) {
 			}
 		}
 
+		// The database is unreachable: the check still runs first, and a found
+		// transaction still stops the upgrade with the service stopped.
+		got = run(t, store, "4", false)
+		if got.code != 1 {
+			t.Errorf("unreachable, interrupted: exit %d, want 1\n%s", got.code, got.out)
+		}
+		for _, want := range []string{"KENSA STORE CHECK FAILED", "0193a5c2-0000-7000-8000-000000000359", "10.0.0.7", "STOPPED"} {
+			if !strings.Contains(got.out, want) {
+				t.Errorf("unreachable, interrupted: output lacks %q\n%s", want, got.out)
+			}
+		}
+		if !strings.Contains(got.calls, "systemctl stop openwatch.service") || strings.Contains(got.calls, "systemctl start") {
+			t.Errorf("unreachable, interrupted: want the service stopped and never started\n%s", got.calls)
+		}
+		if strings.Contains(got.calls, "openwatch migrate --backup-dir") || got.backup == "" {
+			t.Errorf("unreachable, interrupted: want a backup and no migration (backup %q)\n%s", got.backup, got.calls)
+		}
+		after = storeFiles(store)
+		for s, b := range before {
+			if !bytes.Equal(after[s], b) {
+				t.Errorf("unreachable, interrupted: store file remediation.db%s changed", s)
+			}
+		}
+
+		// Unreachable, and the store is clear: the package does not fail, the
+		// store was still backed up and checked, nothing is migrated, and the
+		// service stays stopped rather than run the new binary against an
+		// unmigrated schema.
+		got = run(t, store, "", false)
+		if got.code != 0 {
+			t.Errorf("unreachable, clear: exit %d, want 0\n%s", got.code, got.out)
+		}
+		if got.backup == "" || !strings.Contains(got.calls, "openwatch kensa-store-check") {
+			t.Errorf("unreachable, clear: want the store backed up and checked (backup %q)\n%s", got.backup, got.calls)
+		}
+		if strings.Contains(got.calls, "openwatch migrate --backup-dir") || strings.Contains(got.calls, "systemctl start") {
+			t.Errorf("unreachable, clear: want no migration and the service left stopped\n%s", got.calls)
+		}
+		for _, want := range []string{"database not reachable", "STOPPED", "systemctl start openwatch"} {
+			if !strings.Contains(got.out, want) {
+				t.Errorf("unreachable, clear: output lacks %q\n%s", want, got.out)
+			}
+		}
+
 		// The same store against this binary's own schema: proceed.
-		got = run(t, store, "")
+		got = run(t, store, "", true)
 		_ = db.Close()
 		if got.code != 0 {
 			t.Errorf("linked schema: exit %d, want 0\n%s", got.code, got.out)
@@ -194,7 +245,7 @@ func TestUpgrade_KensaStoreCheckStopsBeforeMigrating(t *testing.T) {
 		}
 
 		// No store at all: no backup, no check, migrate and start.
-		got = run(t, filepath.Join(t.TempDir(), "absent.db"), "4")
+		got = run(t, filepath.Join(t.TempDir(), "absent.db"), "4", true)
 		if got.code != 0 || got.backup != "" || strings.Contains(got.calls, "kensa-store-check") {
 			t.Errorf("absent store: exit %d, backup %q, calls\n%s", got.code, got.backup, got.calls)
 		}

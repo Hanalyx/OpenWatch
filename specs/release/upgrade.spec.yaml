@@ -93,7 +93,9 @@ spec:
     - id: C-07
       description: >
         v1.2.0 - with the service stopped and before PostgreSQL is migrated,
-        the upgrade helper MUST copy Kensa's remediation store (the database
+        and before the helper checks whether the database is reachable (the
+        store check needs no database, and an unreachable database MUST NOT
+        skip it), the upgrade helper MUST copy Kensa's remediation store (the database
         and any -wal and -shm files, at KENSA_STORE) into
         BACKUP_DIR/kensa-pre-upgrade-<time>/, and MUST run the new binary's
         `openwatch kensa-store-check`. The check reads a scratch copy, never
@@ -103,7 +105,10 @@ spec:
         refused by Kensa store migration 4, KN-359). A failed backup, a
         failed check, or a found transaction stops the upgrade with the
         service STOPPED, PostgreSQL not migrated, the store byte-identical,
-        the transactions named, and a non-zero exit. The check is one
+        the transactions named, and a non-zero exit, whether or not the
+        database is reachable. A clear store with the database unreachable
+        exits 0 without migrating and leaves the service stopped, so the new
+        binary never runs against an unmigrated schema. The check is one
         swappable function: Kensa's own non-migrating pre-flight replaces the
         query when Kensa ships it (KN-595, ask A3). It runs only when the
         store is older than schema 4 and the binary's Kensa migrates to 4 or
@@ -231,17 +236,25 @@ spec:
         transaction and its host named, the service stopped and never
         started, no openwatch migrate, the store's three files byte-identical,
         and a kensa-pre-upgrade backup holding identical copies of all three.
-        With the binary's own schema it backs up, migrates and starts. With
-        no store it neither backs up nor checks, and migrates and starts.
+        With the database unreachable (openwatch migrate --status fails) the
+        same store still stops the upgrade the same way, because the check
+        runs before the reachability early exit; a clear store with the
+        database unreachable is backed up and checked, then exits 0 with no
+        migration, the service left stopped, and the instruction to migrate
+        and start once the database is up. With the binary's own schema and
+        the database reachable it backs up, migrates and starts. With no
+        store it neither backs up nor checks, and migrates and starts.
       priority: critical
       references_constraints: [C-04, C-07]
       inputs:
         script: packaging/common/openwatch-upgrade.sh
         upgrade_conf: {AUTO_BACKUP: "yes", BACKUP_DIR: a temp dir, KENSA_STORE: the case's store}
         cases:
-          interrupted: {store: linked-Kensa store with the AC-11 orphan row in its -wal file, target_schema: 4}
-          linked_schema: {store: the same store, target_schema: this binary's}
-          absent: {store: no file, target_schema: 4}
+          interrupted: {store: linked-Kensa store with the AC-11 orphan row in its -wal file, target_schema: 4, database_reachable: true}
+          unreachable_interrupted: {store: the same store, target_schema: 4, database_reachable: false}
+          unreachable_clear: {store: the same store, target_schema: this binary's, database_reachable: false}
+          linked_schema: {store: the same store, target_schema: this binary's, database_reachable: true}
+          absent: {store: no file, target_schema: 4, database_reachable: true}
       expected_output:
         interrupted:
           exit: 1
@@ -250,5 +263,19 @@ spec:
           migrate_called: false
           store_files_byte_identical: true
           backup_files_identical: [remediation.db, remediation.db-wal, remediation.db-shm]
+        unreachable_interrupted:
+          exit: 1
+          output_contains: ["KENSA STORE CHECK FAILED", "0193a5c2-0000-7000-8000-000000000359", "10.0.0.7", "STOPPED"]
+          service_stopped_never_started: true
+          migrate_called: false
+          backup_made: true
+          store_files_byte_identical: true
+        unreachable_clear:
+          exit: 0
+          backup_made: true
+          check_called: true
+          migrate_called: false
+          started: false
+          output_contains: ["database not reachable", "STOPPED", "systemctl start openwatch"]
         linked_schema: {exit: 0, backup_made: true, migrate_called: true, started: true}
         absent: {exit: 0, backup_made: false, check_called: false, migrate_called: true, started: true}
