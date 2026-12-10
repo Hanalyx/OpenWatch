@@ -95,6 +95,11 @@ spec:
 
         Structural coverage MUST stay at 100% and outcome coverage MUST stay at the manifest threshold with
         every tier at 100.
+
+        Since v1.72.0 the gate MUST also fail when a spec file's id is in no domain's specs: list in
+        specter.yaml, or when a listed id has no spec file, and MUST name each one. specter.yaml gates
+        criteria only for the specs it lists, while Specter and the other stages count the files, so an
+        unregistered spec passed every stage with its criteria ungated (OW-OW-189).
       type: technical
       enforcement: error
     - id: C-08
@@ -918,7 +923,7 @@ spec:
         service_image: postgres:16-alpine
         dsn_scheme: postgres
         dsn_user: openwatch
-        dsn_password_source: services.postgres.env.POSTGRES_PASSWORD
+        dsn_password_source: services.postgres.env.POSTGRES_PASSWORD  # pragma: allowlist secret (the env var name, not a value)
         dsn_database: openwatch_go_test
         dsn_host: 127.0.0.1
         dsn_port: 5432
@@ -1953,7 +1958,7 @@ spec:
           pull_request_listing_no_paths: {event: pull_request, changed: []}
           push_listing_no_paths: {event: push, changed: []}
           all_zero_push_base: {event: push, base: "0000000000000000000000000000000000000000"}
-          base_that_does_not_exist: {event: pull_request, base: 1234567890abcdef1234567890abcdef12345678}
+          base_that_does_not_exist: {event: pull_request, base: 1234567890abcdef1234567890abcdef12345678}  # pragma: allowlist secret (a made-up test SHA)
           unknown_event: {event: workflow_dispatch}
           diff_fails_after_listing_a_path: {event: pull_request, git_diff_prints: README.md, git_diff_exit_code: 1}
           match_fails: {event: pull_request, changed: [README.md], grep_exit_code: 2}
@@ -4550,15 +4555,15 @@ spec:
         fields: [blob, candidate_tag, commit, findings, fixes, id, path]
         other_top_level_keys: 0
         records_by_path:
-          .github/BRANCH_MANAGEMENT.md: {tag: v0.8.4, commit: 474d9af26e457fc6a47b5475fab87394433a687b, fix: "#930"}
-          .github/workflows/README.md: {tag: v0.8.4, commit: 474d9af26e457fc6a47b5475fab87394433a687b, fix: "#931"}
-          CONTRIBUTING.md: {tag: v0.8.6, commit: 904c69731d8c69d872aaec310d6d5c5f7461615b, fix: "#971"}
-          docs/runbooks/RELEASING.md: {tag: v0.8.6, commit: 904c69731d8c69d872aaec310d6d5c5f7461615b, fix: "#971"}
-          README.md: {tag: v0.8.6, commit: 904c69731d8c69d872aaec310d6d5c5f7461615b, fix: "#969"}
-          docs/guides/SCANNING_AND_COMPLIANCE.md: {tag: v0.8.6, commit: 904c69731d8c69d872aaec310d6d5c5f7461615b, fix: "#969"}
-          docs/guides/INSTALLATION.md: {tag: v0.8.6, commit: 904c69731d8c69d872aaec310d6d5c5f7461615b, fix: "#969"}
-          docs/guides/LINUX_DISTRIBUTION_SUPPORT.md: {tag: v0.8.6, commit: 904c69731d8c69d872aaec310d6d5c5f7461615b, fix: "#969"}
-          docs/guides/INTRODUCTION.md: {tag: v0.8.6, commit: 904c69731d8c69d872aaec310d6d5c5f7461615b, fix: "#973"}
+          .github/BRANCH_MANAGEMENT.md: {tag: v0.8.4, commit: 474d9af26e457fc6a47b5475fab87394433a687b, fix: "#930"}  # pragma: allowlist secret (public commit hash of v0.8.4)
+          .github/workflows/README.md: {tag: v0.8.4, commit: 474d9af26e457fc6a47b5475fab87394433a687b, fix: "#931"}  # pragma: allowlist secret (public commit hash of v0.8.4)
+          CONTRIBUTING.md: {tag: v0.8.6, commit: 904c69731d8c69d872aaec310d6d5c5f7461615b, fix: "#971"}  # pragma: allowlist secret (public commit hash of v0.8.6)
+          docs/runbooks/RELEASING.md: {tag: v0.8.6, commit: 904c69731d8c69d872aaec310d6d5c5f7461615b, fix: "#971"}  # pragma: allowlist secret (public commit hash of v0.8.6)
+          README.md: {tag: v0.8.6, commit: 904c69731d8c69d872aaec310d6d5c5f7461615b, fix: "#969"}  # pragma: allowlist secret (public commit hash of v0.8.6)
+          docs/guides/SCANNING_AND_COMPLIANCE.md: {tag: v0.8.6, commit: 904c69731d8c69d872aaec310d6d5c5f7461615b, fix: "#969"}  # pragma: allowlist secret (public commit hash of v0.8.6)
+          docs/guides/INSTALLATION.md: {tag: v0.8.6, commit: 904c69731d8c69d872aaec310d6d5c5f7461615b, fix: "#969"}  # pragma: allowlist secret (public commit hash of v0.8.6)
+          docs/guides/LINUX_DISTRIBUTION_SUPPORT.md: {tag: v0.8.6, commit: 904c69731d8c69d872aaec310d6d5c5f7461615b, fix: "#969"}  # pragma: allowlist secret (public commit hash of v0.8.6)
+          docs/guides/INTRODUCTION.md: {tag: v0.8.6, commit: 904c69731d8c69d872aaec310d6d5c5f7461615b, fix: "#973"}  # pragma: allowlist secret (public commit hash of v0.8.6)
     - id: AC-150
       description: >-
         v1.58.0. Each registered blob equals the blob of its path at its
@@ -5584,3 +5589,32 @@ spec:
           with_v: 1
           empty: 1
           absent: 1
+    - id: AC-209
+      description: >-
+        v1.72.0. The gate's registry stage compares the spec files with the
+        ids listed in specter.yaml. Run over a copy of the tree, never the
+        tree itself, the copy as it is passes. A spec file planted in the
+        copy without a registry entry fails the gate, which names its id and
+        its path. The same copy passes once the id is listed in a domain. An
+        id listed with no spec file fails the gate, which names the id.
+      priority: critical
+      references_constraints: [C-07]
+      inputs:
+        gate: scripts/specter-gate.py
+        stage: registry
+        copied: [specter.yaml, .specter-version, specs, scripts/specter-gate.py]
+        unregistered_spec:
+          id: release-registry-demo
+          path: specs/release/registry-demo.spec.yaml
+        register_in_domain: default
+        dangling_id: release-registry-gone
+      expected_output:
+        copy_as_is: pass
+        with_unregistered_spec:
+          result: fail
+          output_names: [release-registry-demo, specs/release/registry-demo.spec.yaml]
+        after_registering: pass
+        with_dangling_id:
+          result: fail
+          output_names: [release-registry-gone]
+        real_tree_written: false
