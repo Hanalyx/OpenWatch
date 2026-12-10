@@ -61,14 +61,13 @@ func runProvisionContainer(t *testing.T, app, image, bin string) map[string]map[
 
 	common := filepath.Join(app, "packaging", "common")
 	script := filepath.Join(app, "packaging", "tests", "kensa-evidence-key-container.sh")
-	cmd := exec.Command("docker", "run", "--rm",
+	cmd := exec.Command("docker", "run", "--rm", "--network", "none",
 		"-v", common+":/src:ro",
 		"-v", bin+":/usr/bin/openwatch:ro",
 		"-v", script+":/t/run.sh:ro",
 		"-v", keys+":/srv/ro/keys",
 		"-v", pub+":/srv/ro/pub:ro",
-		image, "bash", "-c",
-		"command -v openssl >/dev/null || { (dnf -yq install openssl || (apt-get -qq update && apt-get -qq install -y openssl)) >/dev/null 2>&1; }; bash /t/run.sh")
+		provisionImage(t, image), "bash", "/t/run.sh")
 	var out bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &out
 	if err := cmd.Run(); err != nil || !strings.Contains(out.String(), "\nDONE") {
@@ -101,6 +100,27 @@ func expectFields(t *testing.T, res map[string]map[string]string, cas string, wa
 }
 
 var provisionImages = []string{"rockylinux:9", "ubuntu:24.04"}
+
+// provisionDockerfiles add openssl, which provisioning needs, to each base
+// in provisionImages. ubuntu:24.04 ships without it, and installing it in
+// the test container reached a package mirror on every run.
+var provisionDockerfiles = map[string]string{
+	"rockylinux:9": "FROM rockylinux:9\nRUN dnf -y -q install openssl && dnf clean all\n",
+	"ubuntu:24.04": "FROM ubuntu:24.04\nENV DEBIAN_FRONTEND=noninteractive\n" +
+		"RUN apt-get -qq update && apt-get -qq install -y openssl && rm -rf /var/lib/apt/lists/*\n",
+}
+
+// provisionImage prepares base with openssl, so the provisioning container
+// runs without a network.
+func provisionImage(t *testing.T, base string) string {
+	t.Helper()
+	df, ok := provisionDockerfiles[base]
+	if !ok {
+		t.Fatalf("image preparation: no Dockerfile for provisioning base %s", base)
+	}
+	name := "ow106-provision-" + strings.NewReplacer(":", "-", ".", "-").Replace(base)
+	return preparedImage(t, name, df, "openssl", "version")
+}
 
 // @ac AC-15
 func TestKensaEvidenceKey_Provisioning(t *testing.T) {

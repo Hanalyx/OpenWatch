@@ -12,7 +12,6 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -70,31 +69,12 @@ var pkgBoxDockerfiles = map[string]string{
 		"RUN apt-get -qq update && apt-get -qq install -y postgresql openssl procps passwd && rm -rf /var/lib/apt/lists/*\n",
 }
 
-var (
-	pkgImageMu sync.Mutex
-	pkgImages  = map[string]string{}
-)
-
-// pkgBoxImage builds the prepared image for kind once per test binary. The
-// four package boxes share it, so mirror time is paid once per kind, and
-// Docker's layer cache lets later runs on the same machine reuse it.
+// pkgBoxImage prepares the image for kind once per test binary. The four
+// package boxes share it, so mirror time is paid once per kind, under
+// imagePrepLimit, and a later run on the same machine reuses it.
 func pkgBoxImage(t *testing.T, kind string) string {
 	t.Helper()
-	pkgImageMu.Lock()
-	defer pkgImageMu.Unlock()
-	if img, ok := pkgImages[kind]; ok {
-		return img
-	}
-	tag := "openwatch-ow106-pkgbox-" + kind
-	ctx, cancel := context.WithTimeout(context.Background(), 2*pkgStepTimeout)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, "docker", "build", "-q", "-t", tag, "-")
-	cmd.Stdin = strings.NewReader(pkgBoxDockerfiles[kind])
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("build the %s package box image (within %s): %v\n%s", kind, 2*pkgStepTimeout, err, tail(out))
-	}
-	pkgImages[kind] = tag
-	return tag
+	return preparedImage(t, "ow106-pkgbox-"+kind, pkgBoxDockerfiles[kind])
 }
 
 // buildPackages builds this tree's packages at the given RPM releases or DEB

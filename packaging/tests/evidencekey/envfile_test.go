@@ -41,26 +41,48 @@ export T_EXPORT=x
 T_TRAIL=value   # not a comment
 `
 
-// systemdBox is a rockylinux:9 container running systemd as PID 1, ready to
-// use.
+// systemdBox is a container of the prepared systemd image running systemd
+// as PID 1, ready to use. It runs without a network: the image already holds
+// systemd and openssl, so boot-systemd.sh finds /sbin/init and execs it, and
+// nothing inside systemdBootLimit can wait on a package mirror.
 func systemdBox(t *testing.T, app, bin string) string {
 	t.Helper()
-	id := dockerRunDetached(t, "--privileged", "--cgroupns=host",
+	image := systemdBoxImage(t)
+	id := dockerRunDetached(t, "--privileged", "--cgroupns=host", "--network", "none",
 		"-v", "/sys/fs/cgroup:/sys/fs/cgroup:rw",
 		"-v", filepath.Join(app, "packaging", "tests", "boot-systemd.sh")+":/boot.sh:ro",
 		"-v", filepath.Join(app, "packaging", "common")+":/src:ro",
 		"-v", bin+":/usr/bin/openwatch:ro",
-		systemdBoxImage, "bash", "/boot.sh", "rpm")
+		image, "bash", "/boot.sh", "rpm")
 	t.Cleanup(func() { _ = exec.Command("docker", "rm", "-f", id).Run() })
 	waitForSystemd(t, id)
 	return id
 }
 
-const systemdBoxImage = "rockylinux:9"
+// systemdBoxBase is the base image of the systemd box, and
+// systemdBoxDockerfile installs what boot-systemd.sh would otherwise install
+// at boot (systemd, which provides /sbin/init on this family) and what
+// provisioning needs (openssl).
+const (
+	systemdBoxBase       = "rockylinux:9"
+	systemdBoxDockerfile = "FROM " + systemdBoxBase + "\n" +
+		"RUN dnf install -y systemd openssl && dnf clean all\n"
+)
+
+// systemdBoxImage prepares the systemd image once per test binary, under
+// imagePrepLimit and outside systemdBootLimit, and checks that it can boot
+// without installing anything.
+func systemdBoxImage(t *testing.T) string {
+	t.Helper()
+	return preparedImage(t, "ow106-systemd-rpm", systemdBoxDockerfile,
+		"bash", "-c", "test -x /sbin/init && command -v openssl >/dev/null")
+}
 
 // The two limits of wait_for_systemd in run-setup-container-test.sh: boot
-// (systemd installed and PID 1 started) and then settling. A healthy hosted
-// runner boots this image in seconds, so a stall fails early with its state.
+// (PID 1 started from an image that already holds systemd) and then
+// settling. Installing systemd is not part of either: systemdBoxImage does
+// it before the container starts. A healthy hosted runner boots this image
+// in seconds, so a stall fails early with its state.
 const (
 	systemdBootLimit   = 90 * time.Second
 	systemdSettleLimit = 60 * time.Second
@@ -149,7 +171,7 @@ func systemdDiagnostics(id string) string {
 	}
 	state, running := containerState(id)
 	fmt.Fprintf(&b, "--- docker inspect state\n%s\n", redact(state))
-	section("image "+systemdBoxImage, "docker", "image", "inspect", "-f", "{{.Id}}", systemdBoxImage)
+	section("image", "docker", "inspect", "-f", "{{.Config.Image}} {{.Image}}", id)
 	section("docker logs --tail 200", "docker", "logs", "--tail", "200", id)
 	if running {
 		for _, c := range [][]string{
@@ -249,7 +271,7 @@ func TestKensaEvidenceKey_EnvFileReadAsData(t *testing.T) {
 		})
 
 		t.Run("provisioning_does_not_evaluate_secrets", func(t *testing.T) {
-			boxExec(t, id, "bash", "-c", "command -v openssl >/dev/null || dnf -y -q install openssl >/dev/null 2>&1; getent group openwatch >/dev/null || groupadd -r openwatch; id openwatch >/dev/null 2>&1 || useradd -r -g openwatch openwatch; mkdir -p /var/lib/openwatch")
+			boxExec(t, id, "bash", "-c", "command -v openssl >/dev/null || { echo 'openssl is missing from the prepared systemd image' >&2; exit 1; }; getent group openwatch >/dev/null || groupadd -r openwatch; id openwatch >/dev/null 2>&1 || useradd -r -g openwatch openwatch; mkdir -p /var/lib/openwatch")
 			boxWrite(t, id, "/etc/openwatch-secrets.env", "KENSA_SIGNING_KEY=/srv/op/k$(touch /tmp/ow106-provision-pwned).key\n")
 			cmd := exec.Command("docker", "exec", "-e", "OPENWATCH_SECRETS_ENV=/etc/openwatch-secrets.env",
 				"-e", "OPENWATCH_KEYS_DIR=/srv/keys", id, "bash", "/src/provision-identity-keys.sh") // pragma: allowlist secret (a path, not a secret)
