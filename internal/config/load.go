@@ -112,6 +112,9 @@ var envOverrides = []envOverride{
 	{"OPENWATCH_IDENTITY_CREDENTIAL_KEY_FILE", func(c *Config, v string) error { c.Identity.CredentialKeyFile = v; return nil }},
 
 	{"OPENWATCH_REPORTS_SIGNING_KEY_FILE", func(c *Config, v string) error { c.Reports.SigningKeyFile = v; return nil }},
+
+	{"OPENWATCH_KENSA_EVIDENCE_SIGNING_KEY_FILE", func(c *Config, v string) error { c.Kensa.EvidenceSigningKeyFile = v; return nil }},
+	{"OPENWATCH_KENSA_EVIDENCE_PUBLIC_KEY_DIR", func(c *Config, v string) error { c.Kensa.EvidencePublicKeyDir = v; return nil }},
 }
 
 // applyEnv consults each registered env-var; the lookup returns ok=false for

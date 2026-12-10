@@ -1,6 +1,6 @@
 # Secret rotation procedures
 
-**Last updated:** 2026-07-30 · **Applies to:** OpenWatch v0.8.6 (Eyrie)
+**Last updated:** 2026-12-05 · **Applies to:** OpenWatch v0.8.6 (Eyrie); the Kensa evidence signing key needs a package that includes OW-106
 
 This guide describes how to rotate each secret used by OpenWatch on the current
 single-binary stack: one `/usr/bin/openwatch` process that serves the REST API
@@ -27,6 +27,7 @@ file, then built-in defaults.
 | JWT signing key (RSA private key) | `[identity].jwt_private_key` file (default `/etc/openwatch/keys/jwt_private.pem`) | Service start | Invalidates access tokens only. Browser sessions, refresh tokens and API tokens are database rows and survive; revoke them separately (see below) |
 | Credential DEK (AES-256 key) | `[identity].credential_key_file` file (default `/etc/openwatch/keys/credential.key`) | Service start | Every stored SSH credential, MFA secret, notification channel config and SSO client secret is readable only under the key that encrypted it. The job-queue signing key is derived from it, so queued scan and remediation jobs fail after a change. Never overwrite the file in place |
 | TLS certificate and key | `[server].tls_cert` / `[server].tls_key` (default `/etc/openwatch/tls/{cert,key}.pem`) | Read on each TLS handshake | New connections pick up the new cert; restart to drop keep-alives |
+| Kensa evidence signing key (Ed25519 private key; packages that include OW-106, not v0.8.6) | `[kensa].evidence_signing_key_file` (default `/etc/openwatch/keys/kensa-evidence.key`), or `KENSA_SIGNING_KEY` in `/etc/openwatch/secrets.env` if you set one | Start of `serve` and of each `openwatch worker` | Records Kensa signed before a rotation verify only with the old public key, so keep every file in `[kensa].evidence_public_key_dir`. If the key or its public key file cannot be used, remediation and rollback are refused; scans and plan previews keep working |
 
 > The server refuses to start if either the credential DEK or the JWT key path
 > is empty or the file fails to load.
@@ -388,6 +389,47 @@ of that run; their behavior here is taken from the code.
 > key, every secret it protected is unrecoverable: SSH credentials, MFA
 > secrets, notification channel configs and SSO client secrets. Back up before
 > rotating.
+
+## Rotate the Kensa evidence signing key
+
+> **Requires a package that includes OW-106.** OpenWatch v0.8.6 does not
+> provision this key, and its `provision-identity-keys.sh` has no
+> `--rotate-kensa-evidence-key` option: on v0.8.6 the command below runs the
+> ordinary key provisioning and rotates nothing. Check first with
+> `openwatch evidence-key check`; v0.8.6 has no such command.
+
+Kensa signs the evidence envelope of each remediation transaction with this
+key. Evidence Kensa does not sign, such as a transaction summary, stays
+unsigned and has nothing to verify. An auditor checks a signed record with
+`kensa verify` and the matching public key. OpenWatch keeps the
+public key of every key it signs with as `<key id>.pub` in
+`[kensa].evidence_public_key_dir` (default
+`/etc/openwatch/keys/kensa-evidence-public`). Copy that whole directory to the
+auditor's trust directory, and never delete a file from it: a record signed
+with an old key can only be checked with that key's public file.
+
+The package creates the key on first install and never replaces it on
+upgrade. If you set `KENSA_SIGNING_KEY` in `/etc/openwatch/secrets.env`, that
+key is used instead, and you rotate it yourself.
+
+To rotate the packaged key:
+
+```bash
+sudo /usr/lib/openwatch/provision-identity-keys.sh --rotate-kensa-evidence-key
+sudo systemctl restart openwatch
+# and restart every host that runs `openwatch worker`
+```
+
+The command switches keys only after the old key's public file and the new
+key's public file are both in the directory and match their keys exactly. If
+either check fails, the old key stays active and the command exits 1 naming
+the file. Fix that file, or restore it from a backup, and run the command
+again.
+
+To check the key a process will use, run `openwatch evidence-key check`. It
+prints the key ID and file, or a stable code and reason such as
+`evidence_public_key_missing`. Each process also logs the key ID it signs
+with when it starts.
 
 ## Rotate the TLS certificate
 

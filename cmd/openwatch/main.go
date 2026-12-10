@@ -32,6 +32,7 @@ import (
 	"github.com/Hanalyx/openwatch/internal/correlation"
 	"github.com/Hanalyx/openwatch/internal/credential"
 	"github.com/Hanalyx/openwatch/internal/cron"
+	"github.com/Hanalyx/openwatch/internal/envfile"
 	"github.com/Hanalyx/openwatch/internal/knownhosts"
 	"github.com/google/uuid"
 
@@ -91,6 +92,7 @@ func run(args []string, stdout, stderr *os.File) int {
 		listen      = fs.String("listen", "", "override [server].listen (host:port)")
 		logLevel    = fs.String("log-level", "", "override [logging].level (debug|info|warn|error)")
 		showVersion = fs.Bool("version", false, "print version and exit")
+		envFile     = fs.String("env-file", "", "read KEY=VALUE settings from a systemd EnvironmentFile as data (no shell evaluation) before loading config")
 	)
 	fs.Usage = func() { printUsage(stderr) }
 
@@ -102,6 +104,18 @@ func run(args []string, stdout, stderr *os.File) int {
 	if *showVersion {
 		printVersion(stdout)
 		return 0
+	}
+
+	// Package scripts run as root and need the settings the unit gets from
+	// EnvironmentFile=/etc/openwatch/secrets.env. They pass it here instead
+	// of sourcing it with a shell, so nothing in it is evaluated and every
+	// value matches what systemd gives the service (system-kensa-evidence-key
+	// C-07).
+	if *envFile != "" {
+		if err := envfile.Load(*envFile); err != nil {
+			fmt.Fprintf(stderr, "openwatch: --env-file: %v\n", err)
+			return 1
+		}
 	}
 
 	// Detect which flags the user explicitly passed (vs. defaults).
@@ -150,6 +164,8 @@ func run(args []string, stdout, stderr *os.File) int {
 		return cmdSetup(rest, stdout, stderr)
 	case "credential-key":
 		return cmdCredentialKey(cfg, rest, stdout, stderr)
+	case "evidence-key":
+		return cmdEvidenceKey(cfg, rest, stdout, stderr)
 	default:
 		fmt.Fprintf(stderr, "openwatch: unknown subcommand %q\n\n", subcommand)
 		printUsage(stderr)
@@ -691,8 +707,11 @@ func cmdServe(cfg *config.Config, _ []string, stdout, stderr *os.File) int {
 	// a durable SQLite store for rollback pre-state — derive a path from the
 	// kensa store env (dev default under the working dir).
 	remExecutor := scanExecutor
-	var remediationPlanFn kensa.PlanFunc
-	if remFn, rbFn, planFn, remErr := kensa.NewProductionRemediateFunc(bootCtx, kensa.RemediateFuncDeps{
+	// Remediation is composed only with a checked evidence signing key
+	// (OW-106, system-kensa-evidence-key); otherwise apply and rollback fail
+	// with a stable reason before any host, while scans and the plan preview
+	// keep working.
+	remWiring := kensa.NewProductionRemediation(bootCtx, kensa.RemediateFuncDeps{
 		Pool:        pool,
 		Credentials: credSvc,
 		RulesDir:    scanRulesDir,
@@ -708,13 +727,9 @@ func cmdServe(cfg *config.Config, _ []string, stdout, stderr *os.File) int {
 			return cfg.AllowCredentialSudoPassword, err
 		},
 		StorePath: kensaStorePath(bootCtx),
-	}); remErr != nil {
-		slog.WarnContext(bootCtx, "kensa remediation wiring unavailable — remediation execute/rollback will fail until the kensa-rules package is installed (or OPENWATCH_KENSA_RULES_DIR set)",
-			slog.String("error", remErr.Error()))
-	} else {
-		remExecutor = remExecutor.WithRemediateFunc(remFn, rbFn)
-		remediationPlanFn = planFn
-	}
+	}, cfg.Kensa.EvidenceSigningKeyFile, cfg.Kensa.EvidencePublicKeyDir)
+	remExecutor = applyRemediationWiring(bootCtx, remExecutor, remWiring)
+	remediationPlanFn := remWiring.Plan
 	remediationWorker := worker.NewRemediationWorker(worker.RemediationConfig{
 		Pool:       pool,
 		Executor:   remExecutor,
@@ -796,6 +811,7 @@ func cmdServe(cfg *config.Config, _ []string, stdout, stderr *os.File) int {
 		WithExceptions(exceptionSvc).
 		WithRemediation(remediationSvc).
 		WithRemediationPlan(remediationPlanFn).
+		WithRemediationPlanUnavailable(remWiring.PlanUnavailableCode).
 		WithGroups(group.NewService(pool)).
 		WithReports(reportSvc).
 		WithReportSchedules(reportScheduleSvc).
@@ -1120,6 +1136,7 @@ subcommands:
   credential-key keep credential protection readable across a credential key rotation
                   rewrap --previous-key-file <path>  re-wrap the fingerprint keys with the active key
                   verify                             check every fingerprint key reads with the active key
+  evidence-key   show the Kensa evidence signing key paths (paths) or check the key (check)
   setup         provision the database, configure, and start the service
                   --dry-run          show the plan, change nothing
                   --yes              accept defaults without prompting
@@ -1131,6 +1148,8 @@ global flags:
   --config <path>       TOML config file (default %s)
   --listen <host:port>  override [server].listen
   --log-level <level>   override [logging].level
+  --env-file <path>     load KEY=VALUE settings from a systemd EnvironmentFile,
+                        as data, before reading config (package scripts use it)
   --version             print version and exit
   -h, --help            show this help
 
