@@ -283,20 +283,27 @@ func NewProductionRemediation(ctx context.Context, deps RemediateFuncDeps, keyFi
 }
 
 // kensaStoreOpenPrefix is how Kensa's pkg/kensa wraps every failure to
-// open its remediation store (defaultService: "kensa: open store: %w"),
-// unchanged from v0.1.1 through v0.13.0. Kensa's store package is internal,
-// so this wrap is the only signal OpenWatch can read. A Kensa that rewords
-// it fails TestNewProductionRemediation_StoreThatWillNotOpen; at run time
-// such a failure falls back to engine_unavailable, still a stable code.
+// open its remediation store: github.com/Hanalyx/kensa v0.12.0
+// pkg/kensa/kensa.go:257, in defaultService,
+// `return nil, fmt.Errorf("kensa: open store: %w", err)`, the same text
+// from v0.1.1 through v0.13.0. Kensa's store package is internal and
+// returns no typed error, so this wrap is the only signal OpenWatch can
+// read. A Kensa that rewords it fails
+// TestNewProductionRemediation_StoreThatWillNotOpen; at run time such a
+// failure falls back to engine_unavailable, still a stable code. Switch to
+// errors.Is once Kensa exports a typed store-open error (features/KN-OW-209).
 const kensaStoreOpenPrefix = "kensa: open store: "
 
 // composeFailure is the wiring for a Kensa service that could not be
-// composed. A store that will not open gets kensa_store_unavailable, whose
-// fixed message names the runbook; anything else is an engine that could
-// not start. Either way Kensa's text goes only to UnavailableDetail, which
-// the boot log reads (api-remediation AC-28, system-kensa-evidence-key
-// C-04). Planning composes the same service, so the preview reports the
-// engine in both cases.
+// composed. It is the only place a store failure is classified, on err
+// exactly as pkg/kensa returned it: OpenWatch adds no wrapping before this
+// call, and an error OpenWatch wrapped does not match the prefix, so it
+// stays the engine's. A store that will not open gets
+// kensa_store_unavailable, whose fixed message names the runbook; anything
+// else is an engine that could not start. Either way Kensa's text goes only
+// to UnavailableDetail, which the boot log reads (api-remediation AC-28,
+// system-kensa-evidence-key C-04). Planning composes the same service, so
+// the preview reports the engine in both cases.
 func composeFailure(err error, storePath string) RemediationWiring {
 	if strings.HasPrefix(err.Error(), kensaStoreOpenPrefix) {
 		return RemediationWiring{

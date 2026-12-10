@@ -3,6 +3,7 @@
 // AC traceability (this file):
 //
 //	AC-28  TestNewProductionRemediation_StoreThatWillNotOpen
+//	AC-28  TestComposeFailure_OnlyKensaStoreWrapIsTheStore
 
 package kensa
 
@@ -105,31 +106,37 @@ func TestNewProductionRemediation_StoreThatWillNotOpen(t *testing.T) {
 				t.Errorf("store directory holds %v, want only %s", names, filepath.Base(store))
 			}
 		})
+	})
+}
 
-		// Which compose failures are the store's: Kensa wraps every store
-		// open failure as "kensa: open store: ...". Anything else stays the
-		// engine's.
-		t.Run("classification", func(t *testing.T) {
-			cases := []struct {
-				err  error
-				want string
-			}{
-				{errors.New("kensa: open store: store: migrate: file is not a database"), KensaStoreUnavailable},
-				{errors.New("kensa: open store: store: ensure parent dir /x: permission denied"), KensaStoreUnavailable},
-				{errors.New("kensa: new: engine option rejected"), EngineUnavailable},
-				{errors.New("kensa: KENSA_SIGNING_KEY=/k: bad key"), EngineUnavailable},
-				{errors.New("wrapped: kensa: open store: x"), EngineUnavailable},
+// @ac AC-28
+// AC-28, classification: only an error that starts with Kensa's own store
+// wrap, exactly as pkg/kensa returns it, is the store's. An unrelated
+// engine error, Kensa's signing-key error, and the store wrap behind
+// another prefix all stay engine_unavailable. Every case keeps Kensa's text
+// in the detail and gives the plan preview engine_unavailable.
+func TestComposeFailure_OnlyKensaStoreWrapIsTheStore(t *testing.T) {
+	t.Run("api-remediation/AC-28", func(t *testing.T) {
+		cases := []struct {
+			err  error
+			want string
+		}{
+			{errors.New("kensa: open store: store: migrate: file is not a database"), KensaStoreUnavailable},
+			{errors.New("kensa: open store: store: ensure parent dir /x: permission denied"), KensaStoreUnavailable},
+			{errors.New("kensa: new: engine option rejected"), EngineUnavailable},
+			{errors.New("kensa: KENSA_SIGNING_KEY=/k: bad key"), EngineUnavailable},
+			{errors.New("wrapped: kensa: open store: x"), EngineUnavailable},
+			{errors.New("kensa: open store"), EngineUnavailable},
+		}
+		for _, c := range cases {
+			w := composeFailure(c.err, "/var/lib/openwatch/kensa/remediation.db")
+			if w.UnavailableCode != c.want || w.PlanUnavailableCode != EngineUnavailable {
+				t.Errorf("%q: code %q plan %q, want %q and %q",
+					c.err, w.UnavailableCode, w.PlanUnavailableCode, c.want, EngineUnavailable)
 			}
-			for _, c := range cases {
-				w := composeFailure(c.err, "/var/lib/openwatch/kensa/remediation.db")
-				if w.UnavailableCode != c.want || w.PlanUnavailableCode != EngineUnavailable {
-					t.Errorf("%q: code %q plan %q, want %q and %q",
-						c.err, w.UnavailableCode, w.PlanUnavailableCode, c.want, EngineUnavailable)
-				}
-				if !strings.Contains(w.UnavailableDetail, c.err.Error()) {
-					t.Errorf("%q: detail %q lost Kensa's text", c.err, w.UnavailableDetail)
-				}
+			if !strings.Contains(w.UnavailableDetail, c.err.Error()) {
+				t.Errorf("%q: detail %q lost Kensa's text", c.err, w.UnavailableDetail)
 			}
-		})
+		}
 	})
 }
