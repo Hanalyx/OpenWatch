@@ -814,6 +814,7 @@ func cmdServe(cfg *config.Config, _ []string, stdout, stderr *os.File) int {
 		WithRemediation(remediationSvc).
 		WithRemediationPlan(remediationPlanFn).
 		WithRemediationPlanUnavailable(remWiring.PlanUnavailableCode).
+		WithRemediationUnavailable(remWiring.ServiceUnavailableCode()).
 		WithGroups(group.NewService(pool)).
 		WithReports(reportSvc).
 		WithReportSchedules(reportScheduleSvc).

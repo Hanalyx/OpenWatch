@@ -195,6 +195,19 @@ type RemediationWiring struct {
 	PlanUnavailableCode string
 }
 
+// ServiceUnavailableCode is UnavailableCode when Kensa's remediation service
+// itself did not start (its store would not open, or its engine could not
+// start), and "" otherwise. serve reports degraded readiness for it
+// (api-health AC-07); a missing rule corpus or an unusable evidence key
+// keeps its own refusal without it.
+func (w RemediationWiring) ServiceUnavailableCode() string {
+	switch w.UnavailableCode {
+	case KensaStoreUnavailable, EngineUnavailable:
+		return w.UnavailableCode
+	}
+	return ""
+}
+
 // NewProductionRemediation composes the apply-enabled Kensa service for
 // remediation, rollback and plan preview.
 //
