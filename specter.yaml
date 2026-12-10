@@ -142,6 +142,7 @@ domains:
             - frontend-activity
             - frontend-add-host
             - frontend-hosts-list
+            - frontend-host-selection-scan
             - frontend-scans
             - frontend-settings
             - frontend-settings-scan-config

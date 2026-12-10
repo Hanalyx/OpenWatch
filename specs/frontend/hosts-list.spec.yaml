@@ -1,7 +1,11 @@
 spec:
   id: frontend-hosts-list
   title: Hosts list — fleet dashboard with search, filter, card/table views
-  version: "1.12.0"
+  # 1.12.1 (OW-101): scope only. The excludes line "Bulk operations
+  # (deferred)" was stale once selected-host scanning shipped; it now points
+  # at frontend-host-selection-scan, which owns that action. Other bulk
+  # operations stay out of scope. No constraint or criterion changed.
+  version: "1.12.1"
   status: approved
   tier: 2
 
@@ -42,7 +46,7 @@ spec:
         - "Per-row link to /hosts/{id}"
         - "An 'Add host' button visible to host:write roles, hidden otherwise"
       excludes:
-        - "Bulk operations (deferred)"
+        - "Selected-host scanning (covered by frontend-host-selection-scan); other bulk operations remain out of scope"
         - "Add host form behavior (covered by frontend-add-host)"
         - "Host detail page (covered by frontend-host-detail)"
         - "Real-time updates (deferred — manual refresh in v0)"
