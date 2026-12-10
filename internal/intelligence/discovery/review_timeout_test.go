@@ -55,7 +55,10 @@ func TestReviewDiscoveryTransportBackoff(t *testing.T) {
 				}
 				svc := NewService(f.Pool, nil, nil).WithProtectedReads(f.Process.Observations(), f.Reads).WithRunTimeout(12 * time.Second).WithConnectivityLoader(func(context.Context) (systemconfig.ConnectivityConfig, error) {
 					cfg := systemconfig.DefaultConnectivity()
-					cfg.TimeoutSec = 1
+					// The budget also bounds TCP, the SSH handshake and password auth
+					// (protectedread HandshakeTimeout). One second left no headroom
+					// under -race and load, so the run could fail before any command.
+					cfg.TimeoutSec = 3
 					return cfg, nil
 				})
 				lease := claimLease(t, f.Pool, f.Host)
@@ -68,7 +71,7 @@ func TestReviewDiscoveryTransportBackoff(t *testing.T) {
 					select {
 					case <-entered:
 					default:
-						t.Fatal("command phase was not exercised")
+						t.Fatalf("command phase was not exercised: err=%v auths=%d execs=%d", err, f.Authentications.Load(), f.Execs.Load())
 					}
 				}
 				var unresolved int
