@@ -3877,6 +3877,7 @@ paths:
           content:
             application/json:
               schema: {$ref: '#/components/schemas/ErrorEnvelope'}
+        '413': {$ref: '#/components/responses/BodyTooLarge'}
 
   /api/v1/hosts/{id}/compliance:
     get:

@@ -10079,6 +10079,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
+            413: components["responses"]["BodyTooLarge"];
         };
     };
     getHostCompliance: {
