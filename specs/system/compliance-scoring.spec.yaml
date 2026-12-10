@@ -760,6 +760,9 @@ spec:
           - {expr: 'h.compliance! + n', side: left}
           - {expr: 'n + h.compliance!', side: right}
         registry: internal/compliance/arithmetic_registry.go
+        # Each file is relative to a PRIVATE COPY of source_scope under the
+        # test's temporary directory, never the checkout. Planting them in the
+        # live tree raced the corpus guard's walk of the same tree (OW-OW-188).
         mutation_fixtures:
           - {file: internal/server/x_fixture.go, expr: float64(passing) / float64(evaluations)}
           - {file: frontend/src/x_fixture.tsx, expr: q.data.passing_fraction * 100}
