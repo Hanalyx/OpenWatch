@@ -22,7 +22,8 @@ import (
 // refuses apply, rollback and the plan preview with kensa_store_unavailable
 // and its fixed message, which names the runbook and carries none of
 // Kensa's text. Kensa's text goes to UnavailableDetail, which only the boot
-// log reads. A fresh store path is the positive control.
+// log reads. The store is left byte-identical, with nothing new beside it.
+// A fresh store path is the positive control.
 func TestNewProductionRemediation_StoreThatWillNotOpen(t *testing.T) {
 	t.Run("api-remediation/AC-28", func(t *testing.T) {
 		ctx := context.Background()
@@ -76,6 +77,32 @@ func TestNewProductionRemediation_StoreThatWillNotOpen(t *testing.T) {
 				if strings.Contains(w.UnavailableMessage, raw) {
 					t.Errorf("message %q carries raw text %q", w.UnavailableMessage, raw)
 				}
+			}
+
+			// The failed open leaves the store as it was: the same bytes and
+			// mode, and nothing new beside it (no -wal, -shm or lock file),
+			// so the operator's copy and the runbook's recovery start from
+			// what the upgrade left.
+			after, err := os.ReadFile(store)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !bytes.Equal(after, corrupt) {
+				t.Errorf("store changed: %d bytes, want the original %d", len(after), len(corrupt))
+			}
+			if info, err := os.Stat(store); err != nil || info.Mode().Perm() != 0o600 {
+				t.Errorf("store mode = %v (%v), want 0600", info.Mode().Perm(), err)
+			}
+			entries, err := os.ReadDir(filepath.Dir(store))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(entries) != 1 || entries[0].Name() != filepath.Base(store) {
+				names := make([]string, 0, len(entries))
+				for _, e := range entries {
+					names = append(names, e.Name())
+				}
+				t.Errorf("store directory holds %v, want only %s", names, filepath.Base(store))
 			}
 		})
 

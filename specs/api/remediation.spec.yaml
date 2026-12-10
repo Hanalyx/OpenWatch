@@ -1041,7 +1041,9 @@ spec:
         sets UnavailableCode kensa_store_unavailable with the fixed message,
         keeps Kensa's text and the store path in UnavailableDetail, and gives
         the plan preview engine_unavailable (planning composes the same
-        service). Any other compose failure stays engine_unavailable. At
+        service). The failed open leaves the store byte-identical, with its
+        mode and nothing new beside it (no -wal, -shm or lock file). Any
+        other compose failure stays engine_unavailable. At
         boot, applyRemediationWiring logs one ERROR with the code and Kensa's
         text in its detail; the refusal Remediate and Rollback return carries
         only the code and the fixed message. Through the worker, an execute
@@ -1087,6 +1089,9 @@ spec:
           plan_code: engine_unavailable
           detail_contains: ["kensa: open store:", the store path]
           message_contains_any_of: {values: ["kensa:", "open store", the store path, "database"], expected: false}
+          store_file_byte_identical: true
+          store_mode: "0600"
+          store_dir_entries: [remediation.db]
         classification: {store_errors: kensa_store_unavailable, engine_errors: engine_unavailable, plan_code: engine_unavailable, detail_contains: the error text}
         boot_log:
           log_lines: 1
