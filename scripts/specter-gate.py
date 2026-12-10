@@ -25,6 +25,12 @@ v0.15 on this repository:
 So neither the exit code nor --strict is a safe signal. An annotation naming
 no reachable test is a criterion whose evidence nobody can find, which is the
 same defect as an untested criterion; severity does not change that.
+
+Why it also reads specter.yaml. Specter and the stages below count the spec
+FILES, but the manifest gates criteria only for the ids its domains list. A
+spec file that was never listed therefore passed every stage with its criteria
+ungated (OW-OW-189). The registry stage closes that gap here, where every spec
+author already runs the gate, rather than only in a full Go run.
 """
 
 import json
@@ -119,6 +125,106 @@ def check_annotations():
             "Every annotation must name a test the runner can see."
         )
     print(f"specter-gate: annotations clean ({len(diags)} diagnostics)")
+
+
+# The spec-level id: the first indented `id:` in a spec file, a child of
+# `spec:`. Criterion ids (`- id: AC-01`) never match, because of the `- `.
+SPEC_FILE_ID = re.compile(r"^[ \t]+id:[ \t]*[\"']?([a-z][a-z0-9-]+)[\"']?[ \t]*$", re.M)
+REGISTRY_ITEM = re.compile(r"^[ \t]*-[ \t]+[\"']?([a-z][a-z0-9-]+)[\"']?[ \t]*(?:#.*)?$")
+
+
+def registered_spec_ids(text, name="specter.yaml"):
+    """Return the ids listed under every domain's `specs:` key.
+
+    Standard library only, so this reads the block form the manifest uses, one
+    `- <id>` per line, and refuses anything else under `specs:` rather than
+    guessing at it. Lists outside `domains:` (settings.exclude, for one) are
+    not registrations.
+    """
+    ids = set()
+    in_domains = False
+    list_indent = None
+    for n, line in enumerate(text.splitlines(), 1):
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        indent = len(line) - len(line.lstrip(" \t"))
+        key = line.split("#", 1)[0].strip()
+        if indent == 0:
+            in_domains = key == "domains:"
+            list_indent = None
+            continue
+        if not in_domains:
+            continue
+        if list_indent is not None:
+            if stripped.startswith("-") and indent >= list_indent:
+                m = REGISTRY_ITEM.match(line)
+                if not m:
+                    fail(f"{name}:{n}: cannot read the registry entry {stripped!r}; "
+                         "write one `- <id>` per line")
+                ids.add(m.group(1))
+                continue
+            list_indent = None
+        if key == "specs:":
+            list_indent = indent
+        elif key.startswith("specs:"):
+            fail(f"{name}:{n}: the gate reads a specs list written one `- <id>` per line; "
+                 f"found {key!r}")
+    return ids
+
+
+def check_registry(root=None):
+    """Every spec file is registered in specter.yaml, and every entry has a file.
+
+    `root` is injectable so the guards can run this over a copy of the tree.
+    The Go test TestSpecRegistry_MatchesSpecFiles checks the same rule in a
+    full run and stays as the backstop.
+    """
+    root = Path(root) if root else REPO
+    manifest = root / "specter.yaml"
+    if not manifest.exists():
+        fail(f"{manifest} is missing; there is no registry to check the spec files against")
+    registered = registered_spec_ids(manifest.read_text(), manifest.name)
+    if not registered:
+        fail("read 0 registered spec ids from specter.yaml; its format changed or this "
+             "parser no longer reads it")
+
+    on_disk = {}
+    unreadable = []
+    for f in sorted((root / "specs").rglob("*.spec.yaml")):
+        rel = f.relative_to(root).as_posix()
+        m = SPEC_FILE_ID.search(f.read_text(errors="ignore"))
+        if not m:
+            unreadable.append(rel)
+            continue
+        on_disk.setdefault(m.group(1), []).append(rel)
+
+    unregistered = sorted(
+        (spec_id, rel) for spec_id, rels in on_disk.items() if spec_id not in registered
+        for rel in rels
+    )
+    dangling = sorted(registered - on_disk.keys())
+
+    problems = []
+    for rel in unreadable:
+        print(f"  no readable spec id: {rel}", file=sys.stderr)
+    if unreadable:
+        problems.append(f"{len(unreadable)} spec file(s) have no readable spec-level id")
+    for spec_id, rel in unregistered:
+        print(f"  not registered: {spec_id}  ({rel})", file=sys.stderr)
+    if unregistered:
+        problems.append(
+            f"{len(unregistered)} spec file(s) are not registered in specter.yaml, so their "
+            "criteria are ungated; add each id to a domain's specs: list")
+    for spec_id in dangling:
+        print(f"  no spec file: {spec_id}", file=sys.stderr)
+    if dangling:
+        problems.append(
+            f"{len(dangling)} id(s) in specter.yaml have no spec file; remove each entry "
+            "or restore its file")
+    if problems:
+        fail("; ".join(problems))
+    print(f"specter-gate: registry matches spec files ({len(on_disk)} specs)")
 
 
 TSX_SPEC = re.compile(r"^// @spec (\S+)", re.M)
@@ -247,7 +353,7 @@ def check_structural_coverage():
     print("specter-gate: structural coverage 100%")
 
 
-STAGES = ("version", "annotations", "tsx", "coverage")
+STAGES = ("version", "registry", "annotations", "tsx", "coverage")
 
 
 def main(argv=None):
@@ -270,6 +376,8 @@ def main(argv=None):
     want = pinned_version()
     if only in (None, "version"):
         check_version(want)
+    if only in (None, "registry"):
+        check_registry()
     if only in (None, "annotations"):
         check_annotations()
     if only in (None, "tsx"):
