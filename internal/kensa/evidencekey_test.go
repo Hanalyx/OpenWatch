@@ -166,8 +166,10 @@ func TestResolveEvidenceKey_UnusablePrivateKey(t *testing.T) {
 		block, _ := pem.Decode(data)
 		headers := write("headers.key", pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Headers: map[string]string{"Comment": "x"}, Bytes: block.Bytes}), 0o600)
 		// A malformed block ahead of the real one: pem.Decode alone would
-		// skip it and return the key.
-		brokenFirst := write("broken-first.key", append([]byte("-----BEGIN PRIVATE KEY-----\nnot base64\n"), data...), 0o600)
+		// skip it and return the key. Its BEGIN line comes from encoding/pem
+		// rather than a literal, so the file holds no key-shaped text.
+		beginLine, _, _ := strings.Cut(string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY"})), "\n")
+		brokenFirst := write("broken-first.key", append([]byte(beginLine+"\nnot base64\n"), data...), 0o600)
 		fifo := filepath.Join(dir, "fifo.key")
 		if err := syscall.Mkfifo(fifo, 0o600); err != nil {
 			t.Fatal(err)

@@ -87,7 +87,7 @@ func TestEvidenceKeyCommand_Paths(t *testing.T) {
 			op := filepath.Join(t.TempDir(), "op.key")
 			t.Setenv("KENSA_SIGNING_KEY", op)
 			out, code := runCLI(t, "--config", toml, "evidence-key", "paths")
-			want := "key_file=" + op + "\nkey_source=KENSA_SIGNING_KEY\npublic_key_dir=/etc/openwatch/keys/kensa-evidence-public\n"
+			want := "key_file=" + op + "\nkey_source=KENSA_SIGNING_KEY\npublic_key_dir=/etc/openwatch/keys/kensa-evidence-public\n" // pragma: allowlist secret (expected stdout naming key paths, not a key)
 			if code != 0 || out != want {
 				t.Errorf("exit %d stdout %q, want 0 and %q", code, out, want)
 			}

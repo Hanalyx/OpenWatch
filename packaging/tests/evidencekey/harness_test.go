@@ -21,7 +21,7 @@ func TestHarness_DiagnosticsCarryNoSecrets(t *testing.T) {
 		`{"dsn":"` + dsn + `"}`,
 	}, "\n")
 	out := redact(text, dsn)
-	for _, secret := range []string{"synthetic-db-pass", labSSHPass, labAdminPass} {
+	for _, secret := range []string{"synthetic-db-pass", labSSHPass, labAdminPass} { // pragma: allowlist secret (the test's own synthetic passwords, checked to be redacted)
 		if strings.Contains(out, secret) {
 			t.Errorf("redact left a secret in:\n%s", out)
 		}

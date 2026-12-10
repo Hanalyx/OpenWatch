@@ -580,20 +580,20 @@ spec:
       inputs:
         script: packaging/common/provision-identity-keys.sh run as root in rockylinux:9 and ubuntu:24.04 containers with the built openwatch binary
         cases:
-          fresh_default_paths: {secrets_env: none}
+          fresh_default_paths: {secrets_env: none}  # pragma: allowlist secret (placeholder: no secrets.env is written)
           rerun: {after: fresh_default_paths}
           effective_paths_from_config: {openwatch_toml: "[kensa] evidence_signing_key_file=/srv/ow/ev.key, evidence_public_key_dir=/srv/ow/pub"}
-          operator_key: {secrets_env: "KENSA_SIGNING_KEY=/srv/op/my.key, an existing usable key"}
-          operator_key_missing: {secrets_env: "KENSA_SIGNING_KEY=/srv/op/gone.key"}
+          operator_key: {secrets_env: "KENSA_SIGNING_KEY=/srv/op/my.key, an existing usable key"}  # pragma: allowlist secret (names a secrets.env variable and a key file path, not a key)
+          operator_key_missing: {secrets_env: "KENSA_SIGNING_KEY=/srv/op/gone.key"}  # pragma: allowlist secret (names a secrets.env variable and a key file path, not a key)
           existing_service_parent: {openwatch_toml: "evidence_signing_key_file=/srv/svc/ev.key (absent), evidence_public_key_dir=/srv/svc/pub", parent: "/srv/svc 0770 openwatch:openwatch"}
           existing_operator_parent: {openwatch_toml: "evidence_signing_key_file=/srv/opdir/ev.key (absent)", parent: "/srv/opdir 2711 root:root"}
           new_parent: {openwatch_toml: "evidence_signing_key_file=/srv/fresh/keys/ev.key", parent: absent}
           relative_config_elsewhere: {openwatch_toml: "evidence_signing_key_file=kensa/ev.key, evidence_public_key_dir=kensa/pub", started_in: /tmp/elsewhere}
-          relative_operator_key_elsewhere: {secrets_env: "KENSA_SIGNING_KEY=op/rel.key", key: "/var/lib/openwatch/op/rel.key, usable", started_in: /tmp/elsewhere}
-          symlinked_dir_absolute: {layout: "/srv/a/link -> /srv/real/sub; usable keys /srv/real/k.key (configured) and /srv/a/k.key (other)", secrets_env: "KENSA_SIGNING_KEY=/srv/a/link/../k.key", started_in: /tmp/elsewhere}
-          symlinked_dir_relative: {layout: "/var/lib/openwatch/link -> /srv/real/sub; usable keys /srv/real/k.key (configured) and /var/lib/openwatch/k.key (other)", secrets_env: "KENSA_SIGNING_KEY=link/../k.key", started_in: /tmp/elsewhere}
+          relative_operator_key_elsewhere: {secrets_env: "KENSA_SIGNING_KEY=op/rel.key", key: "/var/lib/openwatch/op/rel.key, usable", started_in: /tmp/elsewhere}  # pragma: allowlist secret (names a secrets.env variable and a key file path, not a key)
+          symlinked_dir_absolute: {layout: "/srv/a/link -> /srv/real/sub; usable keys /srv/real/k.key (configured) and /srv/a/k.key (other)", secrets_env: "KENSA_SIGNING_KEY=/srv/a/link/../k.key", started_in: /tmp/elsewhere}  # pragma: allowlist secret (names a secrets.env variable and a key file path, not a key)
+          symlinked_dir_relative: {layout: "/var/lib/openwatch/link -> /srv/real/sub; usable keys /srv/real/k.key (configured) and /var/lib/openwatch/k.key (other)", secrets_env: "KENSA_SIGNING_KEY=link/../k.key", started_in: /tmp/elsewhere}  # pragma: allowlist secret (names a secrets.env variable and a key file path, not a key)
           symlinked_dir_generated: {layout: "/srv/a/link -> /srv/real/sub", openwatch_toml: "evidence_signing_key_file=/srv/a/link/../gen.key (absent), evidence_public_key_dir=/srv/a/link/../pub", started_in: /tmp/elsewhere}
-          relative_helper_settings: {started_in: /tmp/elsewhere, OPENWATCH_SECRETS_ENV: "s.env, holding KENSA_SIGNING_KEY=/srv/op/s.key", OPENWATCH_BIN: ../../usr/bin/openwatch}
+          relative_helper_settings: {started_in: /tmp/elsewhere, OPENWATCH_SECRETS_ENV: "s.env, holding KENSA_SIGNING_KEY=/srv/op/s.key", OPENWATCH_BIN: ../../usr/bin/openwatch}  # pragma: allowlist secret (names a secrets.env variable and a key file path, not a key)
           service_dir_missing: {service_dir: "/var/lib/openwatch absent"}
       expected_output:
         fresh_default_paths: {exit: 0, key: "/etc/openwatch/keys/kensa-evidence.key 0600 openwatch:openwatch", public_dir: "/etc/openwatch/keys/kensa-evidence-public 0750 root:openwatch", public_file: "<key id>.pub 0644 root:openwatch, byte-equal to openssl pkey -pubout"}
@@ -671,7 +671,7 @@ spec:
       references_constraints: [C-07, C-09]
       inputs:
         harness: "as AC-18, starting from the published v0.8.6 packages (gh release download, pinned SHA-256 and the release SHA256SUMS)"
-        ga_sha256: {rpm: "38e878a4c701ff75b1223b53ceb3a4502ecde5165118bcb4f7e6a80b70567388", deb: "7b351b1fb7b3c94a112a545551bbf358528952ec3378bba262899ce45dfa9c06"}
+        ga_sha256: {rpm: "38e878a4c701ff75b1223b53ceb3a4502ecde5165118bcb4f7e6a80b70567388", deb: "7b351b1fb7b3c94a112a545551bbf358528952ec3378bba262899ce45dfa9c06"}  # pragma: allowlist secret (published SHA-256 digests of the v0.8.6 packages)
         candidate_built_from_this_tree: {rpm: "0.8.6-2", deb: "1:0.8.6+ow106.1"}
         v0_8_6: "Kensa v0.12.0 pin, schema at migration 0068, KENSA_SIGNING_KEY=op/my.key set in secrets.env, naming /var/lib/openwatch/op/my.key from serve's working directory"
         before: "record A written by v0.8.6 (no evidence_envelope_raw column), signed with the operator key"
@@ -714,7 +714,7 @@ spec:
           k1_archive_private_appended: {K1.pub: "K1's public PEM followed by a PRIVATE KEY block"}
           k1_archive_extra_newline: {K1.pub: "K1's canonical public PEM plus one newline"}
           k2_archive_unwritable: {public_dir: "bind-mounted read-only, K1.pub already correct"}
-          operator_key_set: {secrets_env: "KENSA_SIGNING_KEY=<usable key>"}
+          operator_key_set: {secrets_env: "KENSA_SIGNING_KEY=<usable key>"}  # pragma: allowlist secret (placeholder for a key path, not a key)
       expected_output:
         exit: 1
         active_key_bytes: K1 unchanged
@@ -762,8 +762,8 @@ spec:
         harness: "rockylinux:9 container running systemd 252 as PID 1 (packaging/tests/boot-systemd.sh), the built openwatch binary"
         cases:
           parser_matches_systemd: {corpus: "T_* lines: plain, padded, $HOME, ${HOME}, $(touch ...), backquotes, single and double quotes with escapes, mixed quotes, backslash escapes and continuation, comments, empty, duplicate key, export prefix, invalid name, trailing text", systemd: "systemd-run --pipe -p EnvironmentFile=<corpus> /usr/bin/env -0"}
-          literal_dollar_path: {secrets_env: "KENSA_SIGNING_KEY=/srv/op/k$$HOME.key and OPENWATCH_KENSA_EVIDENCE_PUBLIC_KEY_DIR=\"/srv/p$$1 dir\"", installer: "openwatch --env-file <file> evidence-key paths", runtime: "systemd-run -p EnvironmentFile=<file> openwatch evidence-key paths"}
-          provisioning_does_not_evaluate: {secrets_env: "KENSA_SIGNING_KEY=/srv/op/k$$(touch /tmp/ow106-provision-pwned).key", script: provision-identity-keys.sh}
+          literal_dollar_path: {secrets_env: "KENSA_SIGNING_KEY=/srv/op/k$$HOME.key and OPENWATCH_KENSA_EVIDENCE_PUBLIC_KEY_DIR=\"/srv/p$$1 dir\"", installer: "openwatch --env-file <file> evidence-key paths", runtime: "systemd-run -p EnvironmentFile=<file> openwatch evidence-key paths"}  # pragma: allowlist secret (names a secrets.env variable and a key file path, not a key)
+          provisioning_does_not_evaluate: {secrets_env: "KENSA_SIGNING_KEY=/srv/op/k$$(touch /tmp/ow106-provision-pwned).key", script: provision-identity-keys.sh}  # pragma: allowlist secret (names a secrets.env variable and a key file path, not a key)
       expected_output:
         parser_matches_systemd: {every_T_variable: "same value and same presence in both", files_created_by_corpus: none}
         literal_dollar_path: {installer_equals_runtime: true, stdout: "key_file=/srv/op/k$$HOME.key\nkey_source=KENSA_SIGNING_KEY\npublic_key_dir=/srv/p$$1 dir"}
@@ -804,14 +804,14 @@ spec:
         observation: "find /srv and the service directory (OPENWATCH_SERVICE_DIR, default /var/lib/openwatch), roots included, recording type, mode, owner, size and mtime of every entry, NUL-separated; taken right before the helper runs and again after it exits"
         service_directory: "created by the fixture before the first snapshot, as the packages ship it"
         cases:
-          multiline_key_path: {secrets_env: "KENSA_SIGNING_KEY=\"/srv/op/first<LF>second.key\""}
-          multiline_configured_key_file: {secrets_env: "OPENWATCH_KENSA_EVIDENCE_SIGNING_KEY_FILE=\"/srv/op/first<LF>second.key\""}
-          tab_in_public_dir: {secrets_env: "OPENWATCH_KENSA_EVIDENCE_PUBLIC_KEY_DIR=\"/srv/pub<TAB>dir\""}
-          working_directory_key_path: {OPENWATCH_SERVICE_DIR: "/var/lib/ow<LF>svc", secrets_env: "OPENWATCH_KENSA_EVIDENCE_SIGNING_KEY_FILE=k.key, OPENWATCH_KENSA_EVIDENCE_PUBLIC_KEY_DIR=/srv/pub", reason: "the Kensa evidence signing key path \"/var/lib/ow\\nsvc/k.key\" contains a control character; use a path without one"}
-          working_directory_public_dir: {OPENWATCH_SERVICE_DIR: "/var/lib/ow<TAB>svc", secrets_env: "OPENWATCH_KENSA_EVIDENCE_SIGNING_KEY_FILE=/srv/op/k.key, OPENWATCH_KENSA_EVIDENCE_PUBLIC_KEY_DIR=pub", reason: "the Kensa evidence public key directory \"/var/lib/ow\\tsvc/pub\" contains a control character; use a path without one"}
+          multiline_key_path: {secrets_env: "KENSA_SIGNING_KEY=\"/srv/op/first<LF>second.key\""}  # pragma: allowlist secret (names a secrets.env variable and a key file path, not a key)
+          multiline_configured_key_file: {secrets_env: "OPENWATCH_KENSA_EVIDENCE_SIGNING_KEY_FILE=\"/srv/op/first<LF>second.key\""}  # pragma: allowlist secret (names a secrets.env variable and a key file path, not a key)
+          tab_in_public_dir: {secrets_env: "OPENWATCH_KENSA_EVIDENCE_PUBLIC_KEY_DIR=\"/srv/pub<TAB>dir\""}  # pragma: allowlist secret (names a public key directory variable and path, not a key)
+          working_directory_key_path: {OPENWATCH_SERVICE_DIR: "/var/lib/ow<LF>svc", secrets_env: "OPENWATCH_KENSA_EVIDENCE_SIGNING_KEY_FILE=k.key, OPENWATCH_KENSA_EVIDENCE_PUBLIC_KEY_DIR=/srv/pub", reason: "the Kensa evidence signing key path \"/var/lib/ow\\nsvc/k.key\" contains a control character; use a path without one"}  # pragma: allowlist secret (names a secrets.env variable and a key file path, not a key)
+          working_directory_public_dir: {OPENWATCH_SERVICE_DIR: "/var/lib/ow<TAB>svc", secrets_env: "OPENWATCH_KENSA_EVIDENCE_SIGNING_KEY_FILE=/srv/op/k.key, OPENWATCH_KENSA_EVIDENCE_PUBLIC_KEY_DIR=pub", reason: "the Kensa evidence public key directory \"/var/lib/ow\\tsvc/pub\" contains a control character; use a path without one"}  # pragma: allowlist secret (names a secrets.env variable and a key file path, not a key)
         controls:
-          ordinary_absolute_paths: {secrets_env: "OPENWATCH_KENSA_EVIDENCE_SIGNING_KEY_FILE=/srv/op/k.key and OPENWATCH_KENSA_EVIDENCE_PUBLIC_KEY_DIR=/srv/pub", expected: {exit: 0, added: [/srv/keys/jwt_private.pem, /srv/keys/credential.key, /srv/op/k.key, /srv/pub]}}
-          ordinary_relative_paths: {secrets_env: "OPENWATCH_KENSA_EVIDENCE_SIGNING_KEY_FILE=k.key and OPENWATCH_KENSA_EVIDENCE_PUBLIC_KEY_DIR=pub", expected: {exit: 0, added: [/var/lib/openwatch/k.key, /var/lib/openwatch/pub]}}
+          ordinary_absolute_paths: {secrets_env: "OPENWATCH_KENSA_EVIDENCE_SIGNING_KEY_FILE=/srv/op/k.key and OPENWATCH_KENSA_EVIDENCE_PUBLIC_KEY_DIR=/srv/pub", expected: {exit: 0, added: [/srv/keys/jwt_private.pem, /srv/keys/credential.key, /srv/op/k.key, /srv/pub]}}  # pragma: allowlist secret (names a secrets.env variable and a key file path, not a key)
+          ordinary_relative_paths: {secrets_env: "OPENWATCH_KENSA_EVIDENCE_SIGNING_KEY_FILE=k.key and OPENWATCH_KENSA_EVIDENCE_PUBLIC_KEY_DIR=pub", expected: {exit: 0, added: [/var/lib/openwatch/k.key, /var/lib/openwatch/pub]}}  # pragma: allowlist secret (names a secrets.env variable and a key file path, not a key)
         checks_of_the_check:
           unexpected_key_file: {refusal: working_directory_key_path, made_after_the_helper_exits: "touch <service dir>/k.key", expected_change: "+ /var/lib/ow<LF>svc/k.key"}
           unexpected_public_dir: {refusal: working_directory_public_dir, made_after_the_helper_exits: "mkdir <service dir>/pub", expected_change: "+ /var/lib/ow<TAB>svc/pub"}
@@ -840,7 +840,7 @@ spec:
           tab_before_begin: {before: "tab", after: ""}
           space_after_blank_line: {before: "LF space", after: ""}
           cr_before_begin: {before: "CR", after: ""}
-        private_key: "each variant applied to the private key file, with the canonical kept public key"
+        private_key: "each variant applied to the private key file, with the canonical kept public key"  # pragma: allowlist secret (prose about the private key file, not a key)
         kept_public_key: "each variant applied to <key id>.pub in a trust directory of its own, for a record signed with the canonical key"
       expected_output:
         usable_variants: [canonical, blank_line_before, crlf_blank_line_before, whitespace_lines_around, trailing_spaces]
