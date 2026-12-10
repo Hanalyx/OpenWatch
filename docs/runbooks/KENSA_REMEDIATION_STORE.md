@@ -53,10 +53,10 @@ mid-apply), when its own rollback left a step to restore, or when Kensa lost
 the connection and does not know whether the host finished the work.
 
 OpenWatch then fails every remediation and rollback on that host. The
-request ends `failed`, its reason includes
-`the host has an unfinished transaction`, and the failure notification
-carries the same reason. The reason names the transaction and the command
-that finishes it, one of:
+request ends `failed` and its reason includes
+`the host has an unfinished transaction`. The failure notification says only
+that remediation did not complete; open the request to read the reason. The
+reason names the transaction and the command that finishes it, one of:
 
 | Kensa names | When |
 |---|---|

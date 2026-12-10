@@ -752,11 +752,11 @@ func TestRemediationWorker_CommittedWithNoticeIsASuccess(t *testing.T) {
 }
 
 // @ac AC-27
-// AC-27: the failure notification carries the reason the request records.
-// For an execute it is the request's review note, so a held host's
-// notification names Kensa's route, and an unconfirmed host's names the
-// instruction to inspect it. For a rollback that did not restore it is the
-// rollback's own account, including Kensa's detail.
+// AC-27: the failure notification carries a fixed reason per outcome, and
+// Kensa's text stays where it is read on purpose: a held host's route and an
+// unconfirmed host's Kensa text on the request's review note, a rollback's
+// status and Kensa's detail in the job's last_error. A refused rollback
+// notifies with the text its job fails with.
 func TestRemediationWorker_FailureNotificationCarriesReason(t *testing.T) {
 	t.Run("api-remediation/AC-27", func(t *testing.T) {
 		execCase := func(t *testing.T, txn kensaapi.TransactionResult) (*govRecorder, string) {
@@ -796,29 +796,34 @@ func TestRemediationWorker_FailureNotificationCarriesReason(t *testing.T) {
 			return gov, note
 		}
 
-		// Held host: Kensa's route reaches the notification verbatim.
+		// Held host: the bell gets the fixed failed notice; Kensa's route
+		// stays on the request's review note.
 		gov, note := execCase(t, kensaapi.TransactionResult{
 			Status: kensaapi.StatusErrored, HostUnchanged: true, Error: errors.New(workerHeldHostRoute),
 		})
-		if len(gov.reasons) != 1 || gov.reasons[0] != workerHeldHostRoute {
-			t.Errorf("held host: notification reasons = %q, want [%q]", gov.reasons, workerHeldHostRoute)
+		if len(gov.reasons) != 1 || gov.reasons[0] != executeFailedNotice {
+			t.Errorf("held host: notification reasons = %q, want [%q]", gov.reasons, executeFailedNotice)
 		}
-		if len(gov.reasons) == 1 && gov.reasons[0] != note {
-			t.Error("held host: the notification reason differs from the request's review note")
+		if note != workerHeldHostRoute {
+			t.Errorf("held host: review_note = %q, want Kensa's route %q", note, workerHeldHostRoute)
 		}
 
 		// Unconfirmed host: the inspect instruction and Kensa's text.
 		const kensaText = "audit-sudo-log: signer: key unavailable"
-		gov, _ = execCase(t, kensaapi.TransactionResult{
+		gov, note = execCase(t, kensaapi.TransactionResult{
 			Status: kensaapi.StatusErrored, HostUnchanged: false, Error: errors.New(kensaText),
 		})
+		if len(gov.reasons) != 1 || gov.reasons[0] != executePartialNotice {
+			t.Errorf("unconfirmed host: notification reasons = %q, want [%q]", gov.reasons, executePartialNotice)
+		}
 		wantUnconfirmed := "Remediation did not complete, and Kensa could not confirm the host was left unchanged. " +
 			"Inspect this host. Kensa reported: " + kensaText
-		if len(gov.reasons) != 1 || gov.reasons[0] != wantUnconfirmed {
-			t.Errorf("unconfirmed host: notification reasons = %q, want [%q]", gov.reasons, wantUnconfirmed)
+		if note != wantUnconfirmed {
+			t.Errorf("unconfirmed host: review_note = %q, want %q", note, wantUnconfirmed)
 		}
 
-		// Rollback that did not restore: its status and Kensa's detail.
+		// Rollback that did not restore: the fixed notice; the job's error
+		// keeps the status and Kensa's detail.
 		actor := uuid.New()
 		rec, reqID, pool := runExecute(t, "committed", actor)
 		hostID, ruleID := requestHostAndRule(t, pool, reqID)
@@ -839,7 +844,8 @@ func TestRemediationWorker_FailureNotificationCarriesReason(t *testing.T) {
 			Action: RemediationActionRollback, ActorID: actor,
 		})
 		ctx := correlation.Set(context.Background(), correlation.Generate("test"))
-		if _, err := queue.Enqueue(ctx, pool, RemediationJobType, body); err != nil {
+		rbJobID, err := queue.Enqueue(ctx, pool, RemediationJobType, body)
+		if err != nil {
 			t.Fatalf("enqueue rollback: %v", err)
 		}
 		job, jobCtx, err := queue.Dequeue(context.Background(), pool)
@@ -847,9 +853,11 @@ func TestRemediationWorker_FailureNotificationCarriesReason(t *testing.T) {
 			t.Fatalf("dequeue rollback: %v", err)
 		}
 		rw.ProcessJob(jobCtx, job)
-		wantRollback := "rollback did not restore: failed: " + restoreDetail
-		if len(rgov.reasons) != 1 || rgov.reasons[0] != wantRollback {
-			t.Errorf("rollback: notification reasons = %q, want [%q]", rgov.reasons, wantRollback)
+		if len(rgov.reasons) != 1 || rgov.reasons[0] != rollbackFailedNotice {
+			t.Errorf("rollback: notification reasons = %q, want [%q]", rgov.reasons, rollbackFailedNotice)
+		}
+		if got, want := jobLastError(t, pool, rbJobID), "rollback did not restore: failed: "+restoreDetail; got != want {
+			t.Errorf("rollback: job last_error = %q, want %q", got, want)
 		}
 
 		// Rollback refused because remediation is unavailable on the

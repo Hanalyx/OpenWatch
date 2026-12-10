@@ -108,12 +108,49 @@ func NewRemediationWorker(cfg RemediationConfig) *RemediationWorker {
 	}
 }
 
+// Fixed notification reasons, one per outcome (api-remediation AC-27). The
+// bell is read by every remediation:execute holder, so it never carries
+// Kensa's or the engine's own text, which can name host paths and
+// internals. That text stays on the request's review note (execute) and in
+// the job's last_error (rollback).
+const (
+	executeFailedNotice  = "Remediation did not complete. Open the request for the reason."
+	executePartialNotice = "Remediation did not complete, and the host may have been changed. " +
+		"Inspect this host and open the request for the reason."
+	rollbackFailedNotice  = "rollback did not restore the host. The request stays executed; the job's error has the reason."
+	rollbackPartialNotice = "rollback restored the host only in part. Inspect this host. " +
+		"The request stays executed; the job's error has the reason."
+)
+
+// executeNotice is the notification reason for an execute that ended in
+// final. A refused execute (refusedCode set) keeps its review note, which
+// RecordUnavailable builds only from the stable message
+// (system-kensa-evidence-key C-05).
+func executeNotice(final remediation.Request, refusedCode string) string {
+	switch {
+	case refusedCode != "":
+		return final.ReviewNote
+	case final.Status == remediation.StatusPartiallyApplied:
+		return executePartialNotice
+	default:
+		return executeFailedNotice
+	}
+}
+
+// rollbackNotice is the notification reason for a rollback that did not
+// restore, by its outcome status.
+func rollbackNotice(status string) string {
+	if status == "partially_restored" {
+		return rollbackPartialNotice
+	}
+	return rollbackFailedNotice
+}
+
 // notifyRemediationFailed fans a terminal-failure notification to the operators
 // who can act (remediation:execute holders). Best-effort + nil-safe: a notify
-// error is logged, never propagated. reason is what the request records about
-// the failure (the review note for an execute, the rollback's own account for
-// a rollback), so the notification names why without the operator opening the
-// request; it is presented, never parsed (api-remediation AC-27).
+// error is logged, never propagated. reason is one of the fixed reasons above
+// or a stable refusal message, never engine text; it is presented, never
+// parsed (api-remediation AC-27).
 func (w *RemediationWorker) notifyRemediationFailed(ctx context.Context, hostID uuid.UUID, ruleID, action, reason string) {
 	if w.gov == nil {
 		return
@@ -332,7 +369,7 @@ func (w *RemediationWorker) finishExecuteWith(ctx context.Context, j *queue.Job,
 	// not an alert either: it succeeded, it just needs a reboot.
 	// api-remediation AC-10.
 	if final.Status == remediation.StatusFailed || final.Status == remediation.StatusPartiallyApplied {
-		w.notifyRemediationFailed(ctx, final.HostID, final.RuleID, RemediationActionExecute, final.ReviewNote)
+		w.notifyRemediationFailed(ctx, final.HostID, final.RuleID, RemediationActionExecute, executeNotice(final, refusedCode))
 	}
 
 	if err := queue.Complete(ctx, w.pool, j.ID); err != nil {
@@ -453,7 +490,7 @@ func (w *RemediationWorker) processRollback(ctx context.Context, j *queue.Job, p
 		detail = status + ": " + res.Err
 	}
 	_ = queue.Fail(ctx, w.pool, j.ID, "rollback did not restore: "+detail)
-	w.notifyRemediationFailed(ctx, p.HostID, p.RuleID, RemediationActionRollback, "rollback did not restore: "+detail)
+	w.notifyRemediationFailed(ctx, p.HostID, p.RuleID, RemediationActionRollback, rollbackNotice(status))
 }
 
 // flipRuleToPass writes a single-rule transaction-log batch marking p.RuleID

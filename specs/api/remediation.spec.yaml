@@ -991,45 +991,80 @@ spec:
           failure_notifications: []
     - id: AC-27
       description: >
-        v1.11.0 - the remediation-failure notification carries the reason the
-        request records. For an execute that ends failed or
-        partially_applied it is the request's review note, so a held host's
-        notification names Kensa's route and an unconfirmed host's names the
-        instruction to inspect it. For a rollback that did not restore it is
-        "rollback did not restore: " and the rollback status, followed by
-        ": " and Kensa's detail when Kensa gave one. For a rollback refused
-        because remediation is unavailable on the process
-        (system-kensa-evidence-key C-06) it is "rollback did not start: " and
-        the stable message, the text the job fails with. One notification per
-        attempt; repeats are not suppressed (Kensa A1 or A2 first).
+        v1.11.0 - the remediation-failure notification carries a fixed reason
+        per outcome, never Kensa's or the engine's own text, which can name
+        host paths and internals and would reach every remediation:execute
+        holder's bell. An execute that ends partially_applied gets "$exec_partial";
+        any other failed execute gets "$exec_failed"; an execute refused
+        because remediation is unavailable keeps its review note, which
+        system-kensa-evidence-key C-05 builds from the stable message alone.
+        A rollback that did not restore gets "$rollback_partial" when it
+        restored only part of the host and "$rollback_failed" otherwise; a
+        rollback refused because remediation is unavailable
+        (system-kensa-evidence-key C-06) gets "rollback did not start: " and
+        the stable message, the text its job fails with. Kensa's text stays
+        where it is read on purpose: the request's review note for an
+        execute (AC-25, the held-host route) and the job's last_error for a
+        rollback. Checked with a sentinel in the engine error and the
+        result's Err, read back from the stored notification row. One
+        notification per attempt; repeats are not suppressed (Kensa A1 or
+        A2 first).
       priority: high
       references_constraints: [C-08, C-09]
       inputs:
-        function: RemediationWorker.ProcessJob with a recorder of GovernanceNotifier.RemediationFailed calls
+        function: RemediationWorker.ProcessJob, notifying through notifyfeed.GovernanceProjector to a remediation:execute holder, or a recorder of GovernanceNotifier.RemediationFailed calls
+        exec_failed: "Remediation did not complete. Open the request for the reason."
+        exec_partial: "Remediation did not complete, and the host may have been changed. Inspect this host and open the request for the reason."
+        rollback_failed: "rollback did not restore the host. The request stays executed; the job's error has the reason."
+        rollback_partial: "rollback restored the host only in part. Inspect this host. The request stays executed; the job's error has the reason."
+        sentinel: "SENTINEL-kensa-internal-/etc/x"
+        stable_message: "the Kensa remediation store could not be opened on this server; see docs/runbooks/KENSA_REMEDIATION_STORE.md"
         route_text: "host web-07 holds unfinished transaction 0193a5c2-0000-7000-8000-000000000359: run `kensa recover --host web-07` to finish it before new work"
         kensa_text: "audit-sudo-log: signer: key unavailable"
         restore_detail: "restore of /etc/audit/rules.d/50-sudo.rules failed: permission denied"
         cases:
-          held_host:
-            job: execute
+          execute_held_host:
+            kensa_result: {status: errored, host_unchanged: true, error: $sentinel}
+            expected_reason: $exec_failed
+          execute_unconfirmed_host:
+            kensa_result: {status: errored, host_unchanged: false, error: $sentinel}
+            expected_reason: $exec_partial
+          execute_engine_error:
+            remediate_error: $sentinel
+            expected_reason: $exec_failed
+          execute_did_not_start:
+            executor: remediation unavailable with code $sentinel and $stable_message
+            expected_reason: "Remediation did not start: $stable_message. No host change was made."
+          rollback_did_not_start:
+            executor: remediation unavailable with code $sentinel and $stable_message
+            expected_reason: "rollback did not start: $stable_message"
+          rollback_failed_with_detail:
+            rollback_result: {status: failed, err: $sentinel}
+            expected_reason: $rollback_failed
+            job_last_error_contains: $sentinel
+          rollback_partially_restored:
+            rollback_result: {status: partially_restored, err: $sentinel}
+            expected_reason: $rollback_partial
+            job_last_error_contains: $sentinel
+          rollback_engine_error:
+            rollback_error: $sentinel
+            expected_reason: $rollback_failed
+          held_host_review_note:
             kensa_result: {status: errored, host_unchanged: true, error: $route_text}
-            expected_reason: $route_text
-          unconfirmed_host:
-            job: execute
+            expected_reason: $exec_failed
+            review_note: $route_text
+          unconfirmed_review_note:
             kensa_result: {status: errored, host_unchanged: false, error: $kensa_text}
-            expected_reason: "Remediation did not complete, and Kensa could not confirm the host was left unchanged. Inspect this host. Kensa reported: $kensa_text"
-          rollback_not_restored:
-            job: rollback of an executed request
+            expected_reason: $exec_partial
+            review_note: "Remediation did not complete, and Kensa could not confirm the host was left unchanged. Inspect this host. Kensa reported: $kensa_text"
+          rollback_job_error:
             rollback_result: {status: failed, err: $restore_detail}
-            expected_reason: "rollback did not restore: failed: $restore_detail"
-          rollback_not_started:
-            job: rollback of an executed request
-            executor: remediation unavailable with code rule_corpus_unavailable
-            expected_reason: "rollback did not start: the Kensa rule corpus is not loaded on this server"
+            expected_reason: $rollback_failed
+            job_last_error: "rollback did not restore: failed: $restore_detail"
       expected_output:
         notifications: 1
-        notification_reason: $expected_reason
-        execute_reason_equals_review_note: true
+        notification_body: "An automated fix did not complete successfully. Review the host and re-run or remediate manually. Reason: $expected_reason"
+        notification_contains_sentinel: false
     - id: AC-28
       description: >
         v1.11.0 - a Kensa remediation store that will not open refuses
