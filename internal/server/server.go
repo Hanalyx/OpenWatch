@@ -280,6 +280,13 @@ func New(cfg *config.Config, pool *pgxpool.Pool) *Server {
 	// otherwise add. Spec system-http-server C-12.
 	r.Use(securityHeaders)
 
+	// Bound every request body (1 MiB) before any later middleware or handler
+	// reads it. An over-limit body gets 413 and reaches nothing else. It runs
+	// after the two layers above, which only set response headers, so the
+	// 413 carries the correlation id and the security headers. Spec
+	// system-http-server C-17.
+	r.Use(limitRequestBody(maxRequestBodyBytes))
+
 	// Throttle the authentication endpoints (login + MFA verify) per client
 	// IP against online password/OTP guessing. Per-server-instance so it is
 	// isolated across tests. Spec system-http-server C-13.
