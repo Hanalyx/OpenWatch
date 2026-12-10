@@ -521,3 +521,78 @@ func contract413(t *testing.T, raw []byte) (missing, extra []string, withBody in
 	}
 	return missing, extra, withBody, schemaRef
 }
+
+// countingBody records how many body bytes the middleware read.
+type countingBody struct {
+	r io.Reader
+	n int
+}
+
+func (c *countingBody) Read(p []byte) (int, error) {
+	n, err := c.r.Read(p)
+	c.n += n
+	return n, err
+}
+
+// @ac AC-33
+// AC-33: a request whose declared Content-Length exceeds the limit is
+// refused from that number alone: 413, no body byte read, no buffer sized
+// from the declared length, and the next handler never runs. Two named
+// cases: one byte over, and a 64 MiB declaration that sends ten bytes.
+func TestHTTPServer_BodyLimit_DeclaredLengthRefusedUnread(t *testing.T) {
+	t.Run("system-http-server/AC-33", func(t *testing.T) {
+		for _, c := range []struct {
+			name     string
+			declared int64
+			sent     int
+		}{
+			{name: "one_byte_over", declared: bodyLimitBytes + 1, sent: bodyLimitBytes + 1},
+			{name: "declared_64_MiB_sends_ten_bytes", declared: 64 << 20, sent: 10},
+		} {
+			t.Run(c.name, func(t *testing.T) {
+				body := &countingBody{r: bytes.NewReader(bytes.Repeat([]byte(" "), c.sent))}
+				req, err := http.NewRequest(http.MethodPost, "http://openwatch.test/api/v1/auth/login", body)
+				if err != nil {
+					t.Fatal(err)
+				}
+				req.ContentLength = c.declared
+				rec := &recordingWriter{header: http.Header{}}
+				ran := false
+				limitRequestBody(maxRequestBodyBytes)(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+					ran = true
+				})).ServeHTTP(rec, req)
+				if rec.status != http.StatusRequestEntityTooLarge {
+					t.Errorf("status = %d, want 413", rec.status)
+				}
+				if body.n != 0 {
+					t.Errorf("read %d body bytes before refusing, want 0", body.n)
+				}
+				if ran {
+					t.Error("the next handler ran")
+				}
+				e := jsonObject(t, "body.error", jsonObject(t, "body", rec.body.Bytes())["error"])
+				wantValue(t, "error", e, "code", "validation.body_too_large")
+			})
+		}
+	})
+}
+
+// recordingWriter is a minimal ResponseWriter for a middleware unit test.
+type recordingWriter struct {
+	header http.Header
+	status int
+	body   bytes.Buffer
+}
+
+func (w *recordingWriter) Header() http.Header { return w.header }
+func (w *recordingWriter) WriteHeader(s int) {
+	if w.status == 0 {
+		w.status = s
+	}
+}
+func (w *recordingWriter) Write(b []byte) (int, error) {
+	if w.status == 0 {
+		w.status = http.StatusOK
+	}
+	return w.body.Write(b)
+}

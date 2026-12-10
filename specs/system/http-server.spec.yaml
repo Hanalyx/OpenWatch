@@ -161,7 +161,10 @@ spec:
         that needs a larger body MUST be declared in this constraint, with
         its limit, before it is added. Every operation with a requestBody
         MUST declare the 413 response components.responses.BodyTooLarge in
-        api/openapi.yaml. CP bugs/OW-OW-178.
+        api/openapi.yaml. A request whose declared Content-Length exceeds
+        the limit is refused from that number alone, before any body byte
+        is read or any buffer is sized from the declared length. CP
+        bugs/OW-OW-178.
       type: security
       enforcement: error
   acceptance_criteria:
@@ -1075,3 +1078,31 @@ spec:
             Secure: true
             SameSite: Lax
             Path: /
+    - id: AC-33
+      description: >-
+        v1.7.0. A request whose declared Content-Length exceeds the limit is
+        refused by the body-limit middleware from that number alone: 413
+        validation.body_too_large, no body byte read, and the next handler
+        never runs. A declaration far over the limit with a short body
+        therefore never reaches the handler with the short body, and no
+        buffer is sized from the declared length. Two named cases.
+      priority: critical
+      references_constraints: [C-17]
+      inputs:
+        unit: limitRequestBody(maxRequestBodyBytes) wrapping a handler that records whether it ran
+        request: {method: POST, path: /api/v1/auth/login}
+        body_reader: counts the bytes the middleware reads
+        cases:
+          one_byte_over:
+            content_length: 1048577
+            body_bytes_sent: 1048577
+          declared_64_MiB_sends_ten_bytes:
+            content_length: 67108864
+            body_bytes_sent: 10
+      expected_output:
+        status: 413
+        body:
+          error:
+            code: validation.body_too_large
+        body_bytes_read: 0
+        next_handler_ran: false
