@@ -61,12 +61,20 @@ const (
 	// Other setup failures (C-04). Raw dependency errors go to logs only.
 	RuleCorpusUnavailable = "rule_corpus_unavailable"
 	EngineUnavailable     = "engine_unavailable"
+	// Kensa's remediation store (its transaction log and rollback
+	// pre-state) would not open. Its own code, because the operator's fix
+	// is the store, not the engine (OW-114, api-remediation AC-28).
+	KensaStoreUnavailable = "kensa_store_unavailable"
 )
 
 // Stable messages for the other setup failures.
 const (
 	RuleCorpusUnavailableMessage = "the Kensa rule corpus is not loaded on this server"
 	EngineUnavailableMessage     = "the Kensa remediation engine could not start on this server"
+	// Fixed text: Kensa's own error can name host paths and internals, so
+	// it goes to the boot log only (UnavailableDetail), never here.
+	KensaStoreUnavailableMessage = "the Kensa remediation store could not be opened on this server; " +
+		"see docs/runbooks/KENSA_REMEDIATION_STORE.md"
 )
 
 // ErrNoEvidenceKey is matched by errors.Is for EvidenceKeyNotConfigured.

@@ -224,12 +224,6 @@ func NewProductionRemediation(ctx context.Context, deps RemediateFuncDeps, keyFi
 		// control-channel-sensitive (apply) operations.
 		Apply: true,
 	}
-	engineDown := func(err error) RemediationWiring {
-		return RemediationWiring{
-			UnavailableCode: EngineUnavailable, UnavailableMessage: EngineUnavailableMessage,
-			UnavailableDetail: "compose remediation service: " + err.Error(), PlanUnavailableCode: EngineUnavailable,
-		}
-	}
 
 	var svc *pkgkensa.Service
 	var composeErr error
@@ -251,11 +245,11 @@ func NewProductionRemediation(ctx context.Context, deps RemediateFuncDeps, keyFi
 		}
 	}
 	if composeErr != nil {
-		return engineDown(composeErr)
+		return composeFailure(composeErr, deps.StorePath)
 	}
 	var kerr *EvidenceKeyError
 	if !errors.As(err, &kerr) {
-		return engineDown(err)
+		return composeFailure(err, deps.StorePath)
 	}
 	out := RemediationWiring{UnavailableCode: kerr.Code, UnavailableMessage: kerr.Message(), UnavailableDetail: kerr.Detail}
 	// Preview only: a read-only composition for the plan closure. With
@@ -273,6 +267,35 @@ func NewProductionRemediation(ctx context.Context, deps RemediateFuncDeps, keyFi
 	}
 	out.Plan = makePlan(deps, corpus, preview)
 	return out
+}
+
+// kensaStoreOpenPrefix is how Kensa's pkg/kensa wraps every failure to
+// open its remediation store (defaultService: "kensa: open store: %w"),
+// unchanged from v0.1.1 through v0.13.0. Kensa's store package is internal,
+// so this wrap is the only signal OpenWatch can read. A Kensa that rewords
+// it fails TestNewProductionRemediation_StoreThatWillNotOpen; at run time
+// such a failure falls back to engine_unavailable, still a stable code.
+const kensaStoreOpenPrefix = "kensa: open store: "
+
+// composeFailure is the wiring for a Kensa service that could not be
+// composed. A store that will not open gets kensa_store_unavailable, whose
+// fixed message names the runbook; anything else is an engine that could
+// not start. Either way Kensa's text goes only to UnavailableDetail, which
+// the boot log reads (api-remediation AC-28, system-kensa-evidence-key
+// C-04). Planning composes the same service, so the preview reports the
+// engine in both cases.
+func composeFailure(err error, storePath string) RemediationWiring {
+	if strings.HasPrefix(err.Error(), kensaStoreOpenPrefix) {
+		return RemediationWiring{
+			UnavailableCode: KensaStoreUnavailable, UnavailableMessage: KensaStoreUnavailableMessage,
+			UnavailableDetail:   "open Kensa remediation store " + storePath + ": " + err.Error(),
+			PlanUnavailableCode: EngineUnavailable,
+		}
+	}
+	return RemediationWiring{
+		UnavailableCode: EngineUnavailable, UnavailableMessage: EngineUnavailableMessage,
+		UnavailableDetail: "compose remediation service: " + err.Error(), PlanUnavailableCode: EngineUnavailable,
+	}
 }
 
 func makeRemediate(deps RemediateFuncDeps, corpus *corpusCache, svc remediateService) RemediateFunc {

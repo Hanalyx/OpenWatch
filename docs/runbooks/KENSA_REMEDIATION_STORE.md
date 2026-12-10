@@ -1,6 +1,6 @@
 # Kensa remediation store
 
-**Last updated:** 2026-12-09 · **Applies to:** OpenWatch v0.8.6 (Eyrie)
+**Last updated:** 2026-12-10 · **Applies to:** OpenWatch v0.8.6 (Eyrie)
 
 OpenWatch remediates hosts through Kensa, which it links into the
 `openwatch` binary. Kensa keeps its own SQLite store on the OpenWatch server:
@@ -255,6 +255,18 @@ unavailable, `/api/v1/health` reports `degraded`, and the log names the
 refused transactions. Stop the service and follow
 [When the check stops the upgrade](#when-the-check-stops-the-upgrade) from
 step 1.
+
+The same applies to a store that does not open at all, for example one that
+is damaged or not readable by the `openwatch` user. Each remediation request
+then fails with "Remediation did not start: the Kensa remediation store could
+not be opened on this server; see docs/runbooks/KENSA_REMEDIATION_STORE.md.
+No host change was made." Kensa's own reason is only in the startup log, on
+the `remediation unavailable` line with code `kensa_store_unavailable`, in
+its `detail` field:
+
+```bash
+sudo journalctl -u openwatch -b | grep kensa_store_unavailable
+```
 
 ## Downgrade cost
 
