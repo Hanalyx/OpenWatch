@@ -124,6 +124,12 @@ func wantBodyTooLarge(t *testing.T, resp *http.Response, raw []byte) {
 	wantValue(t, "error", e, "code", "validation.body_too_large")
 	wantValue(t, "error", e, "fault", "client")
 	wantValue(t, "error", e, "retryable", false)
+	// C-15: error.correlation_id is the response's X-Correlation-Id.
+	corr := resp.Header.Get("X-Correlation-Id")
+	if corr == "" {
+		t.Fatalf("the 413 has no X-Correlation-Id header")
+	}
+	wantValue(t, "error", e, "correlation_id", corr)
 	if _, ok := e["detail"]; !ok {
 		t.Fatalf("error.detail is missing")
 	}

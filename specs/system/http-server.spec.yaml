@@ -126,6 +126,12 @@ spec:
         A parameter-binding message names the parameter and never echoes the
         rejected value or the parser's internal error text, so a client
         cannot be reflected into a body and no internal detail leaks.
+        error.correlation_id is the response's X-Correlation-Id, which
+        correlation.HTTPMiddleware sets first in the chain to a client value
+        that passed its check (at most 64 of A-Z, a-z, 0-9, dash and
+        underscore, no reserved prefix) or to one it generated; a writer
+        reached without that header omits the field rather than sending an
+        empty string.
         Out of scope by construction: bodies produced by a proxy, load
         balancer or the kernel in front of the process; a client MUST treat
         a non-2xx whose body is not JSON as an infrastructure error rather
@@ -645,17 +651,57 @@ spec:
             count: 0
     - id: AC-20
       description: >-
-        GET an unmatched /api/ path returns 404 with the envelope
-        (code request.not_found), DELETE /api/v1/health returns 405 with the
-        envelope (code request.method_not_allowed), and GET
-        /api/v1/audit/events?limit=abc as a viewer returns 400 with the
-        envelope (code request.invalid_parameter) whose human_message names
-        limit and does not contain abc; each carries Content-Type
-        application/json and an X-Correlation-Id header. A source walk of
-        internal/server finds no bare http.Error call outside tests, so a
-        new plain-text error cannot be added without failing this criterion.
+        v1.7.0 concrete form. The three 4xx responses that no handler
+        produces carry the canonical error envelope with every C-15 field,
+        Content-Type application/json, and the request's X-Correlation-Id:
+        GET of an unmatched /api/ path returns 404 request.not_found,
+        DELETE /api/v1/health returns 405 request.method_not_allowed, and
+        GET /api/v1/audit/events?limit=abc as a viewer returns 400
+        request.invalid_parameter whose human_message names limit and whose
+        body does not contain abc. Each has error.fault client,
+        error.retryable false, and error.correlation_id equal to the id
+        the request sent. Three named cases. Through 1.6.0 this criterion
+        also held the source walk, now AC-32.
       priority: high
       references_constraints: [C-15]
+      inputs:
+        caller:
+          role: viewer
+        cases:
+          unmatched_api_path:
+            request: {method: GET, path: /api/v1/definitely-not-a-route, credentials: the viewer's session cookie, headers: {X-Correlation-Id: ac20-unmatched-api-path}}
+            correlation_id: ac20-unmatched-api-path
+            status: 404
+            code: request.not_found
+          method_not_allowed:
+            request: {method: DELETE, path: /api/v1/health, credentials: the viewer's session cookie, headers: {X-Correlation-Id: ac20-method-not-allowed}}
+            correlation_id: ac20-method-not-allowed
+            status: 405
+            code: request.method_not_allowed
+          invalid_parameter:
+            operation: getAuditEvents
+            request:
+              method: GET
+              path: "/api/v1/audit/events?limit=abc"
+              credentials: the viewer's session cookie
+              headers: {X-Correlation-Id: ac20-invalid-parameter}
+            correlation_id: ac20-invalid-parameter
+            status: 400
+            code: request.invalid_parameter
+            human_message_names: limit
+            absent: [abc, anywhere in the body]
+      expected_output:
+        status: $case.status
+        schema: ErrorEnvelope
+        headers:
+          Content-Type: application/json
+          X-Correlation-Id: $case.correlation_id
+        body:
+          error:
+            code: $case.code
+            fault: client
+            retryable: false
+            correlation_id: $case.correlation_id
     - id: AC-21
       description: >-
         With an SSE stream open through the real events handler on a running
@@ -733,6 +779,7 @@ spec:
             code: validation.body_too_large
             fault: client
             retryable: false
+            correlation_id: $case.correlation_id
             detail:
               max_bytes: 1048576
         audit:
@@ -791,6 +838,7 @@ spec:
             code: validation.body_too_large
             fault: client
             retryable: false
+            correlation_id: $case.correlation_id
             detail:
               max_bytes: 1048576
         state:
@@ -1078,6 +1126,20 @@ spec:
             Secure: true
             SameSite: Lax
             Path: /
+    - id: AC-32
+      description: >-
+        v1.7.0, split from AC-20. A walk of the non-test Go files in
+        internal/server finds no call to http.Error, so a new plain-text
+        error response cannot be added without failing this criterion. The
+        walk must read at least one file.
+      priority: high
+      references_constraints: [C-15]
+      inputs:
+        source: internal/server/*.go, excluding *_test.go
+        pattern: \bhttp\.Error\(
+      expected_output:
+        files_calling_http_error: []
+        files_scanned_minimum: 1
     - id: AC-33
       description: >-
         v1.7.0. A request whose declared Content-Length exceeds the limit is
@@ -1106,3 +1168,30 @@ spec:
             code: validation.body_too_large
         body_bytes_read: 0
         next_handler_ran: false
+    - id: AC-34
+      description: >-
+        v1.7.0. Each of internal/server's three envelope writers (writeError,
+        writeErrorWithDetail, writeErrorDetail) sets error.correlation_id
+        to the response's X-Correlation-Id header, and omits the key when
+        that header is empty, as when a writer is reached without
+        correlation.HTTPMiddleware. Six named cases: three writers, each
+        with and without the header.
+      priority: high
+      references_constraints: [C-15]
+      inputs:
+        unit: each writer called on an httptest.ResponseRecorder
+        writers: [writeError, writeErrorWithDetail, writeErrorDetail]
+        cases:
+          with_header:
+            response_header: {X-Correlation-Id: "ac34-<writer name in lower case>"}
+          without_header:
+            response_header: {}
+      expected_output:
+        with_header:
+          schema: ErrorEnvelope
+          body:
+            error:
+              correlation_id: $case.response_header.X-Correlation-Id
+        without_header:
+          schema: ErrorEnvelope
+          body_error_keys_exclude: [correlation_id]
