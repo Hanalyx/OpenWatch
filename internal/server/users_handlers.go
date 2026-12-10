@@ -270,16 +270,17 @@ func userResponse(u users.User) api.UserResponse {
 // writeErrorWithDetail is the writeError variant that includes a
 // detail object. Used by AC-12 to surface invalid_permissions.
 func writeErrorWithDetail(w http.ResponseWriter, status int, code, fault, msg string, retryable bool, detail map[string]any) {
-	body := map[string]any{
-		"error": map[string]any{
-			"code":          code,
-			"fault":         fault,
-			"retryable":     retryable,
-			"human_message": msg,
-			"detail":        detail,
-		},
+	errObj := map[string]any{
+		"code":          code,
+		"fault":         fault,
+		"retryable":     retryable,
+		"human_message": msg,
+		"detail":        detail,
 	}
-	bs, _ := json.Marshal(body)
+	if id := responseCorrelationID(w); id != "" {
+		errObj["correlation_id"] = id
+	}
+	bs, _ := json.Marshal(map[string]any{"error": errObj})
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	_, _ = w.Write(bs)
