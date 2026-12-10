@@ -375,8 +375,7 @@ const writerSchedulerHeld = `SELECT EXISTS(SELECT 1 FROM pg_locks WHERE locktype
 func (w *actualWriter) runScheduler(ctx context.Context) error {
 	runCtx, cancel := context.WithCancel(ctx)
 	svc := intelScheduler.NewService(w.pool, w.runner).WithTickInterval(5 * time.Second)
-	done := make(chan error, 1)
-	go func() { done <- svc.Run(runCtx) }()
+	done := startSchedulerTick(runCtx, svc)
 	defer func() { cancel(); svc.Stop(); <-done }()
 	select {
 	case <-w.runner.entered:
