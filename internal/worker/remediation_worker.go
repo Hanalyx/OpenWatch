@@ -123,13 +123,14 @@ const (
 )
 
 // executeNotice is the notification reason for an execute that ended in
-// final. A refused execute (refusedCode set) keeps its review note, which
-// RecordUnavailable builds only from the stable message
-// (system-kensa-evidence-key C-05).
+// final. A refused execute (refusedCode set) gets the review note's form
+// with the code's fixed notice in place of the message, which can name the
+// server's key path (system-kensa-evidence-key C-05 keeps the full message
+// on the review note).
 func executeNotice(final remediation.Request, refusedCode string) string {
 	switch {
 	case refusedCode != "":
-		return final.ReviewNote
+		return "Remediation did not start: " + kensa.UnavailableNotice(refusedCode) + ". No host change was made."
 	case final.Status == remediation.StatusPartiallyApplied:
 		return executePartialNotice
 	default:
@@ -149,8 +150,8 @@ func rollbackNotice(status string) string {
 // notifyRemediationFailed fans a terminal-failure notification to the operators
 // who can act (remediation:execute holders). Best-effort + nil-safe: a notify
 // error is logged, never propagated. reason is one of the fixed reasons above
-// or a stable refusal message, never engine text; it is presented, never
-// parsed (api-remediation AC-27).
+// or a refusal code's fixed notice, never engine text or a server path; it
+// is presented, never parsed (api-remediation AC-27).
 func (w *RemediationWorker) notifyRemediationFailed(ctx context.Context, hostID uuid.UUID, ruleID, action, reason string) {
 	if w.gov == nil {
 		return
@@ -437,11 +438,12 @@ func (w *RemediationWorker) processRollback(ctx context.Context, j *queue.Job, p
 			message = kensa.EngineUnavailableMessage
 		}
 		w.svc.EmitRollbackNotStarted(ctx, rq, payloadActor(p), unavailable.Code)
-		// The notification names the same reason the job fails with
-		// (api-remediation AC-27).
+		// The job keeps the full message; the notification gets the code's
+		// fixed notice, without a server path (api-remediation AC-27).
 		reason := "rollback did not start: " + message
 		_ = queue.Fail(ctx, w.pool, j.ID, reason)
-		w.notifyRemediationFailed(ctx, p.HostID, p.RuleID, RemediationActionRollback, reason)
+		w.notifyRemediationFailed(ctx, p.HostID, p.RuleID, RemediationActionRollback,
+			"rollback did not start: "+kensa.UnavailableNotice(unavailable.Code))
 		slog.ErrorContext(ctx, "rollback did not start: remediation is unavailable on this process",
 			slog.String("request_id", p.RequestID.String()),
 			slog.String("code", unavailable.Code),
