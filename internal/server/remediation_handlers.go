@@ -35,6 +35,10 @@ import (
 	"github.com/Hanalyx/openwatch/internal/server/api"
 )
 
+// rollbackUnavailableMessage is the fixed answer to a rollback of a request
+// that holds no protected rollback target.
+const rollbackUnavailableMessage = "OpenWatch holds no protected record of this change that it can roll back; a change applied before protected remediation cannot be rolled back by OpenWatch"
+
 // toAPIRemediation maps a service request to the wire shape.
 func toAPIRemediation(rq remediation.Request) api.RemediationRequest {
 	rebootReq := rq.RebootRequired
@@ -49,6 +53,8 @@ func toAPIRemediation(rq remediation.Request) api.RemediationRequest {
 		ReviewedAt:     rq.ReviewedAt,
 		RebootRequired: &rebootReq,
 		Transactional:  &txnal,
+
+		RollbackAvailable: rq.RollbackAvailable,
 	}
 	if m := rq.ProtectedMutation; m != nil {
 		out.ProtectedMutation = &api.ProtectedMutationSummary{Version: api.ProtectedMutationSummaryVersion(m.Version), Kind: api.ProtectedMutationSummaryKind(m.Kind), Disposition: api.ProtectedMutationSummaryDisposition(m.Disposition), Reason: m.Reason, OriginDisposition: api.ProtectedMutationSummaryOriginDisposition(m.OriginDisposition), Progress: api.ProtectedMutationSummaryProgress(m.Progress), Unresolved: m.Unresolved}
@@ -403,6 +409,13 @@ func (h *handlers) RollbackRemediation(w http.ResponseWriter, r *http.Request, r
 			"only an executed or staged request can be rolled back", false)
 		return
 	}
+	// The same value the read reports. It is permanent, so it answers before
+	// anything retryable, including an unbound or closed mutation catalog;
+	// the store checks it again under its own transaction.
+	if !rq.RollbackAvailable {
+		writeError(w, http.StatusConflict, "remediation.rollback_unavailable", "client", rollbackUnavailableMessage, false)
+		return
+	}
 
 	h.enqueueProtectedMutation(w, r, rq, mutationjob.Rollback)
 }
@@ -460,6 +473,9 @@ func (h *handlers) writeEnqueueOutcome(w http.ResponseWriter, rq remediation.Req
 			map[string]any{"outcome": result.Finished, "action_id": result.ActionID.String(), "job_id": result.JobID.String()})
 	case err == nil:
 		h.writeRemediationAccepted(w, rq, result.JobID)
+	case errors.Is(err, protectedmutation.ErrRollbackUnavailable):
+		// Permanent, so it is checked before the catalog's retryable 503.
+		writeError(w, http.StatusConflict, "remediation.rollback_unavailable", "client", rollbackUnavailableMessage, false)
 	case errors.Is(err, protectedmutation.ErrCatalogUnavailable) || errors.Is(err, protectedmutation.ErrDependencyUnavailable):
 		writeError(w, http.StatusServiceUnavailable, "remediation.unavailable", "server", "reviewed mutation support unavailable", true)
 	case errors.Is(err, protectedmutation.ErrHostHeld) || errors.Is(err, protectedmutation.ErrTerminalConflict) || errors.Is(err, remediation.ErrWrongState):

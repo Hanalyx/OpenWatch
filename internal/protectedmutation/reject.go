@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/Hanalyx/openwatch/internal/audit"
@@ -35,6 +36,20 @@ func (s *Store) RejectJob(ctx context.Context, j *queue.Job, cause error) error 
 // queued did not start. Its note is remediation.NotStartedNote of it.
 const LegacyNotStartedMessage = "it was queued before this server was upgraded, and the upgraded server does not run jobs queued by the earlier version; request the fix again to run it"
 
+// LegacyRollbackNote is appended to the review note of a request whose
+// rollback the earlier version queued, when the upgraded server holds no
+// protected record it could roll the change back from. txns are the Kensa
+// transaction IDs of the change, which an operator needs to undo it by hand.
+// It names no command: the manual procedure is version-specific and lives in
+// the upgrade notes it points to.
+func LegacyRollbackNote(txns []string) string {
+	ids := "none recorded"
+	if len(txns) > 0 {
+		ids = strings.Join(txns, ", ")
+	}
+	return "Rollback requested before the upgrade did not run. This change cannot be rolled back by OpenWatch. Kensa transaction: " + ids + ". See the v0.9.0 upgrade notes, \"Changes applied before the upgrade\"."
+}
+
 // LegacyJob is the request of a job the earlier version queued, as the
 // caller read it from a payload whose v1 signature it verified with the
 // queue key. An unverified payload never names a request here.
@@ -48,8 +63,10 @@ type LegacyJob struct {
 // mutation action, as RejectJob does. In the same transaction, an execute
 // moves its approved request through executing to failed with the fixed
 // not-started note (api-remediation C-16), so an approved action is not left
-// waiting for a job that will never run. A rollback leaves its request as it
-// was. It returns the request's status afterwards.
+// waiting for a job that will never run. A rollback leaves its request's
+// status as it was; when the request is rollback-eligible and holds no
+// protected rollback target, its review note gains LegacyRollbackNote once,
+// after any note already there. It returns the request's status afterwards.
 func (s *Store) RejectLegacyJob(ctx context.Context, j *queue.Job, legacy LegacyJob) (string, error) {
 	if legacy.RequestID == uuid.Nil || legacy.HostID == uuid.Nil {
 		return "", ErrInvalid
@@ -66,6 +83,8 @@ func (s *Store) RejectLegacyJob(ctx context.Context, j *queue.Job, legacy Legacy
 					return e
 				}
 			}
+		} else if e := noteLegacyRollback(ctx, tx, legacy); e != nil {
+			return e
 		}
 		e := tx.QueryRow(ctx, "SELECT status FROM remediation_requests WHERE id=$1", legacy.RequestID).Scan(&status)
 		if errors.Is(e, pgx.ErrNoRows) {
@@ -76,6 +95,21 @@ func (s *Store) RejectLegacyJob(ctx context.Context, j *queue.Job, legacy Legacy
 	})
 	return status, e
 }
+
+// noteLegacyRollback appends LegacyRollbackNote to a rollback-eligible request
+// of the job's host that holds no protected rollback target. A request that
+// already carries the note is left as it is.
+func noteLegacyRollback(ctx context.Context, tx pgx.Tx, legacy LegacyJob) error {
+	var txns []string
+	e := tx.QueryRow(ctx, `SELECT COALESCE(array_agg(DISTINCT j.kensa_txn_id ORDER BY j.kensa_txn_id) FILTER (WHERE j.kensa_txn_id IS NOT NULL),'{}') FROM remediation_requests r LEFT JOIN remediation_transactions j ON j.request_id=r.id AND j.rule_id=r.rule_id AND j.phase_result IN ('committed','staged') WHERE r.id=$1`, legacy.RequestID).Scan(&txns)
+	if e != nil {
+		return e
+	}
+	note := LegacyRollbackNote(txns)
+	_, e = tx.Exec(ctx, `UPDATE remediation_requests r SET review_note=COALESCE(NULLIF(r.review_note,'')||E'\n','')||$3,updated_at=now() WHERE r.id=$1 AND r.host_id=$2 AND `+remediation.RollbackEligibleSQL("r")+` AND NOT `+remediation.RollbackAvailableSQL("r")+` AND strpos(COALESCE(r.review_note,''),$3)=0`, legacy.RequestID, legacy.HostID, note)
+	return e
+}
+
 func (s *Store) rejectJob(ctx context.Context, j *queue.Job, diagnostic string, legacy func(pgx.Tx) error) error {
 	if s == nil || s.state == nil || ctx == nil || j == nil || !j.Lease().Valid() {
 		return ErrInvalid

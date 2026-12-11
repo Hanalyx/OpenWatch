@@ -93,7 +93,12 @@ func (s Status) HostMutated() bool {
 // reverses a staged drop-in byte-perfect, so refusing here would strand a real
 // host change with no route back. See api-remediation AC-09.
 func (s Status) RollbackEligible() bool {
-	return s == StatusExecuted || s == StatusStaged
+	for _, eligible := range rollbackEligibleStatuses {
+		if s == eligible {
+			return true
+		}
+	}
+	return false
 }
 
 // ProjectedLift is the estimated per-framework compliance-score delta
@@ -125,6 +130,9 @@ type Request struct {
 	Projected      ProjectedLift
 	RequestedAt    time.Time
 	ReviewedAt     *time.Time
+	// RollbackAvailable is RollbackAvailableSQL for the row: the status is
+	// rollback-eligible and OpenWatch holds a protected rollback target.
+	RollbackAvailable bool
 }
 
 // Step is one remediation_transactions row (the per-step Kensa journal).

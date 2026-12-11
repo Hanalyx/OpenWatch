@@ -1,7 +1,7 @@
 spec:
   id: api-remediation
   title: Remediation governance - request/approve lifecycle, projected lift, and queued single-rule execute/rollback (OpenWatch Core, free)
-  version: "1.12.2"
+  version: "1.13.0"
   status: approved
   tier: 1
 
@@ -1383,8 +1383,9 @@ spec:
         its v1 signature verifies with the queue key, an execute moves its
         approved request on the same host to failed with a fixed note saying it
         did not start because it was queued before the upgrade and no host
-        change was made. A rollback, or an execute naming another host, leaves
-        its request as it was. The store refuses enqueue while the reviewed
+        change was made. A rollback leaves its request's status as it was
+        (AC-38 states the note it adds), and an execute naming another host
+        leaves its request as it was. The store refuses enqueue while the reviewed
         catalog or its dependencies are unavailable, and the API answers 503
         when no protected mutation store is bound.
       priority: critical
@@ -1403,7 +1404,7 @@ spec:
           concurrent_implicit_rollback: {test: TestMutationConcurrentRollbackImplicitEnqueue, fixture: mutationTerminalFixture finalized, callers: 2 implicit rollback Enqueue calls held behind a FOR UPDATE on remediation_requests and then released}
           rollback_lock_order: {test: TestMutationRollbackRetryLocksQueueBeforeRequest, setup: existing rollback job_queue row locked FOR UPDATE elsewhere, calls: [implicit rollback Enqueue, remediation_requests FOR UPDATE NOWAIT from another transaction while it waits]}
           api_execute: {test: TestAPIMutationV2EnqueueAndDuplicate, endpoint: 'POST /api/v1/remediation/requests/{id}:execute on an approved request', callers: 'viewer once, security_admin twice, then GET /api/v1/remediation/requests/{id} as viewer'}
-          api_unavailable: {test: TestAPIMutationRefusesUnavailableProductionCatalog, server: freshAPIServer with no mutation store bound, calls: ':execute on approved and :rollback on staged as security_admin'}
+          api_unavailable: {test: TestAPIMutationRefusesUnavailableProductionCatalog, server: freshAPIServer with no mutation store bound, calls: ':execute on approved as security_admin', note: 'the rollback case moved to AC-38: a staged request with no protected journal now answers the permanent 409 before the 503, and AC-38 keeps a protected rollback answering 503 with no store bound'}
           api_rollback_lost_response: {test: TestAPIMutationRollbackLostResponseRetry, fixture: one protected synthetic apply recorded over loopback SSH, calls: 'viewer :rollback; security_admin :rollback with the response discarded after the server answers; 6 concurrent security_admin retries; one admin call'}
           legacy_job_outcome: {test: TestProtectedWorkerReportsLegacyJob, function: ProtectedRemediationWorker.ProcessMutation, jobs: ['v1 execute signed with the queue key for an approved request', 'v1 rollback signed with the queue key for an executed request', 'v1 rollback signed with the queue key for an approved request', 'v1 execute signed with the queue key naming another host', 'v1 execute signed with a different key']}
           worker_legacy: {test: TestProtectedMutationWorkerRejectsLegacy, function: ProtectedRemediationWorker.ProcessMutation, store: protectedmutation.New with the ProductionCatalog binding, job: legacy MarshalRemediationJob execute payload signed with the queue key, executor: Kensa remediate/rollback stubs counting calls}
@@ -1424,7 +1425,7 @@ spec:
           counts: {mutation_actions: 1, remediation_jobs: 1, remediation_executed_queued_intents: 1}
           get_protected_mutation: {keys: 7, disposition: queued}
           get_body_excludes: [source_pin, submission_id, fingerprint, native_bytes, owner_pid]
-        api_unavailable: {execute: 503, rollback: 503, remediation_jobs: 0, mutation_actions: 0}
+        api_unavailable: {execute: 503, remediation_jobs: 0, mutation_actions: 0}
         api_rollback_lost_response:
           viewer: 403
           lost_first_call: server answered 202; stored payload verifies with target_txn_id, action_id and actor_id of security_admin
@@ -1434,11 +1435,59 @@ spec:
         legacy_job_outcome:
           every_job: {job_queue_status: failed, last_error: legacy_untracked for a verified v1 job, engine_calls: 0}
           execute: {request_status: failed, review_note: 'Remediation did not start: it was queued before this server was upgraded, and the upgraded server does not run jobs queued by the earlier version; request the fix again to run it. No host change was made.', warn: 'one, with job_id, request_id, reason legacy_untracked, request_status failed'}
-          rollback: {request_status: executed, review_note: unchanged, warn: one with request_status executed}
+          rollback: {request_status: executed, review_note: 'the approver''s note, then a newline and the AC-38 note', warn: one with request_status executed}
           rollback_naming_approved: {request_status: approved, warn: one}
           other_host: {request_status: approved, warn: one with request_status approved}
           different_key: {request_status: approved, warn_naming_request: none}
         worker_legacy: {foreign_executor: NewProtectedRemediationWorker error, job_queue_status: failed, mutation_actions: 0, engine_calls: 0}
+    - id: AC-38
+      description: >
+        OpenWatch rolls back only a change it holds a protected record of: an
+        executed or staged request with a committed or staged journal step that
+        a protected apply recorded. The request read and list report this as
+        the required boolean rollback_available, a permanent property of the
+        request's record computed by the same condition the rollback uses, not
+        whether mutation support is available now. A rollback of an executed or
+        staged request without such a record, such as a change applied before
+        protected remediation, answers 409 remediation.rollback_unavailable,
+        not retryable, with a fixed message, before any retryable refusal and
+        whether or not mutation support is bound, and records no action or
+        job; a protected rollback with no mutation support bound still answers
+        the retryable 503. A rollback the earlier version queued for such a
+        request is dropped as AC-36 states, its status stays as it was, and
+        its review note gains once, after any note already there, a fixed note
+        that the rollback did not run, that OpenWatch cannot roll the change
+        back, the change's Kensa transaction IDs, and a pointer to the v0.9.0
+        upgrade notes. The note names no command. The UI offers Roll back only
+        when rollback_available is true (frontend-remediation-tab AC-12).
+      priority: critical
+      references_constraints: [C-14, C-16]
+      inputs:
+        condition: remediation.ProtectedRollbackTargetRow, used by remediation.RollbackAvailableSQL, Store.checkRollbackTarget, resolveRollbackTarget and the legacy rollback note
+        pre_protection_request: 'status executed or staged; one remediation_transactions row, phase_result committed, a kensa_txn_id, mutation_action_id NULL'
+        cases:
+          store: {test: TestMutationRollbackUnavailableBeforeProtection, function: Store.Enqueue rollback with a system actor, statuses: [executed, staged], catalog: [closed, open], plus: an apply of an approved request with the catalog open}
+          api_unbound: {test: TestAPIRollbackUnavailableBeforeProtection, server: freshAPIServer with no mutation store bound, requests: [pre-protection executed, pre-protection staged, approved], calls: [GET each as viewer, list by host as viewer, ':rollback on each pre-protection request as security_admin']}
+          api_bound: {test: TestAPIRollbackAvailable, build_tag: openwatch_adapter_fixture, fixture: protectedApplyAPIFixture complete, requests: [the protected executed request, pre-protection executed on its host, approved on its host], calls: [GET each as viewer, list by host as viewer, ':rollback on the pre-protection request', 'WithProtectedMutations(nil), then :rollback on the pre-protection and the protected request']}
+          own_rule_and_phase: {test: TestMutationRollbackTargetIsOwnRuleAndPhase, build_tag: openwatch_adapter_fixture, fixture: appliedRollbackTarget, extra_rows: 'with the request''s protected action id: on the request, rule other-fixture-rule committed and rule mutation-fixture rolled_back; on a second executed request of the host (rule second-fixture-rule), rule mutation-fixture committed and rule second-fixture-rule rolled_back', calls: [explicit rollback naming each extra row, implicit rollback, Get of both requests, rollback of the second request]}
+          rolled_back: {test: TestMutationRolledBackRequestHasNoRollback, build_tag: openwatch_adapter_fixture, fixture: 'preparedRollback, then a restored rollback finalized'}
+          legacy_rollback_note: {test: TestProtectedWorkerNotesDroppedLegacyRollback, jobs: ['v1 rollback for a pre-protection request with the approver note "approved by the change board", twice', 'v1 rollback for a pre-protection request with no note', 'v1 rollback naming another host']}
+      expected_output:
+        store: {error: ErrRollbackUnavailable and never ErrCatalogUnavailable or ErrDependencyUnavailable, mutation_actions: 0, job_queue: 0, get_rollback_available: false, approved_apply: nil error}
+        api_unbound: {rollback_available: false for all three on read and list, rollback: '409 remediation.rollback_unavailable, fault client, retryable false, the fixed message', remediation_jobs: 0, mutation_actions: 0}
+        api_bound:
+          rollback_available: {protected: true, pre_protection: false, approved: false, read_and_list_agree: true}
+          pre_protection_rollback: the same 409 with the store bound and unbound, mutation_actions 0
+          protected_rollback_unbound: 503 remediation.unavailable, retryable true
+        own_rule_and_phase: {explicit_other_rule_or_phase: refused with no rollback action, implicit_target: the committed step's TxnID, first_request_rollback_available: true, second_request_rollback_available: false, second_request_rollback: ErrRollbackUnavailable}
+        rolled_back: {before: 'executed, rollback_available true', after: 'rolled_back, rollback_available false, committed protected row retained'}
+        legacy_rollback_note:
+          note: 'Rollback requested before the upgrade did not run. This change cannot be rolled back by OpenWatch. Kensa transaction: <txn>. See the v0.9.0 upgrade notes, "Changes applied before the upgrade".'
+          with_approver_note: {request_status: executed, review_note: 'approver note, newline, note'}
+          second_job: review_note unchanged
+          without_note: review_note is the note alone
+          other_host: request unchanged
+          command_named: never
     - id: AC-37
       description: >
         Stored summaries keep completed, failed and not_recorded distinct, and

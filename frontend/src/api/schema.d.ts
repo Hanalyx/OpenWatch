@@ -4077,6 +4077,16 @@ export interface components {
             nist?: number | null;
         };
         RemediationRequest: {
+            /**
+             * @description True when the request is executed or staged and OpenWatch holds a
+             *     protected record of the change it can roll back. False for a
+             *     change applied before protected remediation, which OpenWatch
+             *     cannot roll back, and for any request that is not executed or
+             *     staged. A permanent property of the request's record: it does not
+             *     say whether reviewed mutation support is available now, which a
+             *     rollback reports separately as 503 remediation.unavailable.
+             */
+            rollback_available: boolean;
             protected_mutation?: components["schemas"]["ProtectedMutationSummary"];
             /** Format: uuid */
             id: string;
@@ -8794,7 +8804,13 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description Request is not in the executed state */
+            /**
+             * @description remediation.wrong_state when the request is not executed or staged;
+             *     remediation.rollback_unavailable when it is, but OpenWatch holds no
+             *     protected record of the change it can roll back (the request's
+             *     rollback_available is false), such as a change applied before
+             *     protected remediation. Neither is retryable.
+             */
             409: {
                 headers: {
                     [name: string]: unknown;

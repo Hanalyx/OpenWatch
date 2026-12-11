@@ -4201,10 +4201,19 @@ type RemediationRequest struct {
 	ReviewNote        *string                   `json:"review_note,omitempty"`
 	ReviewedAt        *time.Time                `json:"reviewed_at,omitempty"`
 	ReviewedBy        *openapi_types.UUID       `json:"reviewed_by,omitempty"`
-	RuleId            string                    `json:"rule_id"`
-	ScanRunId         *openapi_types.UUID       `json:"scan_run_id,omitempty"`
-	Status            RemediationRequestStatus  `json:"status"`
-	Transactional     *bool                     `json:"transactional,omitempty"`
+
+	// RollbackAvailable True when the request is executed or staged and OpenWatch holds a
+	// protected record of the change it can roll back. False for a
+	// change applied before protected remediation, which OpenWatch
+	// cannot roll back, and for any request that is not executed or
+	// staged. A permanent property of the request's record: it does not
+	// say whether reviewed mutation support is available now, which a
+	// rollback reports separately as 503 remediation.unavailable.
+	RollbackAvailable bool                     `json:"rollback_available"`
+	RuleId            string                   `json:"rule_id"`
+	ScanRunId         *openapi_types.UUID      `json:"scan_run_id,omitempty"`
+	Status            RemediationRequestStatus `json:"status"`
+	Transactional     *bool                    `json:"transactional,omitempty"`
 }
 
 // RemediationRequestStatus defines model for RemediationRequest.Status.

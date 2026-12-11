@@ -35,6 +35,11 @@ var (
 	ErrEntryCommitUnknown    = errors.New("mutation: entry commit status unknown")
 	ErrResultBinding         = errors.New("mutation: result belongs to another operation")
 	ErrOutcomeSealed         = errors.New("mutation: outcome already sealed")
+	// ErrRollbackUnavailable refuses a rollback of a rollback-eligible request
+	// that holds no protected rollback target (remediation.ProtectedRollbackTargetRow),
+	// such as a change applied before protected remediation. It is permanent:
+	// no catalog, retry or restart makes the rollback possible.
+	ErrRollbackUnavailable = errors.New("mutation: no protected rollback target")
 	// ErrSigningUnavailable refuses an operation that has no checked evidence
 	// signing key to compose with.
 	ErrSigningUnavailable = errors.New("mutation: evidence signing key unavailable")
@@ -167,6 +172,12 @@ func (s *Store) Enqueue(ctx context.Context, r EnqueueRequest) (EnqueueResult, e
 	if s == nil || s.state == nil || ctx == nil || r.RequestID == uuid.Nil || (r.Kind != mutationjob.Apply && r.Kind != mutationjob.Rollback) {
 		return EnqueueResult{}, ErrInvalid
 	}
+	if r.Kind == mutationjob.Rollback {
+		// A permanent refusal answers before the catalog's retryable one.
+		if e := s.checkRollbackTarget(ctx, r.RequestID); e != nil {
+			return EnqueueResult{}, e
+		}
+	}
 	var unavailable []error
 	if !s.state.catalogReady {
 		unavailable = append(unavailable, ErrCatalogUnavailable)
@@ -191,8 +202,27 @@ func (s *Store) Enqueue(ctx context.Context, r EnqueueRequest) (EnqueueResult, e
 
 // resolveRollbackTarget applies the same retained-journal selection before and
 // after the request lock. It grants no execution authority and takes no locks.
+// checkRollbackTarget returns ErrRollbackUnavailable when the request is
+// rollback-eligible and holds no protected rollback target, by the same
+// expression the API reports as rollback_available. A missing request, or one
+// that is not rollback-eligible, is left to the checks that follow.
+func (s *Store) checkRollbackTarget(ctx context.Context, request uuid.UUID) error {
+	var status string
+	var available bool
+	e := s.state.deps.Pool.QueryRow(ctx, `SELECT r.status,`+remediation.RollbackAvailableSQL("r")+` FROM remediation_requests r WHERE r.id=$1`, request).Scan(&status, &available)
+	switch {
+	case errors.Is(e, pgx.ErrNoRows):
+		return nil
+	case e != nil:
+		return e
+	case remediation.Status(status).RollbackEligible() && !available:
+		return ErrRollbackUnavailable
+	}
+	return nil
+}
+
 func resolveRollbackTarget(ctx context.Context, db rowReader, request, explicit uuid.UUID) (uuid.UUID, uuid.UUID, error) {
-	query := `SELECT j.id,j.kensa_txn_id::uuid FROM remediation_transactions j JOIN remediation_requests r ON r.id=j.request_id AND r.rule_id=j.rule_id WHERE j.request_id=$1 AND j.phase_result IN ('committed','staged') AND j.mutation_action_id IS NOT NULL`
+	query := `SELECT j.id,j.kensa_txn_id::uuid FROM remediation_transactions j JOIN remediation_requests r ON ` + remediation.ProtectedRollbackTargetRow("r") + ` WHERE r.id=$1`
 	args := []any{request}
 	if explicit != uuid.Nil {
 		query += " AND j.kensa_txn_id=$2"

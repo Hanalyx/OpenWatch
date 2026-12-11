@@ -1536,14 +1536,14 @@ function RemediationExplainer() {
 //   failed           : "Failed" status (with review_note reason if any)
 //   rejected         : terminal, dash
 // Each mutation invalidates ['host', hostId, 'remediations'] on success.
-function RemediationRowAction({
+export function RemediationRowAction({
   request,
   hostId,
   canApprove,
   canExecute,
   canRollback,
 }: {
-  request: { id: string; status: string; review_note?: string };
+  request: { id: string; status: string; review_note?: string; rollback_available: boolean };
   hostId: string;
   canApprove: boolean;
   canExecute: boolean;
@@ -1763,7 +1763,19 @@ function RemediationRowAction({
           />
           {isStaged ? 'Staged, reboot required' : 'Fixed'}
         </span>
-        {canRollback && (
+        {/* Roll back only when the server holds a protected record of the
+            change. A change applied before protected remediation is still
+            Fixed, but OpenWatch cannot undo it; offering the button would
+            only earn a 409. */}
+        {canRollback && !request.rollback_available && (
+          <span
+            title="This change was applied before protected remediation. OpenWatch holds no record it can roll it back from."
+            style={{ color: 'var(--ow-fg-2)', fontSize: 11 }}
+          >
+            Rollback unavailable
+          </span>
+        )}
+        {canRollback && request.rollback_available && (
           <button
             type="button"
             disabled={act.isPending}

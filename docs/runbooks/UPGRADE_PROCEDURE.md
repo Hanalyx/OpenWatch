@@ -209,6 +209,41 @@ partial-result dependency change also requires separate review. Neither fixture
 results nor migration completion establishes command coverage, release readiness
 or rollout approval. Unsupported commands remain unavailable.
 
+### Changes applied before the upgrade
+
+From v0.9.0, OpenWatch rolls back only a change that a protected apply
+recorded. A remediation that an earlier version applied has no such record,
+so OpenWatch cannot roll it back:
+
+- The host page still shows it as Fixed (or Staged), with "Rollback
+  unavailable" in place of the Roll back button.
+- The API reports `rollback_available: false` for it, and a rollback answers
+  409 `remediation.rollback_unavailable`. Retrying does not change this.
+- A rollback that was queued before the upgrade and had not run is not run.
+  The request stays executed, and its review note gains a line saying the
+  rollback did not run and naming the change's Kensa transaction ID.
+
+The earlier version kept the pre-change state in Kensa's own store, at
+`OPENWATCH_KENSA_STORE_PATH` (`/var/lib/openwatch/kensa/remediation.db` on a
+packaged install). Keep that file, and include it in the pre-upgrade backup:
+it is the only copy of the state these changes would roll back to.
+
+To undo one of these changes by hand, run Kensa's rollback against that store
+with the transaction ID from the request's journal or review note, as the
+`openwatch` user, with SSH access to the host:
+
+<!-- TODO(OW-98): verify this command against the Kensa v0.14.0 CLI that
+v0.9.0 ships before release. It is written to the v0.12.0 CLI. -->
+
+```sh
+sudo -u openwatch kensa rollback --txn <kensa-transaction-id> \
+  -H <host> -u <ssh-user> --sudo \
+  --db /var/lib/openwatch/kensa/remediation.db
+```
+
+OpenWatch does not learn of a manual rollback: the request stays executed.
+Scan the host afterwards so its compliance results show the host as it is.
+
 ## Quick upgrade (automatic, recommended)
 
 > **Before you start**

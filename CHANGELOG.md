@@ -22,6 +22,26 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   the host, the rule when known, the refusal code, what kind of refusal it
   was, and how many commands were refused. It never logs a command or a
   variable's value.
+- A rollback of a remediation applied before protected remediation now
+  answers 409 `remediation.rollback_unavailable` with a fixed message, not a
+  500. OpenWatch holds no protected record it could roll such a change back
+  from. Remediation requests now carry a required `rollback_available` field,
+  and the host page offers Roll back only when it is true.
+- A rollback queued by the earlier version and left on the queue across the
+  upgrade is still not run, and its request's review note now says so and
+  names the change's Kensa transaction ID. The approver's note is kept.
+
+Upgrade notes:
+
+- **Changes applied before the upgrade** cannot be rolled back by OpenWatch.
+  Keep the earlier version's Kensa store at `OPENWATCH_KENSA_STORE_PATH`
+  (`/var/lib/openwatch/kensa/remediation.db` on a packaged install) and back
+  it up with the database. To undo such a change by hand, run, as the
+  `openwatch` user:
+  `kensa rollback --txn <kensa-transaction-id> -H <host> -u <ssh-user> --sudo --db /var/lib/openwatch/kensa/remediation.db`.
+  <!-- TODO(OW-98): verify against the Kensa v0.14.0 CLI before release; written to v0.12.0. -->
+  The upgrade procedure, "Changes applied before the upgrade", has the
+  details.
 
 ### Security
 

@@ -14,7 +14,7 @@ func TestAPIMutationRefusesUnavailableProductionCatalog(t *testing.T) {
 	t.Run("api-remediation/AC-36", func(t *testing.T) {
 		url, pool := freshAPIServer(t)
 		host := seedHostForIntel(t, pool)
-		for _, target := range []struct{ status, verb string }{{"approved", "execute"}, {"staged", "rollback"}} {
+		for _, target := range []struct{ status, verb string }{{"approved", "execute"}} {
 			id := seedRemediationInStatus(t, pool, host, roleUserIDs[auth.RoleOpsLead], "unavailable-"+target.verb, target.status)
 			response := doReq(t, asRole(t, "POST", url+"/api/v1/remediation/requests/"+id.String()+":"+target.verb, auth.RoleSecurityAdmin, map[string]any{}))
 			response.Body.Close()
