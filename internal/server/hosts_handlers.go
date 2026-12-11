@@ -248,7 +248,7 @@ func (h *handlers) GetHostByID(w http.ResponseWriter, r *http.Request, id openap
 
 	resp := api.HostDetailResponse{
 		Host:              hostResponse(got),
-		Liveness:          liveness,
+		Liveness:          bindHostLiveness(got, liveness),
 		ComplianceSummary: summary,
 	}
 	// v1.7.0 — last_scan_at (MAX host_rule_state.last_checked_at) + in-flight
@@ -390,21 +390,22 @@ func hostResponse(h host.Host) api.HostResponse {
 	maint := h.MaintenanceMode
 	prio := h.CheckPriority
 	return api.HostResponse{
-		Id:              openapitypes.UUID(h.ID),
-		Hostname:        h.Hostname,
-		IpAddress:       h.IPAddress,
-		Port:            h.Port,
-		DisplayName:     &displayName,
-		Description:     &desc,
-		Environment:     env,
-		Tags:            &tags,
-		GroupId:         groupID,
-		Username:        &username,
-		CreatedBy:       &createdBy,
-		CreatedAt:       &h.CreatedAt,
-		UpdatedAt:       &h.UpdatedAt,
-		MaintenanceMode: &maint,
-		CheckPriority:   &prio,
+		ObservationAttempts: apiObservationAttempts(h.Observations),
+		Id:                  openapitypes.UUID(h.ID),
+		Hostname:            h.Hostname,
+		IpAddress:           h.IPAddress,
+		Port:                h.Port,
+		DisplayName:         &displayName,
+		Description:         &desc,
+		Environment:         env,
+		Tags:                &tags,
+		GroupId:             groupID,
+		Username:            &username,
+		CreatedBy:           &createdBy,
+		CreatedAt:           &h.CreatedAt,
+		UpdatedAt:           &h.UpdatedAt,
+		MaintenanceMode:     &maint,
+		CheckPriority:       &prio,
 		// v1.4.0 — denormalized OS fields. Pre-Discovery these are nil
 		// (host.Host's *string pointers), which JSON-encodes to null —
 		// keys always present per spec AC-20.
@@ -441,22 +442,23 @@ func hostListItem(h host.Host, liveness *api.HostLiveness, lastScan time.Time,
 	maint := h.MaintenanceMode
 	prio := h.CheckPriority
 	item := api.HostListItem{
-		Id:              openapitypes.UUID(h.ID),
-		Hostname:        h.Hostname,
-		IpAddress:       h.IPAddress,
-		Port:            h.Port,
-		DisplayName:     &displayName,
-		Description:     &desc,
-		Environment:     env,
-		Tags:            &tags,
-		GroupId:         groupID,
-		Username:        &username,
-		CreatedBy:       &createdBy,
-		CreatedAt:       &h.CreatedAt,
-		UpdatedAt:       &h.UpdatedAt,
-		MaintenanceMode: &maint,
-		CheckPriority:   &prio,
-		Liveness:        liveness,
+		ObservationAttempts: apiObservationAttempts(h.Observations),
+		Id:                  openapitypes.UUID(h.ID),
+		Hostname:            h.Hostname,
+		IpAddress:           h.IPAddress,
+		Port:                h.Port,
+		DisplayName:         &displayName,
+		Description:         &desc,
+		Environment:         env,
+		Tags:                &tags,
+		GroupId:             groupID,
+		Username:            &username,
+		CreatedBy:           &createdBy,
+		CreatedAt:           &h.CreatedAt,
+		UpdatedAt:           &h.UpdatedAt,
+		MaintenanceMode:     &maint,
+		CheckPriority:       &prio,
+		Liveness:            bindHostLiveness(h, liveness),
 		// v1.5.0 — nil (null on the wire) when the host has zero
 		// host_rule_state rows. Spec api-hosts C-12.
 		ComplianceSummary: compliance,

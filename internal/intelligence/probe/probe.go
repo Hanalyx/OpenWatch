@@ -33,7 +33,7 @@ const (
 // "denied" ONLY when one of these appears, so a genuinely-absent tool or a
 // transport error is never mislabeled as a permission problem.
 var sudoDenialSignatures = []string{
-	"a password is required",
+	sudoPasswordRequiredSignature,
 	"a terminal is required",
 	"no tty present",
 	"is not allowed to run sudo",
@@ -41,6 +41,17 @@ var sudoDenialSignatures = []string{
 	"not allowed to execute",
 	"incorrect password",
 	"sorry, try again",
+}
+
+// sudoPasswordRequiredSignature is what sudo -n prints, in the C locale, when
+// the account needs a password. It is the one copy of this text: the SSH layer
+// matches it through SudoPasswordRequired.
+const sudoPasswordRequiredSignature = "a password is required"
+
+// SudoPasswordRequired reports whether output carries sudo's "a password is
+// required" refusal. Case-insensitive substring match, like SudoDenied.
+func SudoPasswordRequired(out []byte) bool {
+	return strings.Contains(strings.ToLower(string(out)), sudoPasswordRequiredSignature)
 }
 
 // SudoDenied reports whether the combined command output carries a recognizable

@@ -27,6 +27,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	openapitypes "github.com/oapi-codegen/runtime/types"
 
 	"github.com/Hanalyx/openwatch/internal/auth"
@@ -56,8 +57,15 @@ func (h *handlers) GetHostCompliance(
 	ctx := r.Context()
 	hostID := uuid.UUID(id)
 
+	tx, err := h.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "server.error", "server", "snapshot unavailable", true)
+		return
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
 	// 404 pre-side-effect: same lookup as failed-rules (spec C-03).
-	if _, err := h.hosts.GetByID(ctx, hostID); err != nil {
+	if _, err := h.hosts.GetByIDWith(ctx, tx, hostID); err != nil {
 		if errors.Is(err, host.ErrHostNotFound) {
 			writeError(w, http.StatusNotFound, "hosts.not_found", "client",
 				"host not found", false)
@@ -74,7 +82,7 @@ func (h *handlers) GetHostCompliance(
 	// The engine comes from the RULE ROWS below, not from a separate lookup, so
 	// it always describes the same scan the counts do.
 	hostEngine := ""
-	run, err := scanruns.LatestCompletedForHost(ctx, h.pool, hostID)
+	run, err := scanruns.LatestCompletedForHostWith(ctx, tx, hostID)
 	switch {
 	case err == nil:
 		scanID := openapitypes.UUID(run.ID)
@@ -98,7 +106,7 @@ func (h *handlers) GetHostCompliance(
 	// latest COMPLETED run above — null when no scan is in flight. Drives
 	// the host-detail hero "Running"/"Queued" badge. Spec
 	// api-host-compliance AC-17.
-	if active, err := scanruns.ActiveForHost(ctx, h.pool, hostID); err == nil {
+	if active, err := scanruns.ActiveForHost(ctx, tx, hostID); err == nil {
 		s := api.HostScanContextScanState(active.Status)
 		scanCtx.ScanState = &s
 	} else if !errors.Is(err, scanruns.ErrNotFound) {
@@ -140,7 +148,7 @@ func (h *handlers) GetHostCompliance(
 		            ELSE 4
 		          END,
 		          rule_id ASC`
-	rows, err := h.pool.Query(ctx, q, hostID, framework)
+	rows, err := tx.Query(ctx, q, hostID, framework)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "server.error", "server",
 			"compliance lens query failed", true)
@@ -221,6 +229,10 @@ func (h *handlers) GetHostCompliance(
 	resp.Summary = summary
 	resp.Categories = lensCategoriesFromRules(resp.Rules)
 
+	if err = tx.Commit(ctx); err != nil {
+		writeError(w, http.StatusInternalServerError, "server.error", "server", "snapshot close failed", true)
+		return
+	}
 	writeJSON(w, http.StatusOK, resp)
 }
 
@@ -379,7 +391,29 @@ func (h *handlers) GetHostComplianceFrameworks(
 	ctx := r.Context()
 	hostID := uuid.UUID(id)
 
-	hostRow, err := h.hosts.GetByID(ctx, hostID)
+	// Enabled-frameworks allowlist (system-compliance-lens C-04): the lens
+	// bar offers only the framework FAMILIES the org enabled. Empty allowlist =
+	// every family (unchanged). A config-load error degrades to showing all —
+	// this is a display filter, not a security boundary, exactly like the
+	// org-level GET /compliance/frameworks. The ?framework= deep link and the
+	// overall aggregate stay unfiltered (a disabled family is still viewable by
+	// direct link; only the offered chips are narrowed).
+	var enabledFamilies map[string]bool
+	if cfg, cerr := h.sysCfg.LoadCompliance(ctx); cerr == nil && len(cfg.EnabledFrameworks) > 0 {
+		enabledFamilies = make(map[string]bool, len(cfg.EnabledFrameworks))
+		for _, f := range cfg.EnabledFrameworks {
+			enabledFamilies[f] = true
+		}
+	}
+
+	tx, err := h.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "server.error", "server", "snapshot unavailable", true)
+		return
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	hostRow, err := h.hosts.GetByIDWith(ctx, tx, hostID)
 	if err != nil {
 		if errors.Is(err, host.ErrHostNotFound) {
 			writeError(w, http.StatusNotFound, "hosts.not_found", "client",
@@ -416,28 +450,13 @@ func (h *handlers) GetHostComplianceFrameworks(
 		 WHERE hrs.host_id = $1
 		 GROUP BY key
 		 ORDER BY key`
-	rows, err := h.pool.Query(ctx, q, hostID)
+	rows, err := tx.Query(ctx, q, hostID)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "server.error", "server",
 			"frameworks query failed", true)
 		return
 	}
 	defer rows.Close()
-
-	// Enabled-frameworks allowlist (system-compliance-lens C-04): the lens
-	// bar offers only the framework FAMILIES the org enabled. Empty allowlist =
-	// every family (unchanged). A config-load error degrades to showing all —
-	// this is a display filter, not a security boundary, exactly like the
-	// org-level GET /compliance/frameworks. The ?framework= deep link and the
-	// overall aggregate stay unfiltered (a disabled family is still viewable by
-	// direct link; only the offered chips are narrowed).
-	var enabledFamilies map[string]bool
-	if cfg, cerr := h.sysCfg.LoadCompliance(ctx); cerr == nil && len(cfg.EnabledFrameworks) > 0 {
-		enabledFamilies = make(map[string]bool, len(cfg.EnabledFrameworks))
-		for _, f := range cfg.EnabledFrameworks {
-			enabledFamilies[f] = true
-		}
-	}
 
 	resp := api.HostComplianceFrameworksResponse{Frameworks: []api.HostComplianceFramework{}}
 	for rows.Next() {
@@ -491,7 +510,7 @@ func (h *handlers) GetHostComplianceFrameworks(
 	resp.Overall = api.HostComplianceFramework{FrameworkId: "all", Label: "All rules"}
 	var oPassing, oFailing int64
 	var overallEngine string
-	if err := h.pool.QueryRow(ctx, `
+	if err := tx.QueryRow(ctx, `
 		SELECT COUNT(*)::bigint,
 		       COUNT(*) FILTER (WHERE hrs.current_status = 'pass')::bigint,
 		       COUNT(*) FILTER (WHERE hrs.current_status = 'fail')::bigint,
@@ -518,6 +537,10 @@ func (h *handlers) GetHostComplianceFrameworks(
 	}
 	resp.Overall.Envelope = overallEnv
 
+	if err = tx.Commit(ctx); err != nil {
+		writeError(w, http.StatusInternalServerError, "server.error", "server", "snapshot close failed", true)
+		return
+	}
 	writeJSON(w, http.StatusOK, resp)
 }
 

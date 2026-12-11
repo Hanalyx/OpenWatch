@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/Hanalyx/openwatch/internal/audit"
+	"github.com/Hanalyx/openwatch/internal/protectedmutation"
 )
 
 // Executor is the live Kensa-scan wrapper. Constructed once at boot
@@ -44,42 +45,20 @@ type Executor struct {
 	// NOT a public field and NOT exported as a method receiver type;
 	// just a function-typed value. Function types are not interfaces,
 	// so this does not violate AC-12's "no engine abstraction" rule.
-	scanFunc ScanFunc
+	scanFunc     LegacyScanFunc
+	readScanFunc ScanFunc
 
 	// remediateFunc / rollbackFunc are the remediation seams (Phase 7,
 	// Tier A free-core), bound via WithRemediateFunc. Nil until wired;
 	// Remediate/Rollback then return a not-wired error. They resolve
 	// credentials through the apply-enabled TransportFactory themselves,
 	// so the executor's CredentialBridge is not consulted on these paths.
-	remediateFunc RemediateFunc
-	rollbackFunc  RollbackFunc
-
-	// unavailable is why the remediation seams are not wired, set with
-	// WithRemediationUnavailable when startup could not compose remediation
-	// (for example an unusable evidence signing key, OW-106). Remediate and
-	// Rollback return it in a *RemediationUnavailableError so the operator
-	// sees the reason on the request, not only in the startup log.
-	unavailableCode, unavailable string
+	remediateFunc       RemediateFunc
+	rollbackFunc        RollbackFunc
+	mutationCoordinator *protectedmutation.Coordinator
 }
 
-// RemediationUnavailableError is returned by Remediate and Rollback when the
-// remediation seams are not wired. It is returned before any host is
-// contacted. Code and Message are the stable refusal recorded at startup
-// (system-kensa-evidence-key C-04); both are empty when nothing was recorded.
-type RemediationUnavailableError struct {
-	Path    string // "remediate" or "rollback"
-	Code    string
-	Message string
-}
-
-func (e *RemediationUnavailableError) Error() string {
-	if e.Code == "" {
-		return "kensa: " + e.Path + " path not wired"
-	}
-	return "kensa: " + e.Path + " path not wired: " + e.Code + ": " + e.Message
-}
-
-// ScanFunc is the per-Run scan-invocation closure. Production wires
+// LegacyScanFunc is the per-Run scan-invocation closure. Production wires
 // this to a Kensa.Scan call; tests inject a controllable function.
 //
 // MUST honor ctx (return ctx.Err() when ctx is canceled before the
@@ -90,13 +69,13 @@ func (e *RemediationUnavailableError) Error() string {
 // Returns either a populated *Result on success, or a typed
 // FailureReason classifying the failure (the caller emits the
 // scan.failed audit and maps the reason to a sentinel error).
-// ScanFunc is the per-Run scan-invocation seam. Production binds it
+// LegacyScanFunc is the per-Run scan-invocation seam. Production binds it
 // to a closure that constructs a Kensa via pkg/kensa.Default and calls
 // Kensa.Scan over the full rule corpus applicable to the host.
 //
 // v2.0.0 breaking change: the framework parameter is removed.
 // Per system-kensa-executor v2 C-12, scans are framework-agnostic.
-type ScanFunc func(ctx context.Context, hostID uuid.UUID, policyVersion string, plain []byte) (*Result, FailureReason, error)
+type LegacyScanFunc func(ctx context.Context, hostID uuid.UUID, policyVersion string, plain []byte) (*Result, FailureReason, error)
 
 // CredentialBridge is the contract for resolving a host's SSH
 // credential into in-memory plaintext bytes ready to be parsed by
@@ -122,7 +101,7 @@ type EmitFunc func(ctx context.Context, code audit.Code, ev audit.Event)
 // audit.Emit from cmd/openwatch/main.go.
 //
 // scanFunc defaults to the placeholder unwiredScanFunc until the live
-// Kensa integration lands; tests using WithScanFunc inject their own.
+// Kensa integration lands; tests using WithLegacyScanFunc inject their own.
 func NewExecutor(creds CredentialBridge, emit EmitFunc) *Executor {
 	return &Executor{
 		credential: creds,
@@ -132,50 +111,36 @@ func NewExecutor(creds CredentialBridge, emit EmitFunc) *Executor {
 	}
 }
 
-// WithScanFunc returns a new Executor that mirrors the receiver's
-// hooks but uses the given ScanFunc. Tests use this to inject
+// WithLegacyScanFunc returns a new Executor that mirrors the receiver's
+// hooks but uses the given LegacyScanFunc. Tests use this to inject
 // controllable scan behavior; production passes the live Kensa
 // wrapper. The receiver is not mutated; the returned Executor has its
 // own inFlight set (no shared sync.Map between original and copy).
-func (e *Executor) WithScanFunc(fn ScanFunc) *Executor {
+func (e *Executor) WithLegacyScanFunc(fn LegacyScanFunc) *Executor {
 	return &Executor{
-		credential:      e.credential,
-		emit:            e.emit,
-		clock:           e.clock,
-		scanFunc:        fn,
-		remediateFunc:   e.remediateFunc,
-		rollbackFunc:    e.rollbackFunc,
-		unavailable:     e.unavailable,
-		unavailableCode: e.unavailableCode,
+		credential:    e.credential,
+		emit:          e.emit,
+		clock:         e.clock,
+		scanFunc:      fn,
+		readScanFunc:  e.readScanFunc,
+		remediateFunc: e.remediateFunc,
+		rollbackFunc:  e.rollbackFunc, mutationCoordinator: e.mutationCoordinator,
 	}
 }
 
 // WithRemediateFunc returns a new Executor that mirrors the receiver's hooks
-// (including its ScanFunc, so a host's scan + remediate share one inFlight
+// (including its LegacyScanFunc, so a host's scan + remediate share one inFlight
 // guard) but binds the remediation seams. Production chains this after
-// WithScanFunc; tests inject controllable behavior.
+// WithLegacyScanFunc; tests inject controllable behavior.
 func (e *Executor) WithRemediateFunc(rf RemediateFunc, rbf RollbackFunc) *Executor {
 	return &Executor{
 		credential:    e.credential,
 		emit:          e.emit,
 		clock:         e.clock,
 		scanFunc:      e.scanFunc,
+		readScanFunc:  e.readScanFunc,
 		remediateFunc: rf,
-		rollbackFunc:  rbf,
-	}
-}
-
-// WithRemediationUnavailable returns a new Executor that mirrors the
-// receiver's scan hooks, binds no remediation seams, and records why, so
-// Remediate and Rollback fail with that reason before contacting a host.
-func (e *Executor) WithRemediationUnavailable(code, message string) *Executor {
-	return &Executor{
-		credential:      e.credential,
-		emit:            e.emit,
-		clock:           e.clock,
-		scanFunc:        e.scanFunc,
-		unavailableCode: code,
-		unavailable:     message,
+		rollbackFunc:  rbf, mutationCoordinator: e.mutationCoordinator,
 	}
 }
 
@@ -190,14 +155,14 @@ func (e *Executor) Remediate(ctx context.Context, hostID uuid.UUID, ruleID strin
 	}
 	defer e.inFlight.Delete(hostID)
 	if e.remediateFunc == nil {
-		return nil, &RemediationUnavailableError{Path: "remediate", Code: e.unavailableCode, Message: e.unavailable}
+		return nil, errors.New("kensa: remediate path not wired")
 	}
 	res, reason, err := e.remediateFunc(ctx, hostID, ruleID)
 	if err != nil {
 		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-			return nil, err
+			return res, err
 		}
-		return nil, mapReasonToErr(reason, err)
+		return res, errors.Join(mapReasonToErr(reason, err), err)
 	}
 	return res, nil
 }
@@ -210,14 +175,14 @@ func (e *Executor) Rollback(ctx context.Context, hostID uuid.UUID, txnID uuid.UU
 	}
 	defer e.inFlight.Delete(hostID)
 	if e.rollbackFunc == nil {
-		return nil, &RemediationUnavailableError{Path: "rollback", Code: e.unavailableCode, Message: e.unavailable}
+		return nil, errors.New("kensa: rollback path not wired")
 	}
 	res, reason, err := e.rollbackFunc(ctx, hostID, txnID)
 	if err != nil {
 		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-			return nil, err
+			return res, err
 		}
-		return nil, mapReasonToErr(reason, err)
+		return res, errors.Join(mapReasonToErr(reason, err), err)
 	}
 	return res, nil
 }
@@ -225,12 +190,12 @@ func (e *Executor) Rollback(ctx context.Context, hostID uuid.UUID, txnID uuid.UU
 // unwiredScanFunc is the test-only fallback scanFunc bound by
 // NewExecutor when production wiring isn't set up (e.g., during the
 // transition period before cmd/openwatch/main.go calls
-// WithScanFunc(pkg/kensa.Default-backed closure)). Tests typically
-// inject their own via WithScanFunc; this exists so an executor
+// WithLegacyScanFunc(pkg/kensa.Default-backed closure)). Tests typically
+// inject their own via WithLegacyScanFunc; this exists so an executor
 // constructed in isolation still has a sane non-nil scanFunc.
 //
 // system-kensa-executor v2 AC-18 will be fully satisfied once
-// cmd/openwatch/main.go's worker wiring binds the live ScanFunc.
+// cmd/openwatch/main.go's worker wiring binds the live LegacyScanFunc.
 //
 //nolint:unused // test-only fallback per AC-18; live binding added in worker subcommand.
 func unwiredScanFunc(ctx context.Context, hostID uuid.UUID, policyVersion string, plain []byte) (*Result, FailureReason, error) {
@@ -295,7 +260,7 @@ func (e *Executor) Run(ctx context.Context, hostID uuid.UUID, policyVersion stri
 
 	// Invoke the per-Run scan function. Production wires this to a
 	// Kensa.Scan call constructed with pkg/kensa.Default; tests inject
-	// controllable behavior via WithScanFunc.
+	// controllable behavior via WithLegacyScanFunc.
 	//
 	// Spec AC-04: ctx cancellation must propagate. The scanFunc is
 	// contracted to honor ctx.Done(); Run trusts the contract here

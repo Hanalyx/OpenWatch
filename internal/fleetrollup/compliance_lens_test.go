@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Hanalyx/openwatch/internal/db/dbtest"
+
 	"github.com/Hanalyx/openwatch/internal/db/corpustest"
 
 	"github.com/google/uuid"
@@ -46,12 +48,10 @@ func TestFleetComplianceScore_FamilyMatchesMixedOS(t *testing.T) {
 		user := seedUser(t, pool)
 		h9 := seedHost(t, pool, user)  // RHEL 9
 		h10 := seedHost(t, pool, user) // RHEL 10
-		if _, err := pool.Exec(context.Background(),
-			`UPDATE hosts SET os_family='rhel', os_version='9.6' WHERE id=$1`, h9); err != nil {
+		if _, err := dbtest.PolicyExec(context.Background(), pool, h9, `UPDATE hosts SET os_family='rhel', os_version='9.6' WHERE id=$1`, h9); err != nil {
 			t.Fatalf("set h9 os: %v", err)
 		}
-		if _, err := pool.Exec(context.Background(),
-			`UPDATE hosts SET os_family='rhel', os_version='10.0' WHERE id=$1`, h10); err != nil {
+		if _, err := dbtest.PolicyExec(context.Background(), pool, h10, `UPDATE hosts SET os_family='rhel', os_version='10.0' WHERE id=$1`, h10); err != nil {
 			t.Fatalf("set h10 os: %v", err)
 		}
 

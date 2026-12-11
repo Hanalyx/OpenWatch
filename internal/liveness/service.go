@@ -3,15 +3,17 @@ package liveness
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"log/slog"
+	"net"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	"github.com/Hanalyx/openwatch/internal/credprotect"
+
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/Hanalyx/openwatch/internal/audit"
@@ -40,16 +42,18 @@ type ProbeFunc func(ctx context.Context, addr string, timeout time.Duration) Pro
 
 // Service is the live probe runner.
 type Service struct {
-	pool      *pgxpool.Pool
-	emit      EmitFunc
-	bus       *eventbus.Bus // may be nil; see v1.1.0 C-13
-	probeFunc ProbeFunc
-	timeout   time.Duration
-	threshold int
-	interval  time.Duration
-	metrics   *Metrics
-	inFlight  sync.Map // map[uuid.UUID]struct{}
-	clock     func() time.Time
+	observationStore *credprotect.Store
+	protectedProbe   ProtectedPrivilegeProbeFunc
+	pool             *pgxpool.Pool
+	emit             EmitFunc
+	bus              *eventbus.Bus // may be nil; see v1.1.0 C-13
+	probeFunc        ProbeFunc
+	timeout          time.Duration
+	threshold        int
+	interval         time.Duration
+	metrics          *Metrics
+	inFlight         sync.Map // map[uuid.UUID]struct{}
+	clock            func() time.Time
 
 	// cfgLoader, when set, is called on Reload to fetch fresh runtime
 	// config from systemconfig. The returned snapshot is stored under
@@ -94,7 +98,8 @@ func NewService(pool *pgxpool.Pool, emit EmitFunc, bus *eventbus.Bus) *Service {
 // sync.Map between original and copy).
 func (s *Service) WithProbeFunc(fn ProbeFunc) *Service {
 	return &Service{
-		pool:      s.pool,
+		pool:             s.pool,
+		observationStore: s.observationStore, protectedProbe: s.protectedProbe,
 		emit:      s.emit,
 		bus:       s.bus,
 		probeFunc: fn,
@@ -111,7 +116,8 @@ func (s *Service) WithProbeFunc(fn ProbeFunc) *Service {
 // override the default 5-minute cadence. Spec system-liveness-loop C-03.
 func (s *Service) WithInterval(d time.Duration) *Service {
 	out := &Service{
-		pool:      s.pool,
+		pool:             s.pool,
+		observationStore: s.observationStore, protectedProbe: s.protectedProbe,
 		emit:      s.emit,
 		bus:       s.bus,
 		probeFunc: s.probeFunc,
@@ -135,7 +141,8 @@ func (s *Service) WithInterval(d time.Duration) *Service {
 // services-connectivity-config C-04.
 func (s *Service) WithConfigLoader(loader ConfigLoaderFunc) *Service {
 	out := &Service{
-		pool:      s.pool,
+		pool:             s.pool,
+		observationStore: s.observationStore, protectedProbe: s.protectedProbe,
 		emit:      s.emit,
 		bus:       s.bus,
 		probeFunc: s.probeFunc,
@@ -411,7 +418,7 @@ func (s *Service) emitBandTransition(ctx context.Context, hostID uuid.UUID, band
 //   - AC-09/10/11/12 (C-06, C-08, C-09): persists to host_liveness with
 //     transition logic; emits host.connectivity.checked ONLY on state
 //     transitions (first-seen or status flip).
-func (s *Service) ProbeHost(ctx context.Context, hostID uuid.UUID, addr string) (ProbeResult, error) {
+func (s *Service) ProbeHost(ctx context.Context, hostID uuid.UUID, _ string) (ProbeResult, error) {
 	// Concurrency guard.
 	if _, loaded := s.inFlight.LoadOrStore(hostID, struct{}{}); loaded {
 		return ProbeResult{}, ErrProbeInFlight
@@ -429,7 +436,23 @@ func (s *Service) ProbeHost(ctx context.Context, hostID uuid.UUID, addr string) 
 	if p := s.cfgPtr.Load(); p != nil && p.TimeoutSec > 0 {
 		timeout = time.Duration(p.TimeoutSec) * time.Second
 	}
-	result := s.probeFunc(ctx, addr, timeout)
+	if s.pool == nil {
+		return ProbeResult{}, credprotect.ErrProcessUnavailable
+	}
+	budget, err := credprotect.NewBannerBudget(ctx, timeout)
+	if err != nil {
+		return ProbeResult{}, err
+	}
+	defer budget.Close()
+	store := s.observationRepository()
+	origin, err := store.CaptureObservation(budget.WorkContext(), credprotect.ObservationSelection{HostID: hostID, Consumer: credprotect.ObservationBanner})
+	if err != nil {
+		return ProbeResult{}, err
+	}
+	ip, port := origin.Endpoint()
+	addr := net.JoinHostPort(ip.String(), strconv.Itoa(int(port)))
+	result := s.probeFunc(budget.WorkContext(), addr, timeout)
+	budget.FinishWork()
 	if result.Reachable {
 		s.metrics.ProbeSuccessCount.Add(1)
 	} else {
@@ -437,7 +460,10 @@ func (s *Service) ProbeHost(ctx context.Context, hostID uuid.UUID, addr string) 
 	}
 
 	// Persist the outcome and decide whether to audit.
-	if err := s.persist(ctx, hostID, result, now); err != nil {
+	if err := budget.Record(func(record context.Context) error {
+		_, _, _, err := s.saveObservation(record, store, origin, MultiLayerResult{SSHAttempted: true, SSHOK: result.Reachable, SSHErr: result.Error, TotalRTT: result.ResponseTime})
+		return err
+	}); err != nil {
 		// Persistence failure: counted as a probe failure but the probe
 		// itself succeeded or failed cleanly. Return the result so the
 		// caller has the data; the error tells them the persistence
@@ -456,75 +482,7 @@ func (s *Service) ProbeHost(ctx context.Context, hostID uuid.UUID, addr string) 
 //     count, audit
 //   - steady-state same-as-before → update last_probe_at + response,
 //     no audit
-func (s *Service) persist(ctx context.Context, hostID uuid.UUID, result ProbeResult, now time.Time) error {
-	// Read prior row.
-	var (
-		priorStatus      string
-		priorConsecutive int
-		hasPrior         bool
-	)
-	err := s.pool.QueryRow(ctx, `
-		SELECT reachability_status, consecutive_failures
-		  FROM host_liveness
-		 WHERE host_id = $1`, hostID).
-		Scan(&priorStatus, &priorConsecutive)
-	if err == nil {
-		hasPrior = true
-	} else if !errors.Is(err, pgx.ErrNoRows) {
-		return fmt.Errorf("read prior: %w", err)
-	}
-
-	// Compute the new state + whether we audit.
-	newStatus, newConsecutive, didTransition := s.computeNewState(
-		hasPrior, Status(priorStatus), priorConsecutive, result,
-	)
-
-	responseMS := nullableInt(int(result.ResponseTime / time.Millisecond))
-	if !result.Reachable {
-		responseMS = nil // store NULL when probe failed
-	}
-	lastErrType := nullableString(result.LastErrorType())
-	stateChangeAt := pickStateChangeTime(hasPrior, Status(priorStatus), newStatus, now)
-
-	// Adaptive next_probe_at — the band the host now sits in decides
-	// how long until we probe it again. Spec system-liveness-loop
-	// v1.2.0 C-14 / AC-25.
-	cfg := s.readConfig()
-	nextProbeAt := now.Add(bandIntervalFor(newStatus, newConsecutive, cfg))
-
-	// UPSERT spec C-09 (+v1.2.0 next_probe_at).
-	if _, err := s.pool.Exec(ctx, `
-		INSERT INTO host_liveness
-			(host_id, reachability_status, last_probe_at,
-			 last_response_ms, consecutive_failures,
-			 last_state_change_at, last_error_type, next_probe_at, updated_at)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $3)
-		ON CONFLICT (host_id) DO UPDATE SET
-			reachability_status  = EXCLUDED.reachability_status,
-			last_probe_at        = EXCLUDED.last_probe_at,
-			last_response_ms     = EXCLUDED.last_response_ms,
-			consecutive_failures = EXCLUDED.consecutive_failures,
-			last_state_change_at = EXCLUDED.last_state_change_at,
-			last_error_type      = EXCLUDED.last_error_type,
-			next_probe_at        = EXCLUDED.next_probe_at,
-			updated_at           = EXCLUDED.updated_at`,
-		hostID, string(newStatus), now, responseMS, newConsecutive,
-		stateChangeAt, lastErrType, nextProbeAt,
-	); err != nil {
-		return fmt.Errorf("upsert: %w", err)
-	}
-
-	// Emit on transition. Spec C-06.
-	if didTransition {
-		s.metrics.StateTransitionCount.Add(1)
-		s.emitTransition(ctx, hostID, result, newStatus)
-		// v1.1.0 C-12: publish HeartbeatPulse to the eventbus on the
-		// same trigger. Bus may be nil (test path) — skip in that case.
-		s.publishHeartbeat(ctx, hostID, result, Status(priorStatus), newStatus, now)
-	}
-	return nil
-}
-
+//
 // publishHeartbeat publishes a typed HeartbeatPulse to the eventbus on
 // every reachability state transition. Best-effort: a nil bus is a
 // no-op; publish failures are not propagated to the caller (matches
@@ -585,22 +543,6 @@ func (s *Service) computeNewState(
 	}
 	// prior == unknown: flip to unreachable, emit.
 	return StatusUnreachable, newConsecutive, true
-}
-
-// pickStateChangeTime returns the right last_state_change_at value.
-// On a transition (or first-seen), use now; otherwise preserve the prior
-// value via NULL (Postgres ON CONFLICT DO UPDATE keeps the prior column).
-// We approximate by always passing now; the column drift is bounded
-// because we only update it on transitions in the SET clause via the
-// UPSERT pattern handled by the caller.
-func pickStateChangeTime(hasPrior bool, prior Status, newStatus Status, now time.Time) time.Time {
-	if !hasPrior {
-		return now
-	}
-	if prior != newStatus {
-		return now
-	}
-	return now // safe — set once on transition; subsequent UPSERTs overwrite
 }
 
 // emitTransition produces host.connectivity.checked with ssh_accessible
@@ -681,20 +623,6 @@ func (s *Service) inFlightCount() int {
 // ---------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------
-
-func nullableInt(v int) any {
-	if v == 0 {
-		return nil
-	}
-	return v
-}
-
-func nullableString(s string) any {
-	if s == "" {
-		return nil
-	}
-	return s
-}
 
 func mustJSON(v any) []byte {
 	b, _ := json.Marshal(v)

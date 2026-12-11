@@ -3,7 +3,6 @@
 // AC traceability (this file):
 //
 //	AC-27  TestRemediationWorker_NotificationsCarryStableTextOnly
-//	AC-27  TestRemediationWorker_RefusalNotificationOmitsKeyPath
 
 package worker
 
@@ -20,8 +19,10 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/Hanalyx/openwatch/internal/auth"
+	"github.com/Hanalyx/openwatch/internal/correlation"
 	"github.com/Hanalyx/openwatch/internal/kensa"
 	"github.com/Hanalyx/openwatch/internal/notifyfeed"
+	"github.com/Hanalyx/openwatch/internal/queue"
 	"github.com/Hanalyx/openwatch/internal/transactionlog"
 )
 
@@ -31,6 +32,40 @@ import (
 const sentinel = "SENTINEL-kensa-internal-/etc/x"
 
 const notifyGuidance = "An automated fix did not complete successfully. Review the host and re-run or remediate manually."
+
+// processOne dequeues one job and runs it through the worker. Main kept it
+// in evidence_key_unavailable_test.go, which the protected path retired.
+func processOne(t *testing.T, pool *pgxpool.Pool, rw *RemediationWorker) {
+	t.Helper()
+	job, jobCtx, err := queue.Dequeue(context.Background(), pool)
+	if err != nil {
+		t.Fatalf("dequeue: %v", err)
+	}
+	rw.ProcessJob(jobCtx, job)
+}
+
+// jobLastError and enqueueRollbackJob came from the same retired file.
+func jobLastError(t *testing.T, pool *pgxpool.Pool, id uuid.UUID) string {
+	t.Helper()
+	var s string
+	if err := pool.QueryRow(context.Background(),
+		`SELECT COALESCE(last_error, '') FROM job_queue WHERE id = $1`, id).Scan(&s); err != nil {
+		t.Fatalf("read last_error: %v", err)
+	}
+	return s
+}
+
+func enqueueRollbackJob(t *testing.T, pool *pgxpool.Pool, key []byte, requestID, hostID uuid.UUID, ruleID string) uuid.UUID {
+	t.Helper()
+	body := MarshalRemediationJob(key, RemediationPayload{
+		RequestID: requestID, HostID: hostID, RuleID: ruleID, Action: RemediationActionRollback,
+	})
+	id, err := queue.Enqueue(correlation.Set(context.Background(), correlation.Generate("test")), pool, RemediationJobType, body)
+	if err != nil {
+		t.Fatalf("enqueue rollback: %v", err)
+	}
+	return id
+}
 
 // notifyRecipient grants a user a role that holds remediation:execute, so
 // the projector writes that user a row.
@@ -97,11 +132,10 @@ func TestRemediationWorker_NotificationsCarryStableTextOnly(t *testing.T) {
 	t.Run("api-remediation/AC-27", func(t *testing.T) {
 		const ruleID = "audit-sudo-log"
 		const (
-			execFailed    = "Remediation did not complete. Open the request for the reason."
-			execPartial   = "Remediation did not complete, and the host may have been changed. Inspect this host and open the request for the reason."
-			rollbackNot   = "rollback did not restore the host. The request stays executed; the job's error has the reason."
-			rollbackPart  = "rollback restored the host only in part. Inspect this host. The request stays executed; the job's error has the reason."
-			stableMessage = "the Kensa remediation store could not be opened on this server; see docs/runbooks/KENSA_REMEDIATION_STORE.md"
+			execFailed   = "Remediation did not complete. Open the request for the reason."
+			execPartial  = "Remediation did not complete, and the host may have been changed. Inspect this host and open the request for the reason."
+			rollbackNot  = "rollback did not restore the host. The request stays executed; the job's error has the reason."
+			rollbackPart = "rollback restored the host only in part. Inspect this host. The request stays executed; the job's error has the reason."
 		)
 
 		kensaResult := func(txn kensaapi.TransactionResult) kensa.RemediateFunc {
@@ -152,13 +186,6 @@ func TestRemediationWorker_NotificationsCarryStableTextOnly(t *testing.T) {
 			}
 			execCase(t, base().WithRemediateFunc(fn, noopRollback()), execFailed)
 		})
-		t.Run("execute_did_not_start", func(t *testing.T) {
-			// The bell gets the fixed text for the refusal's code, never
-			// the refusal's message, which can name server paths.
-			execCase(t, base().WithRemediationUnavailable(kensa.KensaStoreUnavailable, stableMessage+" "+sentinel),
-				"Remediation did not start: "+stableMessage+". No host change was made.")
-		})
-
 		rollbackCase := func(t *testing.T, exec func(*emitRecorder) *kensa.Executor, wantReason string, detailInJob bool) {
 			t.Helper()
 			actor := uuid.New()
@@ -189,12 +216,6 @@ func TestRemediationWorker_NotificationsCarryStableTextOnly(t *testing.T) {
 			}
 		}
 
-		t.Run("rollback_did_not_start", func(t *testing.T) {
-			rollbackCase(t, func(rec *emitRecorder) *kensa.Executor {
-				return kensa.NewExecutor(stubBridge{plain: []byte("x")}, rec.executorEmit()).
-					WithRemediationUnavailable(kensa.KensaStoreUnavailable, stableMessage+" "+sentinel)
-			}, "rollback did not start: "+stableMessage, false)
-		})
 		t.Run("rollback_failed_with_detail", func(t *testing.T) {
 			rollbackCase(t, withRollback(func(ctx context.Context, h uuid.UUID, txn uuid.UUID) (*kensa.RollbackRunResult, kensa.FailureReason, error) {
 				return &kensa.RollbackRunResult{Status: "failed", Err: sentinel}, "", nil
@@ -209,87 +230,6 @@ func TestRemediationWorker_NotificationsCarryStableTextOnly(t *testing.T) {
 			rollbackCase(t, withRollback(func(ctx context.Context, h uuid.UUID, txn uuid.UUID) (*kensa.RollbackRunResult, kensa.FailureReason, error) {
 				return nil, kensa.ReasonKensaError, errors.New(sentinel)
 			}), rollbackNot, false)
-		})
-	})
-}
-
-// @ac AC-27
-// AC-27, refusals: an evidence-key refusal's message names the server's key
-// path. The bell, read by every remediation:execute holder, gets the fixed
-// text for the refusal's code without the path; the request's review note
-// (execute) and the job's last_error (rollback) keep the full message for
-// the operator who fixes it.
-func TestRemediationWorker_RefusalNotificationOmitsKeyPath(t *testing.T) {
-	t.Run("api-remediation/AC-27", func(t *testing.T) {
-		const keyPath = "/srv/SENTINEL-server-key-dir/evidence.key"
-		kerr := &kensa.EvidenceKeyError{Code: kensa.EvidenceKeyMissing, Path: keyPath}
-		message := kerr.Message()
-		if !strings.Contains(message, keyPath) {
-			t.Fatalf("precondition: the refusal message %q does not name the key path", message)
-		}
-		const notice = "the Kensa evidence signing key does not exist"
-
-		bell := func(t *testing.T, pool *pgxpool.Pool, wantReason string) {
-			t.Helper()
-			got := storedNotifications(t, pool)
-			if len(got) != 1 {
-				t.Fatalf("notification rows = %d, want 1: %q", len(got), got)
-			}
-			if strings.Contains(got[0], "SENTINEL-server-key-dir") {
-				t.Errorf("the stored notification names the server key path: %q", got[0])
-			}
-			want := notifyGuidance + " Reason: " + wantReason
-			if body := got[0][strings.Index(got[0], "\n")+1:]; body != want {
-				t.Errorf("body = %q, want %q", body, want)
-			}
-		}
-
-		t.Run("execute", func(t *testing.T) {
-			pool := freshPool(t)
-			notifyRecipient(t, pool)
-			hostID := seedHost(t, pool, seedUser(t, pool))
-			rec := &emitRecorder{}
-			svc := recordingSvc(pool, rec)
-			reqID := seedApprovedRequest(t, pool, svc, hostID, "audit-sudo-log")
-			key := remediationKey(t)
-			rw := NewRemediationWorker(RemediationConfig{
-				Pool: pool, Service: svc, QueueKey: key, Emit: rec.Emit(),
-				Governance: notifyfeed.NewGovernanceProjector(notifyfeed.NewStore(pool)),
-				Executor: kensa.NewExecutor(stubBridge{plain: []byte("x")}, nil).
-					WithRemediationUnavailable(kerr.Code, message),
-				Writer: transactionlog.NewWriter(pool, rec.writerEmit()),
-			})
-			enqueueRemediationJob(t, pool, key, reqID, hostID, "audit-sudo-log")
-			processOne(t, pool, rw)
-			bell(t, pool, "Remediation did not start: "+notice+". No host change was made.")
-			var note string
-			if err := pool.QueryRow(context.Background(),
-				`SELECT coalesce(review_note, '') FROM remediation_requests WHERE id = $1`, reqID).Scan(&note); err != nil {
-				t.Fatalf("read review_note: %v", err)
-			}
-			if want := "Remediation did not start: " + message + ". No host change was made."; note != want {
-				t.Errorf("review_note = %q, want the full message %q", note, want)
-			}
-		})
-
-		t.Run("rollback", func(t *testing.T) {
-			rec, reqID, pool := runExecute(t, "committed", uuid.New())
-			notifyRecipient(t, pool)
-			hostID, rid := requestHostAndRule(t, pool, reqID)
-			key := remediationKey(t)
-			rw := NewRemediationWorker(RemediationConfig{
-				Pool: pool, Service: recordingSvc(pool, rec), QueueKey: key, Emit: rec.Emit(),
-				Governance: notifyfeed.NewGovernanceProjector(notifyfeed.NewStore(pool)),
-				Executor: kensa.NewExecutor(stubBridge{plain: []byte("x")}, rec.executorEmit()).
-					WithRemediationUnavailable(kerr.Code, message),
-				Writer: transactionlog.NewWriter(pool, rec.writerEmit()),
-			})
-			jobID := enqueueRollbackJob(t, pool, key, reqID, hostID, rid)
-			processOne(t, pool, rw)
-			bell(t, pool, "rollback did not start: "+notice)
-			if le, want := jobLastError(t, pool, jobID), "rollback did not start: "+message; le != want {
-				t.Errorf("job last_error = %q, want the full message %q", le, want)
-			}
 		})
 	})
 }

@@ -54,7 +54,7 @@ func NewRuleCatalogFromRules(rules []*kensaapi.Rule) *RuleCatalog {
 
 // NewRuleCatalog loads the rule corpus from rulesDir (empty selects
 // the kensa-rules package default path) and builds the catalog. Same
-// loader the production ScanFunc uses.
+// loader the production LegacyScanFunc uses.
 func NewRuleCatalog(rulesDir string) (*RuleCatalog, error) {
 	rules, err := pkgkensa.LoadRules(rulesDir, nil, nil)
 	if err != nil {

@@ -46,6 +46,7 @@ import (
 	"github.com/Hanalyx/openwatch/internal/queue"
 	"github.com/Hanalyx/openwatch/internal/scanresult"
 	"github.com/Hanalyx/openwatch/internal/scanruns"
+	"github.com/Hanalyx/openwatch/internal/scanterminal"
 	"github.com/Hanalyx/openwatch/internal/scheduler"
 	"github.com/Hanalyx/openwatch/internal/transactionlog"
 )
@@ -76,6 +77,9 @@ const tickJitter = 5 * time.Second
 // ScanWorker is the production worker. One per process. Constructed at
 // boot in cmd/openwatch/worker.go via NewScanWorker; held until SIGTERM.
 type ScanWorker struct {
+	reads       *kensa.ReadCoordinator
+	terminal    *scanterminal.Store
+	signal      func(context.Context, scanterminal.Signal)
 	pool        *pgxpool.Pool
 	executor    *kensa.Executor
 	writer      *transactionlog.Writer
@@ -218,6 +222,16 @@ func NewScanWorker(cfg Config) *ScanWorker {
 // in-flight job is allowed to finish (the executor owns its per-scan
 // timeout), its result is applied, then Run returns.
 func (w *ScanWorker) Run(ctx context.Context) error {
+	var supervisor *ReadSupervisor
+	if w.reads != nil || w.remProc.UsesProtectedMutation() {
+		var err error
+		supervisor, err = NewReadSupervisor(ctx, 30*time.Second)
+		if err != nil {
+			return err
+		}
+		defer supervisor.Join()
+		ctx = supervisor.DequeueContext()
+	}
 	nextTick := w.clock().Add(tickWindowedInterval())
 
 	for {
@@ -236,6 +250,16 @@ func (w *ScanWorker) Run(ctx context.Context) error {
 			nextTick = now.Add(tickWindowedInterval())
 		}
 
+		if w.terminal != nil {
+			if _, err := w.terminal.RetireOne(ctx); err != nil && ctx.Err() == nil {
+				warnRetireIncomplete(ctx, err)
+			}
+		}
+		if w.remProc.UsesProtectedMutation() {
+			if _, err := w.remProc.mutationStore.ReconcileUnknown(ctx, 10); err != nil && ctx.Err() == nil {
+				warnReconcileIncomplete(ctx, err)
+			}
+		}
 		// Dequeue with parent ctx — SIGTERM cancels new claims here.
 		job, jobCtx, err := queue.Dequeue(ctx, w.pool)
 		if err != nil {
@@ -262,14 +286,36 @@ func (w *ScanWorker) Run(ctx context.Context) error {
 			continue
 		}
 
+		var scope *JobReadScope
+		if job.JobType == ScanJobType && supervisor != nil {
+			scope, err = supervisor.Claim(jobCtx, job, w.ProtectedScanCeiling())
+			if err != nil {
+				return err
+			}
+		}
+		if job.JobType == RemediationJobType && supervisor != nil && w.remProc.UsesProtectedMutation() {
+			scope, err = supervisor.ClaimMutation(jobCtx, job, w.remProc.ProtectedMutationCeiling())
+			if err != nil {
+				return err
+			}
+		}
 		w.claimedCount.Add(1)
 		w.inFlightCount.Add(1)
 		// processJob uses jobCtx (fresh, decoupled from parent ctx)
 		// so SIGTERM does NOT abort the in-flight scan. The executor's
 		// per-scan timeout is the bound on how long this takes.
-		w.ProcessJob(jobCtx, job)
+		if scope != nil && scope.MutationBudget() != nil {
+			w.remProc.ProcessMutation(scope, job)
+			w.completedCount.Add(1)
+		} else if scope != nil {
+			w.ProcessScan(scope, job)
+		} else {
+			w.ProcessJob(jobCtx, job)
+		}
 		w.inFlightCount.Add(-1)
-		w.completedCount.Add(1)
+		if scope == nil {
+			w.completedCount.Add(1)
+		}
 	}
 }
 
@@ -277,6 +323,10 @@ func (w *ScanWorker) Run(ctx context.Context) error {
 // rogue scan does not take down the worker; emits a typed audit on the
 // panic path.
 func (w *ScanWorker) ProcessJob(ctx context.Context, j *queue.Job) {
+	if w.reads != nil && j != nil && j.JobType == ScanJobType {
+		slog.ErrorContext(ctx, "protected scan requires its runner-owned scope", "scan_id", j.ID)
+		return
+	}
 	defer func() {
 		if r := recover(); r != nil {
 			slog.ErrorContext(ctx, "worker panic during scan",

@@ -2570,6 +2570,10 @@ paths:
         a scan does when the host is unreachable. It is not cached: a plan
         describes the host as it is now, and a stale preview is worse than none.
 
+        Failure detail includes a closed reason, read_kind preview and coverage
+        state. It never includes credentials, native owner identity or blocking
+        submission identifiers. A refusal is not a successful empty plan.
+
         Free core, like the single-rule fix it previews. RBAC:
         remediation:read. Spec api-remediation.
       x-required-permission: remediation:read
@@ -2594,15 +2598,25 @@ paths:
           content:
             application/json:
               schema: {$ref: '#/components/schemas/ErrorEnvelope'}
+        '409':
+          description: Protected preview refused by account policy or admission
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ErrorEnvelope'}
+        '504':
+          description: The original preview operation deadline expired
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ErrorEnvelope'}
         '502':
           description: |
             The host could not be planned against (unreachable, auth, or sudo).
-            The body names which.
+            The body carries a closed safe reason without raw engine output.
           content:
             application/json:
               schema: {$ref: '#/components/schemas/ErrorEnvelope'}
         '503':
-          description: Planning is unavailable because the Kensa rule corpus is not loaded or the Kensa engine could not start. The body names which.
+          description: Protection, credentials, recording or the pinned Kensa corpus is unavailable
           content:
             application/json:
               schema: {$ref: '#/components/schemas/ErrorEnvelope'}
@@ -2781,7 +2795,12 @@ paths:
             application/json:
               schema: {$ref: '#/components/schemas/ErrorEnvelope'}
         '409':
-          description: Request is not in the executed state
+          description: |
+            remediation.wrong_state when the request is not executed or staged;
+            remediation.rollback_unavailable when it is, but OpenWatch holds no
+            protected record of the change it can roll back (the request's
+            rollback_available is false), such as a change applied before
+            protected remediation. Neither is retryable.
           content:
             application/json:
               schema: {$ref: '#/components/schemas/ErrorEnvelope'}
@@ -5448,6 +5467,7 @@ components:
       type: object
       required: [id, hostname, ip_address, port, environment]
       properties:
+        observation_attempts: {$ref: '#/components/schemas/ObservationAttempts'}
         id:           {type: string, format: uuid}
         hostname:     {type: string}
         ip_address:   {type: string}
@@ -5482,10 +5502,59 @@ components:
 
     # Per-host enrichment (spec api-hosts v1.1.0 C-05).
     # Populated on GET /hosts/{id} when host_liveness has a row for the host.
+    ObservationProvenance:
+      type: object
+      required: [operation_id, host_id, host_revision, hostname, endpoint, port, generation, captured_at]
+      properties:
+        operation_id: {type: string, format: uuid}
+        host_id: {type: string, format: uuid}
+        credential_id: {type: string, format: uuid}
+        host_revision: {type: integer, format: int64}
+        credential_revision: {type: integer, format: int64}
+        hostname: {type: string}
+        endpoint: {type: string}
+        port: {type: integer}
+        username: {type: string}
+        generation: {type: integer, format: int64, minimum: 0}
+        captured_at: {type: string, format: date-time}
+
+    FieldObservationStatus:
+      type: object
+      required: [evaluation, origin_status, attempt_origin_status]
+      properties:
+        evaluation: {type: string, enum: [evaluated, not_evaluated, unknown]}
+        origin_status: {type: string, enum: [current, origin_changed, unknown]}
+        attempt_origin_status: {type: string, enum: [current, origin_changed, unknown]}
+        reason: {type: string}
+        attempt_at: {type: string, format: date-time, nullable: true}
+        observed_at: {type: string, format: date-time, nullable: true}
+        generation: {type: integer, format: int64, minimum: 0}
+        attempt_origin: {$ref: '#/components/schemas/ObservationProvenance'}
+        value_origin: {$ref: '#/components/schemas/ObservationProvenance'}
+
+    ObservationAttempts:
+      type: object
+      additionalProperties: {$ref: '#/components/schemas/FieldObservationStatus'}
+      description: Per-field attempt and value attribution. Missing values remain unknown.
+
+    ObservationStatus:
+      type: object
+      required: [evaluation, origin_status]
+      properties:
+        evaluation: {type: string, enum: [evaluated, not_evaluated, unknown]}
+        origin_status: {type: string, enum: [current, origin_changed, unknown]}
+        reason: {type: string}
+        attempt_at: {type: string, format: date-time, nullable: true}
+        observed_at: {type: string, format: date-time, nullable: true}
+        generation: {type: integer, format: int64, minimum: 0}
+        value: {type: boolean, nullable: true}
+
     HostLiveness:
       type: object
       required: [reachability_status]
       properties:
+        observation_attempts: {$ref: '#/components/schemas/ObservationAttempts'}
+        privilege_observation: {$ref: '#/components/schemas/ObservationStatus'}
         reachability_status:
           type: string
           enum: [reachable, unreachable, unknown]
@@ -5519,6 +5588,10 @@ components:
       type: object
       required: [id, host_id, check_time, monitoring_state]
       properties:
+        disposition: {type: string, enum: [applied, superseded, stale_origin, unknown]}
+        operation_id: {type: string, format: uuid, nullable: true}
+        generation: {type: integer, format: int64, minimum: 0}
+        privilege_observation: {$ref: '#/components/schemas/ObservationStatus'}
         id:                {type: integer, format: int64}
         host_id:           {type: string, format: uuid}
         check_time:        {type: string, format: date-time}
@@ -5868,6 +5941,7 @@ components:
       type: object
       required: [id, hostname, ip_address, port, environment]
       properties:
+        observation_attempts: {$ref: '#/components/schemas/ObservationAttempts'}
         id:           {type: string, format: uuid}
         hostname:     {type: string}
         ip_address:   {type: string}
@@ -6677,8 +6751,20 @@ components:
 
     RemediationRequest:
       type: object
-      required: [id, host_id, rule_id, status, requested_by, requested_at]
+      required: [id, host_id, rule_id, status, requested_by, requested_at, rollback_available]
       properties:
+        rollback_available:
+          type: boolean
+          description: |
+            True when the request is executed or staged and OpenWatch holds a
+            protected record of the change it can roll back. False for a
+            change applied before protected remediation, which OpenWatch
+            cannot roll back, and for any request that is not executed or
+            staged. A permanent property of the request's record: it does not
+            say whether reviewed mutation support is available now, which a
+            rollback reports separately as 503 remediation.unavailable.
+        protected_mutation:
+          $ref: '#/components/schemas/ProtectedMutationSummary'
         id:           {type: string, format: uuid}
         host_id:      {type: string, format: uuid}
         host_name:
@@ -6759,6 +6845,23 @@ components:
             order.
           type: array
           items: {$ref: '#/components/schemas/RemediationPreState'}
+
+    ProtectedMutationSummary:
+      type: object
+      additionalProperties: false
+      required: [version, kind, disposition, reason, origin_disposition, progress, unresolved]
+      properties:
+        version: {type: integer, enum: [1]}
+        kind: {type: string, enum: [apply, rollback]}
+        disposition:
+          type: string
+          enum: [queued, in_progress, completed, not_started, failed, progress_unknown, recording_unknown, not_recorded, restored, rollback_failed, stale_origin]
+        reason: {type: string}
+        origin_disposition:
+          type: string
+          enum: [not_applicable, current, account_changed, endpoint_changed]
+        progress: {type: string, enum: [not_started, reported, unknown]}
+        unresolved: {type: boolean}
 
     RemediationPlan:
       description: |
@@ -7243,6 +7346,26 @@ components:
         rules_fail:     {type: integer}
         rules_skipped:  {type: integer}
         rules_error:    {type: integer}
+        protected_read:
+          $ref: '#/components/schemas/ProtectedScanRead'
+
+    ProtectedScanRead:
+      type: object
+      description: Safe stored read summary. Absent means legacy unknown. Counts describe attempted work, not compliance outcomes.
+      additionalProperties: false
+      required: [version, coverage, commands, attempts, password_writes, supported, unsupported]
+      properties:
+        version: {type: integer, enum: [1]}
+        coverage: {type: string, enum: [complete, unavailable]}
+        reason: {type: string, description: Closed failure category; never raw engine text}
+        commands: {type: integer, format: int64, minimum: 0}
+        attempts: {type: integer, format: int64, minimum: 0}
+        password_writes: {type: integer, format: int64, minimum: 0}
+        supported: {type: integer, format: int64, minimum: 0}
+        unsupported: {type: integer, format: int64, minimum: 0}
+        corpus_pinned: {type: boolean, description: Whether the scanned rules are the pinned Kensa corpus. Absent for a scan recorded before this was kept.}
+        total_commands: {type: integer, format: int64, minimum: 0, description: Every command the scan's ledger chained.}
+        truncated_at: {type: integer, format: int64, minimum: 0, description: Present when the ledger stored only this many command records of total_commands.}
 
     ScanList:
       type: object
@@ -7646,7 +7769,7 @@ components:
       required: [scan_id, status, queued_at]
       properties:
         scan_id:   {type: string, format: uuid, description: scan_runs.id == queue job id == transactions.scan_id}
-        status:    {type: string, enum: [queued]}
+        status:    {type: string, enum: [queued], x-enum-varnames: [ScanRunQueuedStatusQueued]}
         queued_at: {type: string, format: date-time}
 
     HostSelectionScanRequest:
@@ -7717,6 +7840,7 @@ components:
       type: object
       required: [host_id, snapshot, collected_at]
       properties:
+        observation_attempts: {$ref: '#/components/schemas/ObservationAttempts'}
         host_id:      {type: string, format: uuid}
         snapshot:
           type: object
@@ -7814,7 +7938,7 @@ components:
         status:      {type: string, enum: [ok, stale]}
         observed_at: {type: string, format: date-time}
         attempt_at:  {type: string, format: date-time}
-        reason:      {type: string, enum: [denied, failed, timeout], description: 'Present only on stale entries: why the category was not re-observed this run'}
+        reason:      {type: string, enum: [denied, failed, timeout, partial, unknown, origin_changed, not_attempted, not_evaluated, blocked, paused, verifying, not_verifying, slot_busy, cooldown, allowance_used, recovery_required, no_profile, account_changed, protection_unavailable, host_key_refused, transport, canceled, auth_unsuccessful, unsupported_profile, not_recorded, method_not_offered, local_decrypt_failed, invalid_key, weak_key, execution_not_established, sudo_password_required, sudo_refused, admission_expired, policy_refused, unsupported_engine], description: 'Present only on stale entries: why the category was not re-observed this run'}
     CategoryFreshness:
       type: object
       additionalProperties: {$ref: '#/components/schemas/FreshnessEntry'}
@@ -7832,6 +7956,7 @@ components:
         Result of a Discovery run. Mirrors the host_system_info table
         column-for-column. Spec system-host-discovery.
       properties:
+        observation_attempts: {$ref: '#/components/schemas/ObservationAttempts'}
         host_id:             {type: string, format: uuid}
         # /etc/os-release
         os_name:             {type: string, nullable: true}

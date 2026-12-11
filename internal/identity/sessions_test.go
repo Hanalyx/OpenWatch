@@ -21,10 +21,8 @@ import (
 // freshPool returns a pool against a migrated DB with sessions/users empty.
 func freshPool(t *testing.T) *pgxpool.Pool {
 	t.Helper()
-	pool := dbtest.Pool(t)
-	ctx := context.Background()
+	pool := dbtest.FreshPool(t)
 	// Cascade clears sessions + refresh_tokens + mfa via FK ON DELETE CASCADE.
-	_, _ = pool.Exec(ctx, "TRUNCATE TABLE users CASCADE")
 	return pool
 }
 

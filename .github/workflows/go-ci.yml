@@ -411,8 +411,9 @@ jobs:
             echo "::error::package split does not close: internal/server must be exactly one package of $(printf '%s\n' "$ALL" | wc -l)"
             exit 1
           fi
+          # Keep adapter acceptance in this stream; production builds stay untagged.
           # shellcheck disable=SC2086
-          go test -race -json -timeout 900s -p 4 $OTHERS > /tmp/go-test.json
+          go test -tags=openwatch_adapter_fixture -race -json -timeout 900s -p 4 $OTHERS > /tmp/go-test.json
           EXIT1=$?
           [ "$EXIT1" -ne 0 ] && bash scripts/go-test-report.sh "every package except internal/server" /tmp/go-test.json
           echo "go test exit $EXIT1"
@@ -542,7 +543,7 @@ jobs:
         run: |
           set +e
           export OPENWATCH_KENSA_RULES_DIR="$(go list -m -f '{{.Dir}}' github.com/Hanalyx/kensa)/rules"
-          go test -race -json -timeout 1800s ./internal/server/ > /tmp/go-test-server.json
+          go test -tags=openwatch_adapter_fixture -race -json -timeout 1800s ./internal/server/ > /tmp/go-test-server.json
           EXIT2=$?
           [ "$EXIT2" -ne 0 ] && bash scripts/go-test-report.sh "internal/server" /tmp/go-test-server.json
           echo "go test exit $EXIT2"

@@ -3,6 +3,8 @@ package liveness
 import (
 	"errors"
 	"time"
+
+	"github.com/Hanalyx/openwatch/internal/connprofile"
 )
 
 // Status classifies a host's current reachability. Stored as TEXT with a
@@ -55,6 +57,8 @@ const (
 // evaluated: if ping fails we don't try SSH; if SSH fails we don't try
 // privilege. Per-layer fields stay zero when the layer wasn't attempted.
 type MultiLayerResult struct {
+	Hints           connprofile.Profile
+	PrivilegeReason string
 	// PingOK is true when ICMP Echo Request received a matching reply
 	// within the timeout. False on timeout, destination unreachable, or
 	// socket error.

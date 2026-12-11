@@ -128,6 +128,7 @@ func (h HeartbeatPulse) Timestamp() time.Time { return h.OccurredAt }
 // scan outcome. Carries the same payload shape as the audit event's
 // detail for symmetry.
 type DriftDetected struct {
+	Sequence     int64 // Zero denotes a legacy event without a protected scan sequence.
 	HostID       uuid.UUID
 	ScanID       uuid.UUID
 	OccurredAt   time.Time
@@ -254,6 +255,7 @@ func (s ScanStarted) Timestamp() time.Time { return s.StartedAt }
 // outcomes are persisted. Counts mirror the scan_runs row so SSE
 // consumers can update summaries without a round-trip.
 type ScanCompleted struct {
+	Sequence    int64 // Consumers invalidate current queries; this is not a current-state write.
 	ScanID      uuid.UUID
 	HostID      uuid.UUID
 	Pass        int

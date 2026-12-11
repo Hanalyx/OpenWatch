@@ -63,51 +63,23 @@ func (e errWrapped) Error() string { return "wrapped: " + e.err.Error() }
 func (e errWrapped) Unwrap() error { return e.err }
 
 // @ac AC-28
-// AC-28: probeFirewall reports WHY it found no firewall — "denied" when any
-// attempt shows a sudo-refusal signature, "failed" when the attempts fail
-// without one, and an empty reason on success.
-func TestProbeFirewall_ReasonOnNonObservation(t *testing.T) {
+func TestProtectedFirewallReasonOnNonObservation(t *testing.T) {
 	t.Run("system-host-discovery/AC-28", func(t *testing.T) {
-		cred := validHostCred()
-
-		// Denied: systemctl absent (127), sudo -n ufw status refused with a
-		// password-required signature. Policy off → no sudo -S fallback.
-		denyStub := newStubSSHTransport()
-		denyStub.SeedAll()
-		denyStub.FailCommand("sudo -n ufw status", "sudo: a password is required", 1)
-		denySess, _ := denyStub.Dial(testCtx(t), "host", 22, cred)
-		_, _, _, ok, reason := probeFirewall(testCtx(t), denySess, sudoFallbackConfig{cred: cred})
-		if ok {
-			t.Fatalf("denied case: ok=true, want false")
-		}
-		if reason != probe.OutcomeDenied {
-			t.Errorf("denied case: reason=%q, want %q", reason, probe.OutcomeDenied)
-		}
-
-		// Failed: no firewall tool present, every attempt returns 127 with no
-		// sudo signature → reason "failed", not a false "denied".
-		failStub := newStubSSHTransport()
-		failStub.SeedAll() // firewall left unseeded → 127, nil output
-		failSess, _ := failStub.Dial(testCtx(t), "host", 22, cred)
-		_, _, _, ok, reason = probeFirewall(testCtx(t), failSess, sudoFallbackConfig{cred: cred})
-		if ok {
-			t.Fatalf("failed case: ok=true, want false")
-		}
-		if reason != probe.OutcomeFailed {
-			t.Errorf("failed case: reason=%q, want %q", reason, probe.OutcomeFailed)
-		}
-
-		// Success: firewalld active via sudoless systemctl → empty reason.
-		okStub := newStubSSHTransport()
-		okStub.SeedAll()
-		okStub.outputs["systemctl is-active firewalld"] = stubResult{out: []byte("active\n"), exitCode: 0}
-		okSess, _ := okStub.Dial(testCtx(t), "host", 22, cred)
-		_, _, _, ok, reason = probeFirewall(testCtx(t), okSess, sudoFallbackConfig{cred: cred})
-		if !ok {
-			t.Fatalf("success case: ok=false, want true")
-		}
-		if reason != "" {
-			t.Errorf("success case: reason=%q, want empty", reason)
+		for _, success := range []bool{false, true} {
+			f, svc, commands := discoveryFixture(t, nil, nil)
+			commands.firewall = success
+			ctx := testCtx(t)
+			facts, err := svc.Discover(ctx, f.Host, claimLease(t, f.Pool, f.Host))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if success {
+				if !facts.Observed[CatFirewall] || facts.Attempts[CatFirewall] != "" {
+					t.Fatal("observed firewall has refusal")
+				}
+			} else if facts.Observed[CatFirewall] || facts.Attempts[CatFirewall] != "execution_not_established" {
+				t.Fatal("cached refusal inferred a result", facts.Attempts[CatFirewall])
+			}
 		}
 	})
 }

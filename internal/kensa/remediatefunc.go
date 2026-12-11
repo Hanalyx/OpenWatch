@@ -28,6 +28,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/Hanalyx/openwatch/internal/credential"
+	"github.com/Hanalyx/openwatch/internal/mutationresult"
 	owssh "github.com/Hanalyx/openwatch/internal/ssh"
 )
 
@@ -40,115 +41,12 @@ type RemediateFunc func(ctx context.Context, hostID uuid.UUID, ruleID string) (*
 // transaction id, using pre-state from the SQLite transaction log.
 type RollbackFunc func(ctx context.Context, hostID uuid.UUID, txnID uuid.UUID) (*RollbackRunResult, FailureReason, error)
 
-// RemediationRunResult is the OpenWatch-side view of a kensa
-// RemediationResult: one entry per transaction the engine ran for the rule.
-type RemediationRunResult struct {
-	HostID       uuid.UUID
-	RuleID       string
-	Transactions []RemediationTxn
-	StartedAt    time.Time
-	CompletedAt  time.Time
-}
-
-// RemediationTxn is one Kensa transaction outcome (committed / staged /
-// rolled_back / partially_applied / errored / recovered), with its signed
-// evidence captured for the remediation_transactions journal. Status is the raw
-// Kensa value; remediation.OutcomeOf maps it.
-type RemediationTxn struct {
-	TxnID    uuid.UUID
-	Status   string
-	Evidence json.RawMessage
-	// EnvelopeRaw is the serialized signed evidence envelope, nil when the
-	// transaction has none. The journal stores it unchanged beside the JSONB
-	// projection (spec system-remediation-evidence).
-	EnvelopeRaw json.RawMessage
-	Err         string
-	// HostUnchanged mirrors api.TransactionResult.HostUnchanged: true if and
-	// only if Kensa can prove the host is in its pre-transaction state.
-	HostUnchanged bool
-	// AlreadyCompliant mirrors api.TransactionResult.AlreadyCompliant: the
-	// rule's check passed BEFORE any apply, so nothing was changed. Kensa
-	// still reports Status=committed, which on its own is indistinguishable
-	// from a real remediation.
-	//
-	// SCOPE, from the field's godoc: this is meaningful on the REMEDIATION
-	// path only. Kensa leaves it false on the check-only entries in
-	// ScanResult.Transactions rather than extending that legacy overload, so
-	// "committed and not AlreadyCompliant" must NEVER be read as "the host was
-	// changed" against a scan result: every passing rule of a read-only check
-	// would satisfy it. mapTxns is called from the remediation path only.
-	AlreadyCompliant bool
-	// Steps is the per-phase journal Kensa returns. Until this existed the
-	// engine's own account of what it did was reduced to a step COUNT, so a
-	// failed remediation could report only "reverted, host unchanged" while
-	// the reason sat unread in StepResult.Detail.
-	Steps []RemediationStep
-	// PreStates is the captured pre-change state, one entry per step. This is
-	// the "what was captured" half of the transaction; the remediation_
-	// transactions.pre_state column has existed since migration 0037 and has
-	// never been written.
-	PreStates []RemediationPreState
-	// StartedAt and FinishedAt bound the transaction; CommittedAt is non-zero
-	// only for a committed one.
-	StartedAt   time.Time
-	FinishedAt  time.Time
-	CommittedAt time.Time
-}
-
-// RemediationStep is one phase of a Kensa transaction, as OpenWatch stores it.
-// Field-for-field from api.StepResult, whose Detail is documented as "suitable
-// for logs and UI" and is the answer to "why did this fail".
-type RemediationStep struct {
-	Index     int    `json:"index"`
-	Mechanism string `json:"mechanism"`
-	Detail    string `json:"detail,omitempty"`
-	Success   bool   `json:"success"`
-	// Capturable is false when this step's mechanism cannot record pre-state,
-	// which is what makes a rule non-rollbackable.
-	Capturable bool `json:"capturable"`
-	// Staged marks a reboot-deferred write: the persist layer changed but the
-	// running host has not, so a re-scan still reports the rule failing.
-	Staged bool `json:"staged"`
-	// Stranded marks a non-capturable step that succeeded before a later
-	// failure. Rollback does NOT reverse it, so an operator has to know.
-	Stranded bool `json:"stranded"`
-}
-
-// RemediationPreState is one step's captured pre-change state.
-//
-// Data is mechanism-specific and opaque to OpenWatch: each capturable handler
-// defines its own layout, and Kensa exposes no schema or display projection
-// for it. It is stored verbatim so the evidence is not lost, but rendering it
-// as "the prior config line" means either decoding per mechanism here, which
-// couples this repo to Kensa handler internals, or Kensa growing a
-// display-ready form.
-type RemediationPreState struct {
-	Index      int            `json:"index"`
-	Mechanism  string         `json:"mechanism"`
-	Capturable bool           `json:"capturable"`
-	Data       map[string]any `json:"data,omitempty"`
-	// Summary is Kensa's one-line rendering of Data, from the handler that
-	// captured it. Persisted rather than derived on read because the capture
-	// is rendered in the browser, which cannot call into Kensa.
-	//
-	// Not evidence and not stable: Kensa states plainly that describer output
-	// is not semver-frozen, not parseable, and may change in any release
-	// including a patch. Data stays the authoritative capture. That is why
-	// remediation_transactions.kensa_version exists, so a corrected describer
-	// can be re-run over exactly the rows it affects.
-	//
-	// Elided by construction, not scrubbed: no file body reaches it at any
-	// length, and a credential named inside a config line is redacted. It is
-	// not a secret scanner, so treat it as operator-visible text.
-	Summary string `json:"summary,omitempty"`
-}
-
-// RollbackRunResult is the OpenWatch-side view of a kensa RollbackResult.
-type RollbackRunResult struct {
-	Status   string // rolled_back | partially_restored | failed
-	Evidence json.RawMessage
-	Err      string
-}
+// Pure evidence types retain the legacy names for existing callers.
+type RemediationRunResult = mutationresult.ApplyResult
+type RemediationTxn = mutationresult.Transaction
+type RemediationStep = mutationresult.Step
+type RemediationPreState = mutationresult.PreState
+type RollbackRunResult = mutationresult.RollbackResult
 
 // remediateService is the slice of kensa's surface the remediation closures
 // consume; the embedded *api.Kensa on pkg/kensa.Service satisfies it.
@@ -175,56 +73,20 @@ type RemediateFuncDeps struct {
 	StorePath string
 }
 
-// RemediationWiring is what serve and the standalone worker get from
-// NewProductionRemediation (system-kensa-evidence-key C-03, C-04).
-type RemediationWiring struct {
-	// Remediate and Rollback are nil when UnavailableCode is set.
-	Remediate RemediateFunc
-	Rollback  RollbackFunc
-	// Plan is the read-only preview; nil when PlanUnavailableCode is set.
-	Plan PlanFunc
-	// Key is the evidence signing key Kensa signs with, when wired.
-	Key EvidenceKey
-
-	// UnavailableCode and UnavailableMessage are the stable refusal for
-	// apply and rollback; UnavailableDetail is the underlying error, for
-	// logs only.
-	UnavailableCode, UnavailableMessage, UnavailableDetail string
-	// PlanUnavailableCode is kensa.RuleCorpusUnavailable or
-	// kensa.EngineUnavailable when Plan is nil.
-	PlanUnavailableCode string
-}
-
-// ServiceUnavailableCode is UnavailableCode when Kensa's remediation service
-// itself did not start (its store would not open, or its engine could not
-// start), and "" otherwise. serve reports degraded readiness for it
-// (api-health AC-07); a missing rule corpus or an unusable evidence key
-// keeps its own refusal without it.
-func (w RemediationWiring) ServiceUnavailableCode() string {
-	switch w.UnavailableCode {
-	case KensaStoreUnavailable, EngineUnavailable:
-		return w.UnavailableCode
-	}
-	return ""
-}
-
-// NewProductionRemediation composes the apply-enabled Kensa service for
-// remediation, rollback and plan preview.
+// NewProductionRemediateFunc loads the rule corpus and composes the full Kensa
+// service over our credential-resolved, APPLY-enabled TransportFactory,
+// returning the remediate + rollback closures the worker binds and the plan
+// closure the API serves.
 //
-// Apply and rollback are composed only with a usable evidence signing key
-// (ComposeWithEvidenceKey), so Kensa never signs evidence with a key pair it
-// generates. When only the key fails, the plan preview is composed on its
-// own, without KENSA_SIGNING_KEY: planning never signs, and an operator can
-// still preview a fix while apply and rollback are refused with the key's
-// stable code. A missing rule corpus or an engine that cannot start refuses
-// all three with their own codes.
-func NewProductionRemediation(ctx context.Context, deps RemediateFuncDeps, keyFile, publicKeyDir string) RemediationWiring {
+// The plan closure shares this composition rather than getting its own. It is
+// read-only, so it does not need the apply-enabled transport, but capture reads
+// root-owned state and therefore needs the same credential resolution and sudo
+// policy. One composition with three closures beats two services that must be
+// kept in agreement about how to reach a host.
+func NewProductionRemediateFunc(ctx context.Context, deps RemediateFuncDeps) (RemediateFunc, RollbackFunc, LegacyPlanFunc, error) {
 	rules, err := pkgkensa.LoadRules(deps.RulesDir, nil, nil)
 	if err != nil {
-		return RemediationWiring{
-			UnavailableCode: RuleCorpusUnavailable, UnavailableMessage: RuleCorpusUnavailableMessage,
-			UnavailableDetail: "load rule corpus: " + err.Error(), PlanUnavailableCode: RuleCorpusUnavailable,
-		}
+		return nil, nil, nil, fmt.Errorf("kensa: load rule corpus: %w", err)
 	}
 	corpus := &corpusCache{rules: rules, dir: deps.RulesDir}
 	factory := &TransportFactory{
@@ -237,85 +99,12 @@ func NewProductionRemediation(ctx context.Context, deps RemediateFuncDeps, keyFi
 		// control-channel-sensitive (apply) operations.
 		Apply: true,
 	}
-
-	var svc *pkgkensa.Service
-	var composeErr error
-	key, err := ComposeWithEvidenceKey(keyFile, publicKeyDir, func() error {
-		s, err := pkgkensa.DefaultWithTransportFactory(ctx, deps.StorePath, factory)
-		if err != nil {
-			composeErr = err
-			return err
-		}
-		svc = s
-		return nil
-	})
-	if err == nil {
-		return RemediationWiring{
-			Remediate: makeRemediate(deps, corpus, svc),
-			Rollback:  makeRollback(deps, svc),
-			Plan:      makePlan(deps, corpus, svc),
-			Key:       key,
-		}
-	}
-	if composeErr != nil {
-		return composeFailure(composeErr, deps.StorePath)
-	}
-	var kerr *EvidenceKeyError
-	if !errors.As(err, &kerr) {
-		return composeFailure(err, deps.StorePath)
-	}
-	out := RemediationWiring{UnavailableCode: kerr.Code, UnavailableMessage: kerr.Message(), UnavailableDetail: kerr.Detail}
-	// Preview only: a read-only composition for the plan closure. With
-	// KENSA_SIGNING_KEY empty, Kensa v0.12.0 still creates a signer inside
-	// it (a generated key pair), but OpenWatch keeps only the plan closure,
-	// and planning never signs evidence. The operator's KENSA_SIGNING_KEY is
-	// put back afterwards.
-	restore := setEnvFor(KensaSigningKeyEnv, "")
-	preview, err := pkgkensa.DefaultWithTransportFactory(ctx, deps.StorePath, factory)
-	restore()
+	svc, err := pkgkensa.DefaultWithTransportFactory(ctx, deps.StorePath, factory)
 	if err != nil {
-		out.PlanUnavailableCode = EngineUnavailable
-		out.UnavailableDetail += "; plan preview: " + err.Error()
-		return out
+		return nil, nil, nil, fmt.Errorf("kensa: compose remediation service: %w", err)
 	}
-	out.Plan = makePlan(deps, corpus, preview)
-	return out
-}
-
-// kensaStoreOpenPrefix is how Kensa's pkg/kensa wraps every failure to
-// open its remediation store: github.com/Hanalyx/kensa v0.12.0
-// pkg/kensa/kensa.go:257, in defaultService,
-// `return nil, fmt.Errorf("kensa: open store: %w", err)`, the same text
-// from v0.1.1 through v0.13.0. Kensa's store package is internal and
-// returns no typed error, so this wrap is the only signal OpenWatch can
-// read. A Kensa that rewords it fails
-// TestNewProductionRemediation_StoreThatWillNotOpen; at run time such a
-// failure falls back to engine_unavailable, still a stable code. Switch to
-// errors.Is once Kensa exports a typed store-open error (features/KN-OW-209).
-const kensaStoreOpenPrefix = "kensa: open store: "
-
-// composeFailure is the wiring for a Kensa service that could not be
-// composed. It is the only place a store failure is classified, on err
-// exactly as pkg/kensa returned it: OpenWatch adds no wrapping before this
-// call, and an error OpenWatch wrapped does not match the prefix, so it
-// stays the engine's. A store that will not open gets
-// kensa_store_unavailable, whose fixed message names the runbook; anything
-// else is an engine that could not start. Either way Kensa's text goes only
-// to UnavailableDetail, which the boot log reads (api-remediation AC-28,
-// system-kensa-evidence-key C-04). Planning composes the same service, so
-// the preview reports the engine in both cases.
-func composeFailure(err error, storePath string) RemediationWiring {
-	if strings.HasPrefix(err.Error(), kensaStoreOpenPrefix) {
-		return RemediationWiring{
-			UnavailableCode: KensaStoreUnavailable, UnavailableMessage: KensaStoreUnavailableMessage,
-			UnavailableDetail:   "open Kensa remediation store " + storePath + ": " + err.Error(),
-			PlanUnavailableCode: EngineUnavailable,
-		}
-	}
-	return RemediationWiring{
-		UnavailableCode: EngineUnavailable, UnavailableMessage: EngineUnavailableMessage,
-		UnavailableDetail: "compose remediation service: " + err.Error(), PlanUnavailableCode: EngineUnavailable,
-	}
+	return makeRemediate(deps, corpus, svc), makeRollback(deps, svc),
+		makePlan(deps, corpus, svc), nil
 }
 
 func makeRemediate(deps RemediateFuncDeps, corpus *corpusCache, svc remediateService) RemediateFunc {
@@ -330,13 +119,20 @@ func makeRemediate(deps RemediateFuncDeps, corpus *corpusCache, svc remediateSer
 		}
 		started := time.Now().UTC()
 		res, err := svc.Remediate(ctx, target.hostConfig(hostID), []*kensaapi.Rule{rule})
+		var out *RemediationRunResult
+		if res != nil {
+			out = NewRemediationRunResult(hostID, ruleID, started, time.Now().UTC(), res)
+		}
 		if err != nil {
 			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-				return nil, "", err
+				return out, "", err
 			}
-			return nil, classifyScanError(err), err
+			return out, classifyScanError(err), err
 		}
-		return NewRemediationRunResult(hostID, ruleID, started, time.Now().UTC(), res), "", nil
+		if out == nil {
+			return nil, ReasonKensaError, ErrKensaInternal
+		}
+		return out, "", nil
 	}
 }
 
@@ -363,22 +159,24 @@ func makeRollback(deps RemediateFuncDeps, svc remediateService) RollbackFunc {
 			return nil, ReasonKensaError, err
 		}
 		res, err := svc.Rollback(ctx, target.hostConfig(hostID), txnID)
+		var out *RollbackRunResult
+		if res != nil {
+			status := mutationresult.RollbackDisposition(res.Success, res.PartialRestore)
+			evidence, marshalErr := json.Marshal(res)
+			err = errors.Join(err, marshalErr)
+			out = &RollbackRunResult{Status: status, Evidence: evidence}
+			if !res.Success {
+				out.Err = res.Detail
+			}
+		}
 		if err != nil {
 			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-				return nil, "", err
+				return out, "", err
 			}
-			return nil, classifyScanError(err), err
+			return out, classifyScanError(err), err
 		}
-		status := "rolled_back"
-		if !res.Success {
-			status = "failed"
-		} else if res.PartialRestore {
-			status = "partially_restored"
-		}
-		ev, _ := json.Marshal(res)
-		out := &RollbackRunResult{Status: status, Evidence: ev}
-		if !res.Success {
-			out.Err = res.Detail
+		if out == nil {
+			return nil, ReasonKensaError, ErrKensaInternal
 		}
 		return out, "", nil
 	}

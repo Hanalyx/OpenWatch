@@ -870,7 +870,7 @@ var Metadata = map[Code]EventMeta{
 		Severity:    SeverityInfo,
 		Description: ``,
 		ActorTypes:  nil,
-		DetailKeys:  nil,
+		DetailKeys:  []string{"host_id", "policy_version", "scan_id"},
 	},
 	ScanCompleted: {
 		Code:        ScanCompleted,
@@ -878,7 +878,7 @@ var Metadata = map[Code]EventMeta{
 		Severity:    SeverityInfo,
 		Description: ``,
 		ActorTypes:  nil,
-		DetailKeys:  []string{"compliance_score", "failed", "passed", "skipped"},
+		DetailKeys:  []string{"compliance_score", "counts", "failed", "host_id", "passed", "policy_version", "reason", "scan_id", "skipped"},
 	},
 	ScanFailed: {
 		Code:        ScanFailed,
@@ -886,7 +886,7 @@ var Metadata = map[Code]EventMeta{
 		Severity:    SeverityError,
 		Description: ``,
 		ActorTypes:  nil,
-		DetailKeys:  []string{"error_code", "error_message"},
+		DetailKeys:  []string{"counts", "error_code", "error_message", "host_id", "policy_version", "reason", "scan_id"},
 	},
 	ScanCancelled: {
 		Code:        ScanCancelled,
@@ -1238,7 +1238,7 @@ var Metadata = map[Code]EventMeta{
 		Severity:    SeverityWarning,
 		Description: ``,
 		ActorTypes:  nil,
-		DetailKeys:  []string{"action", "dry_run", "host_id", "job_id", "outcome", "request_id", "rule_id", "status", "steps_failed", "steps_succeeded"},
+		DetailKeys:  []string{"action", "dry_run", "host_id", "job_id", "origin_disposition", "outcome", "reason", "reason_code", "request_id", "rule_id", "status", "steps_failed", "steps_succeeded"},
 	},
 	RemediationRolledBack: {
 		Code:        RemediationRolledBack,
@@ -1246,7 +1246,7 @@ var Metadata = map[Code]EventMeta{
 		Severity:    SeverityWarning,
 		Description: ``,
 		ActorTypes:  nil,
-		DetailKeys:  []string{"action", "host_id", "job_id", "outcome", "request_id", "rule_id", "status"},
+		DetailKeys:  []string{"action", "host_id", "job_id", "origin_disposition", "outcome", "reason", "reason_code", "request_id", "rule_id", "status"},
 	},
 	ReportGenerated: {
 		Code:        ReportGenerated,

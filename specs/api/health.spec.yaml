@@ -1,7 +1,11 @@
 spec:
   id: api-health
   title: HTTP health endpoint
-  version: "1.1.1"
+  # 1.2.0 (OW-96, merged with main 566c6580): OW-96 added its protection
+  # criterion as AC-07 while main added AC-07 for degraded remediation
+  # (OW-114, OW-OW-220). Main merged first and keeps AC-07; OW-96's is AC-08.
+  # AC-07 is restated for the protected path: serve's boot store check.
+  version: "1.2.0"
   status: approved
   tier: 3
 
@@ -14,12 +18,11 @@ spec:
       Returns 200 with {status, db_connected, version} when healthy; 503
       with the canonical error envelope when the service cannot serve
       traffic. v1.1.0 - when the service serves but remediation cannot run
-      because Kensa's remediation service did not start at boot (its
-      remediation store would not open, or its engine could not start), it
-      returns 200 with status "degraded": scans, reads and the UI still
-      work, so a probe keeps the service in rotation, and an operator can
-      see the fault. The cause is logged at boot, never put in this
-      anonymous body.
+      because Kensa's remediation store will not open (found by serve's
+      boot store check, 1.2.0), it returns 200 with status "degraded":
+      scans, reads and the UI still work, so a probe keeps the service in
+      rotation, and an operator can see the fault. The cause is logged,
+      never put in this anonymous body.
     related_specs:
       - system-correlation
       - system-http-server
@@ -37,7 +40,8 @@ spec:
         - Canonical error envelope on degraded
       excludes:
         - Authentication (anonymous by design)
-        - Deep dependency checks (DB only, plus the boot-time remediation availability of v1.1.0)
+        - Deep dependency checks (DB, credential protection, and the boot store check of AC-07)
+        - Per-account admission or proof checks
 
   constraints:
     - id: C-01
@@ -58,6 +62,17 @@ spec:
       enforcement: error
     - id: C-05
       description: DB ping timeout MUST be 2 seconds; longer = treat as unavailable
+      type: technical
+      enforcement: error
+
+    - id: C-06
+      description: >-
+        Serve must attach its credential-protection process. Missing or failed
+        startup, or a stopping process, returns the existing 503 error envelope
+        even with a reachable database. Read only sanitized in-memory lifecycle
+        readiness; do not expose owner details, key material or driver errors.
+        Health remains reachable and performs no protection writes. A 200 does
+        not authorize a particular account or replace Reserve or Fence.
       type: technical
       enforcement: error
 
@@ -104,21 +119,31 @@ spec:
 
     - id: AC-07
       description: >
-        v1.1.0 - When Kensa's remediation service did not start at boot,
-        GET /api/v1/health returns 200 with status "degraded", db_connected
-        true and a non-empty version. serve records the stable code
-        (Server.WithRemediationUnavailable with
-        RemediationWiring.ServiceUnavailableCode): kensa_store_unavailable or
-        engine_unavailable. A missing rule corpus or an unusable evidence key
-        records nothing, and a wired composition is healthy (AC-02). The body
-        carries no cause: not Kensa's text, not the store path, not the code.
-        v1.1.1 - also checked through serve itself, booted as a child process
-        with a usable evidence key: a Kensa store that will not open makes
-        the boot log record kensa_store_unavailable and health answer
-        "degraded" with no cause, no code and no key material, and leaves
-        the store as it was; a store that opens (Kensa creates it) is
-        healthy and the boot log names the loaded key's ID
-        (system-kensa-evidence-key C-03).
+        v1.1.0, restated in 1.2.0 for the protected path (OW-96) - when
+        Kensa's remediation store will not open, GET /api/v1/health returns
+        200 with status "degraded", db_connected true and a non-empty
+        version. The body carries no cause: not Kensa's text, not the store
+        path, not the code. The protected path composes Kensa only per
+        operation, so serve finds the store with a boot store check: once
+        per boot, in the background after the server is started, so a large
+        store never delays readiness, kensastore.Check reads a scratch copy
+        in the store's own directory (release-upgrade AC-14 makes it stop at
+        shutdown). Health reads healthy until the check finishes. A check
+        that fails, or finds transactions the linked Kensa's migration would
+        refuse, is repeated once 5 s later, because a copy taken while Kensa
+        writes the store can be torn; only when both fail does serve log
+        kensa_store_unavailable with the cause in its detail, and record the
+        code (Server.WithRemediationUnavailable, safe while serving). An
+        absent store is healthy and nothing is created. When the store's
+        directory has less free space than twice the store's files plus 64
+        MiB, the check is skipped with one WARN carrying sizes only, and
+        health stays healthy. Scratch copies are removed after a pass and
+        after a failure, and a scratch directory older than an hour, left by
+        a killed check, is removed at boot. An engine that would not start
+        for another reason is not detected at boot in v0.9: finding it needs
+        a composition, which the protected path makes only per operation,
+        and the refused operation reports it. A missing rule corpus or an
+        unusable evidence key records nothing, and health stays healthy.
       priority: high
       references_constraints: [C-01, C-02]
       inputs:
@@ -129,21 +154,55 @@ spec:
           store: {remediation_unavailable: kensa_store_unavailable}
           engine: {remediation_unavailable: engine_unavailable}
           cleared: {remediation_unavailable: ""}
+          set_while_serving: {writer: 50 clears then kensa_store_unavailable, concurrent with 20 GETs, race_detector: on}
+        boot_store_check:
+          function: kensaStoreBootCheck.run in cmd/openwatch, with kensastore.Check and a 10 ms retry
+          cases:
+            corrupt_store: {store: a file that is not a SQLite database}
+            absent_store: {store: no file, directory empty}
+            store_that_opens: {store: created by the linked Kensa}
+            space_guard: {store: 4096 bytes, free_space: 64 MiB}
+            fail_then_pass: {check: fails once, then passes}
+            interrupted: {check: reports transaction 0193a5c2-0000-7000-8000-000000000359 on 10.0.0.7}
+            canceled: {check: fails once, retry_after: 1h, context: canceled}
+            sweep: {entries: ["kensa-store-check-stale, a directory 2 h old", "kensa-store-check-fresh, a directory just made", "kensa-store-check-file, a file 2 h old", "other-old, a directory 2 h old"]}
+            no_store_path: {store: ""}
         serve_boot:
           process: openwatch serve, a child process of the test binary, on the package's test database at the binary's newest schema
           evidence_key: a usable Ed25519 key with its kept public key
+          wait: until serve's log shows the boot store check's outcome, then GET health
           cases:
-            corrupt_store: {store: a file that is not a SQLite database, status: degraded, boot_log_contains: kensa_store_unavailable, store_unchanged: true}
-            store_opens: {store: absent (Kensa creates it), status: healthy, boot_log_contains: "kensa evidence signing key loaded with the key's ID", store_created: SQLite file}
-          body_contains_any_of: {values: [the code, "kensa", "remediation.db", "store", "engine", the key's path, the key's ID, the private key's bytes], expected: false}
-          log_contains_private_key_bytes: false
-        wiring_codes:
-          function: kensa.RemediationWiring.ServiceUnavailableCode
-          unavailable_codes: [kensa_store_unavailable, engine_unavailable, rule_corpus_unavailable, evidence_key_missing, evidence_key_not_configured, evidence_public_key_missing, ""]
+            corrupt_store: {store: a file that is not a SQLite database}
+            no_store_yet: {store: absent}
+            unusable_key: {store: absent, evidence_key: the key file moved away for this boot}
+        replaces: '1.1.1 serve_boot store_opens case (Kensa creates the store at boot), and wiring_codes (kensa.RemediationWiring.ServiceUnavailableCode): the protected path composes Kensa per operation, so nothing at boot creates the store, and that wiring is gone'
       expected_output:
         status_code: 200
         db_connected: true
         version: non-empty
-        status: {nothing_recorded: healthy, store: degraded, engine: degraded, cleared: healthy}
+        status: {nothing_recorded: healthy, store: degraded, engine: degraded, cleared: healthy, set_while_serving: degraded once recorded, with no race}
         body_contains_any_of: {values: [the code, "kensa", "remediation.db", "store", "engine"], expected: false}
-        wiring_codes: {kensa_store_unavailable: kensa_store_unavailable, engine_unavailable: engine_unavailable, others: ""}
+        boot_store_check:
+          corrupt_store: {recorded: [kensa_store_unavailable], checks: 2, log_contains: '"code":"kensa_store_unavailable"', store_unchanged: true, scratch_left: 0}
+          absent_store: {recorded: [], directory_entries: 0}
+          store_that_opens: {recorded: [], checks: 1, scratch_left: 0}
+          space_guard: {checks: 0, recorded: [], warn_lines: 1, warn_contains: ['"store_bytes":4096', '"free_bytes":67108864', '"need_bytes":67117056'], warn_contains_store_path: false}
+          fail_then_pass: {recorded: [], checks: 2}
+          interrupted: {recorded: [kensa_store_unavailable], log_contains: "0193a5c2-0000-7000-8000-000000000359 on 10.0.0.7"}
+          canceled: {returns_within: 5s, recorded: []}
+          sweep: {removed: [kensa-store-check-stale], kept: [kensa-store-check-fresh, kensa-store-check-file, other-old]}
+          no_store_path: {checks: 0, recorded: []}
+        serve_boot:
+          corrupt_store: {status: degraded, boot_log_contains: [kensa_store_unavailable, "kensa evidence signing key loaded with the key's ID"], store_unchanged: true, store_directory_entries: 1}
+          no_store_yet: {status: healthy, boot_log_contains: "kensa evidence signing key loaded with the key's ID", boot_log_contains_code: false, store_directory_entries: 0}
+          unusable_key: {status: healthy, boot_log_contains: ["remediation unavailable", evidence_key_missing]}
+          body_contains_any_of: {values: [the code, "kensa", "remediation.db", "store", "engine", the key's path, the key's ID, the private key's bytes], expected: false}
+          log_contains_private_key_bytes: false
+    - id: AC-08
+      description: >-
+        With a reachable database, absent or unavailable protection returns
+        anonymous 503 server.unavailable without sensitive details. A ready
+        process returns the existing 200 shape. Cancellation makes it degraded.
+        Health reads do not initialize keys, register owners or mutate history.
+      priority: critical
+      references_constraints: [C-02, C-06]

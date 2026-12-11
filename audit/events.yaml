@@ -604,12 +604,23 @@ events:
 
   - code: scan.started
     severity: info
+    detail_schema:
+      type: object
+      properties:
+        host_id: {type: string}
+        scan_id: {type: string}
+        policy_version: {type: string}
 
   - code: scan.completed
     severity: info
     detail_schema:
       type: object
       properties:
+        host_id: {type: string}
+        scan_id: {type: string}
+        policy_version: {type: string}
+        reason: {type: string}
+        counts: {type: object}
         compliance_score: {type: number}
         passed: {type: integer}
         failed: {type: integer}
@@ -620,6 +631,11 @@ events:
     detail_schema:
       type: object
       properties:
+        host_id: {type: string}
+        scan_id: {type: string}
+        policy_version: {type: string}
+        reason: {type: string}
+        counts: {type: object}
         error_code: {type: string}
         error_message: {type: string}
 
@@ -898,8 +914,13 @@ events:
         rule_id: {type: string}
         action: {type: string}
         job_id: {type: string}
-        outcome: {type: string, enum: [queued, executed, staged, reverted, not_applied, partially_applied, failed]}
+        outcome: {type: string, enum: [queued, executed, staged, reverted, not_applied, partially_applied, failed, completed, not_started, progress_unknown, not_recorded, stale_origin]}
         status: {type: string}
+        reason: {type: string}
+        origin_disposition: {type: string}
+        # The stable refusal code when the operation refused before any host
+        # contact (system-kensa-evidence-key C-05).
+        reason_code: {type: string}
 
   - code: remediation.rolled_back
     severity: warning
@@ -913,6 +934,11 @@ events:
         job_id: {type: string}
         outcome: {type: string}
         status: {type: string}
+        reason: {type: string}
+        origin_disposition: {type: string}
+        # The stable refusal code of a rollback that did not start
+        # (system-kensa-evidence-key C-06).
+        reason_code: {type: string}
 
   # =========================================================================
   # reports — generation + scheduled delivery

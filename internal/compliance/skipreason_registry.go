@@ -157,4 +157,24 @@ var SkipReasonRegistry = []SkipReasonReader{
 		Reason: "The only rendering reader. Falls back to the skip reason when a " +
 			"rule has no catalog description, and puts the result in a text node.",
 	},
+	{
+		Package: "internal/scanresult", File: "internal/scanresult/writer_with.go", Symbol: "Writer.PersistWith",
+		Use: UsePersist, FeedsScore: false,
+		Reason: "Stores skip prose in per-scan history within the supplied terminal transaction. It does not classify or score the text.",
+	},
+	{
+		Package: "internal/scanterminal", File: "internal/scanterminal/freeze_complete.go", Symbol: "freezeFinished",
+		Use: UsePersist, FeedsScore: false,
+		Reason: "Checks text encoding and binds the exact skip prose into the frozen receipt input. Scores use outcome status, not prose.",
+	},
+	{
+		Package: "internal/scanterminal", File: "internal/scanterminal/publication.go", Symbol: "Store.publish",
+		Use: UsePersist, FeedsScore: false,
+		Reason: "Copies frozen skip text to history and current-state writers in one terminal transaction. It never derives a score from the text.",
+	},
+	{
+		Package: "internal/transactionlog", File: "internal/transactionlog/writer_with.go", Symbol: "Writer.ApplyWith",
+		Use: UsePersist, FeedsScore: false,
+		Reason: "Carries skip prose into current state and change history within the supplied transaction. It does not interpret the explanation.",
+	},
 }

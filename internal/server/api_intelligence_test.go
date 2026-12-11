@@ -25,6 +25,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Hanalyx/openwatch/internal/db/dbtest"
+
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -270,6 +272,8 @@ func TestAPI_Intelligence_State_WithSnapshot_Returns200(t *testing.T) {
 			"packages":       map[string]any{"openssh": "9.0"},
 		}, collected)
 
+		seedAPIObservations(t, pool, hostID, "collector", true, "kernel_release", "packages")
+
 		req := asRole(t, "GET", srv+"/api/v1/intelligence/state/"+hostID.String(),
 			auth.RoleAdmin, nil)
 		resp, err := http.DefaultClient.Do(req)
@@ -303,8 +307,7 @@ func TestAPI_Intelligence_State_ExposesCategoryFreshness(t *testing.T) {
 		// Host WITH a stale-services freshness map.
 		staleHost := seedHostForIntel(t, pool)
 		seedIntelState(t, pool, staleHost, map[string]any{"kernel_release": "6.1.0"}, time.Now().UTC())
-		_, err := pool.Exec(context.Background(),
-			`UPDATE host_intelligence_state
+		_, err := dbtest.PolicyExec(context.Background(), pool, staleHost, `UPDATE host_intelligence_state
 			    SET category_freshness = jsonb_build_object(
 			          'services', jsonb_build_object(
 			            'status', 'stale',

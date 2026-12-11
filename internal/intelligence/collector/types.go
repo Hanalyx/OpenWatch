@@ -94,18 +94,6 @@ type Snapshot struct {
 	Attempts map[SnapCategory]string `json:"-"`
 }
 
-// recordFailure stamps the reason a category was not observed this cycle, via
-// the shared probe.ClassifyOutcome classifier. Safe with a nil Attempts map.
-// Note: several collector probes suppress stderr (2>/dev/null) or fall back to
-// a non-sudo path, so a sudo-refusal signature is often not visible — such
-// categories honestly classify as "failed" rather than a guessed "denied".
-func (s *Snapshot) recordFailure(cat SnapCategory, out []byte, err error) {
-	if s.Attempts == nil {
-		s.Attempts = make(map[SnapCategory]string, len(allSnapCategories))
-	}
-	s.Attempts[cat] = probe.ClassifyOutcome(out, err)
-}
-
 // SnapCategory groups Snapshot fields by the probe that collects them, so the
 // no-clobber merge can carry forward an unobserved category's prior value.
 type SnapCategory string

@@ -1,7 +1,7 @@
 spec:
   id: api-os-intelligence
   title: OS Intelligence read API
-  version: "1.1.0"
+  version: "1.2.0"
   status: approved
   tier: 2
 
@@ -79,6 +79,11 @@ spec:
       type: technical
       enforcement: error
 
+    - id: C-07
+      description: "Intelligence responses preserve per-field provenance and distinguish unobserved from genuinely empty values. Stale-origin facts cannot count as current fresh data."
+      type: security
+      enforcement: error
+
   acceptance_criteria:
     - id: AC-01
       description: 'GET /api/v1/intelligence/events with viewer role returns 200 with a paginated list. items[] is an array of IntelligenceEvent; pagination has at least the next_cursor field nullable'
@@ -124,3 +129,7 @@ spec:
       description: 'GET /api/v1/intelligence/state/{host_id} on a row whose category_freshness JSONB records a stale category returns 200 with a category_freshness object; the stale entry carries status="stale". A row with NULL category_freshness returns 200 with the field omitted'
       priority: high
       references_constraints: [C-06]
+    - id: AC-12
+      description: "Host/account edits before and after save preserve attribution; shadow, config path and reboot partials retain ages and unknown status. No stale fact or missing read improves current health."
+      priority: critical
+      references_constraints: [C-07]

@@ -252,7 +252,9 @@ func TestEvidence_HistoricalV1Row(t *testing.T) {
 		pool, sqlDB := freshDBAt(t, 68)
 		svc := NewService(pool, fakeEmitter(&[]emitCall{}))
 		v := vectors(t)["v1/integer"]
-		reqID := executingRequest(t, pool, svc, "ev-ac03")
+		// The service's request columns include later migrations, so seed
+		// the request with SQL that schema 68 accepts.
+		reqID := executingRequestAtSchema(t, pool, "ev-ac03")
 		// The journal INSERT as RecordExecution issued it at migration 0068.
 		if _, err := pool.Exec(ctx, `
 			INSERT INTO remediation_transactions
@@ -1038,7 +1040,8 @@ func TestEvidence_LegacyV1NegativeZeroFailsVerification(t *testing.T) {
 			t.Fatalf("fixture spells the number %q, want -0", got)
 		}
 		wantVerifies(t, "original envelope", v.Envelope, v, "v1")
-		reqID := executingRequest(t, pool, svc, "ev-ac19")
+		// Seed with SQL that schema 68 accepts (see TestEvidence_HistoricalV1Row).
+		reqID := executingRequestAtSchema(t, pool, "ev-ac19")
 		if _, err := pool.Exec(ctx, `
 			INSERT INTO remediation_transactions
 				(id, request_id, ordinal, rule_id, kensa_txn_id,

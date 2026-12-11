@@ -1,7 +1,11 @@
 spec:
   id: api-remediation
   title: Remediation governance - request/approve lifecycle, projected lift, and queued single-rule execute/rollback (OpenWatch Core, free)
-  version: "1.11.0"
+  # 1.15.0 (OW-96, merged with main 566c6580): main's AC-25 to AC-28
+  # (OW-114, 1.11.0) sit before OW-96's AC-29 to AC-38, which were numbered
+  # after them. AC-28 is restated for the protected path, which composes its
+  # engine per operation, and AC-25 and AC-27 gain their protected-path cases.
+  version: "1.15.0"
   status: approved
   tier: 1
 
@@ -112,7 +116,7 @@ spec:
       type: security
       enforcement: error
     - id: C-06
-      description: 'Execute/rollback are FREE core (Tier A), NOT license-gated. :execute requires remediation:execute; the request must be in approved state (409 otherwise); the handler enqueues an HMAC-signed remediation job (signed with the same queue key as scans, domain-separated) and returns 202. :rollback requires remediation:rollback; the request must be in executed state (409 otherwise); it enqueues a rollback job and returns 202. A caller lacking the permission is 403 (RBAC). :dry-run requires remediation:execute and returns 501 (unbuilt), no license gate. No remediation act endpoint returns 402.'
+      description: 'Execute/rollback are FREE core (Tier A), NOT license-gated. :execute requires remediation:execute; the request must be in approved state (409 otherwise); the handler enqueues an HMAC-signed remediation job (signed with the same queue key as scans, domain-separated) and returns 202. :rollback requires remediation:rollback; the request must be in executed state (409 otherwise); it enqueues a rollback job and returns 202. Repeating execute or rollback while its action is queued or running returns 202 with the same job; once that action has finished and may not be attempted again, the repeat is 409 remediation.already_finished with detail.outcome, never a 202 for a job that has ended. A rollback that ended not_started before host contact may be attempted again on the same handle (system-kensa-evidence-key C-06): the repeat creates the next attempt and returns 202 with its new job. A caller lacking the permission is 403 (RBAC). :dry-run requires remediation:execute and returns 501 (unbuilt), no license gate. No remediation act endpoint returns 402.'
       type: security
       enforcement: error
     - id: C-08
@@ -170,6 +174,36 @@ spec:
         queued. Work no user initiated is recorded with actor type system and
         no actor id. An actor is never invented: a nil id is the absence of a
         user, not a user.
+      type: technical
+      enforcement: error
+
+    - id: C-11
+      description: "Authenticated and licensed plan preview uses only protected capture for the selected rule. It cannot mutate through apply-capable backends. Established capture returns the real plan; missing or failed capture never becomes empty 200 success. Safe closed reasons map refusal to 409, unavailable to 503, genuine failure to 502 and operation timeout to 504. Do not expose raw errors, credentials, owner or blocking IDs. HTTP cancellation joins owned work before shared resource closure."
+      type: technical
+      enforcement: error
+
+    - id: C-12
+      description: "Error plus committed-looking partial result records evidence and authoritative failure. No executed/rolled_back success, rule pass or success event. Unknown empty journal uses may-have-changed copy. Finish(nil) cannot erase a captured semantic engine error after complete commands; a dropped or edited partial view changes no evidence."
+      type: technical
+      enforcement: error
+    - id: C-13
+      description: "Two workers/processes, duplicate signed jobs, panic, lost entry reply, missing result, queue reclaims and restart never invoke an entered engine twice. A receipt read cannot mint another permit."
+      type: technical
+      enforcement: error
+    - id: C-14
+      description: "Concurrent same-target rollbacks cannot both enter. Only the explicit request/host/rule target is used. Partial/error/raw rollback evidence remains. Zero reversible steps or failed restore never becomes rolled_back. Original apply journal is unchanged."
+      type: technical
+      enforcement: error
+    - id: C-15
+      description: "Every writer/affected-row failure rolls back the entire terminal bundle. Identical retry and lost commit acknowledgment resolve from exact input and stored decision; conflicting retry refuses and never calls engine. Stale account/endpoint after freeze retains history, suppresses projection and commits the exact stale decision; matching replay ignores later edits."
+      type: technical
+      enforcement: error
+    - id: C-16
+      description: "Grants, v2 HMAC fields, actor type, fixed target, atomic intent/queue/audit and duplicate behavior are checked. Legacy v1 and missing metadata cannot launch; existing settlements/proofs remain usable."
+      type: technical
+      enforcement: error
+    - id: C-17
+      description: "Actual stored summaries keep failed/unknown/not_recorded distinct. Cancellation cannot erase not_recorded. Existing NULL is unknown. Safe 409/503 and unchanged free-core grants leak no raw evidence, native owner, fingerprint or submission IDs. Stale disposition/primary and origin reasons come from the committed decision even when rollback keeps an older executed/staged lifecycle."
       type: technical
       enforcement: error
 
@@ -289,7 +323,7 @@ spec:
       expected_output:
         response: $expected
     - id: AC-06
-      description: 'Execute/rollback are FREE core: a caller WITH remediation:execute executing an approved request gets 202 and a remediation job is enqueued. A free-core request is auto-approved, so it executes directly with no separate approval step. A caller LACKING remediation:execute is 403; executing a non-approved (pending_approval) request is 409; rolling back (remediation:rollback) a request that is not rollback-eligible is 409 (eligibility is Status.RollbackEligible - executed OR staged - never a literal equality with executed; see AC-09). No remediation act endpoint returns 402. :dry-run returns 501. request/approve/reject and the GET reads return their normal status codes.'
+      description: 'Execute/rollback are FREE core: a caller WITH remediation:execute executing an approved request gets 202 and one v2 remediation action/job when the reviewed dependency and exact mutation catalog are available. With no admitted production variant or accepted dependency the endpoint returns safe 503 and enqueues nothing. A free-core request is auto-approved, so it executes directly with no separate approval step. A caller LACKING remediation:execute is 403; executing a non-approved (pending_approval) request is 409; rolling back (remediation:rollback) a request that is not rollback-eligible is 409 (eligibility is Status.RollbackEligible - executed OR staged - never a literal equality with executed; see AC-09). Restated from 1.11.0, where a repeat of a finished action replayed 202 with its ended job: a repeat while the action is queued or running is 202 with the same job, and a repeat of a finished action that may not be attempted again is 409 remediation.already_finished carrying detail.outcome. No remediation act endpoint returns 402. :dry-run returns 501. request/approve/reject and the GET reads return their normal status codes.'
       priority: critical
       references_constraints: [C-06]
       inputs:
@@ -301,13 +335,15 @@ spec:
           execute_pending: {caller: security_admin, request: "POST <id>:execute on a pending_approval request", expected: {status: 409}}
           execute_approved: {caller: security_admin, request: "POST <id>:execute on the auto-approved request", expected: {status: 202, body: {status: queued, job_id: non-empty}, remediation_jobs_enqueued: 1}}
           rollback_not_executed: {caller: security_admin, request: "POST <id>:rollback on a request that has not executed", expected: {status: 409}}
+          repeat_queued: {caller: security_admin, request: "the same :rollback again while its action is queued", expected: {status: 202, body: {status: queued, job_id: the same job}}}
+          repeat_finished: {caller: security_admin, request: "the same :rollback again after its action finished and may not be attempted again", expected: {status: 409, error_code: remediation.already_finished, detail: {outcome: the action's decision, action_id: non-empty, job_id: the ended job}}}
           dry_run: {caller: security_admin, request: "POST <id>:dry-run on an approved request", expected: {status: 501, error_code: remediation.not_implemented}}
           dry_run_as_viewer: {caller: viewer, request: "POST <id>:dry-run", expected: {status: 403}}
       expected_output:
         response: $expected
         status_402_returned: never
     - id: AC-07
-      description: 'Worker execution path: a queued remediation job with a valid HMAC drives an approved request approved -> executing -> executed when the executor returns a committed transaction, writes a remediation_transactions journal row (kensa_txn_id, phase_result=committed), and flips the rule to pass in host_rule_state (the compliance score moves). An errored transaction, or an executor error that is not a lost race for the host (a host-side failure), transitions the request to failed and writes no flip. A job whose payload HMAC does not verify is dead-lettered (queue.Fail) with scheduler.job.hmac_rejected and no executor invocation.'
+      description: 'Protected worker execution path: a queued v2 action with a verified HMAC, live bound claim and unique private entry permit drives an approved request approved -> executing -> executed only when the sealed engine result and error, complete command evidence and authoritative timely settlements establish success. It writes a remediation_transactions journal row (kensa_txn_id, phase_result=committed), and flips the rule to pass in host_rule_state (the compliance score moves). An errored transaction, or an executor error that is not a lost race for the host (a host-side failure), transitions the request to failed and writes no flip. A job whose payload HMAC does not verify is rejected under its lease with scheduler.job.hmac_rejected and no executor invocation.'
       priority: critical
       references_constraints: [C-08]
       inputs:
@@ -324,7 +360,8 @@ spec:
           host_side_failure:
             job: HMAC-signed with the worker's queue key, rule auditd-enabled
             executor: Kensa remediate stubbed to return reason kensa_error and an error
-            expected: {executor_calls: 1, request_status: failed, review_note: "Remediation did not complete. No host change was committed.", journal_rows: 0, host_rule_state_row: absent, job_status: completed}
+            expected: {executor_calls: 1, request_status: failed, review_note: "Remediation stopped after an engine failure. Host changes may have occurred.", journal_rows: 0, host_rule_state_row: absent, job_status: completed}
+            replaces: '#992 review_note "Remediation did not complete. No host change was committed.", which claims no change after an engine failure OpenWatch cannot see past'
           hmac_mismatch:
             job: signed with a different key, rule rule-z
             executor: Kensa remediate stubbed to return committed
@@ -332,7 +369,7 @@ spec:
       expected_output:
         result: $expected
     - id: AC-08
-      description: 'Per-host remediation serialization: HostHasExecuting(host) reports whether a request is in the executing state on the host; RevertToApproved(id) returns an executing request to approved (and is ErrWrongState otherwise). The worker uses these plus a backoff requeue (queue.EnqueueAfter) so a second concurrent execute/rollback on a busy host requeues and retries once the host frees, instead of colliding on the per-host SSH guard and being marked failed.'
+      description: 'Per-host remediation serialization: HostHasExecuting(host) reports whether a request is in the executing state on the host; RevertToApproved(id) returns an executing request to approved (and is ErrWrongState otherwise). The protected worker safely defers the same leased action/job for known pre-entry host contention, preserving the original bounds. It never requeues or re-enters after an entry attempt or post-entry account contention. Legacy state helpers cannot reset an owned request or entered queue row.'
       priority: high
       inputs:
         cases:
@@ -360,7 +397,13 @@ spec:
         message MUST NOT claim no host change was committed. Rollback is
         reachable from staged: the rollback precondition accepts staged as
         well as executed, and the rollback transaction handle resolves from a
-        staged journal row as well as a committed one.
+        staged journal row as well as a committed one. Restated in 1.14.0
+        (OW-96) for the rollback floor of AC-38: a staged request passes the
+        precondition, and then reaches the support gate only when a protected
+        apply recorded its staged step; one with no protected record is
+        refused with the permanent 409 remediation.rollback_unavailable, a
+        different code from the remediation.wrong_state of a request that
+        changed nothing.
       priority: critical
       references_constraints: [C-09]
       inputs:
@@ -377,8 +420,18 @@ spec:
             operation: rollbackRemediation
             caller: security_admin
             request: POST /api/v1/remediation/requests/<id>:rollback
-            row_status: [staged, not_applied, reverted, failed]
-            expected: {staged: 202, not_applied: 409, reverted: 409, failed: 409}
+            test: TestAPI_Remediation_RollbackAcceptsStaged
+            server: freshAPIServer with no mutation store bound
+            rows: [staged with no journal row, staged with a pre-protection committed journal row, not_applied, reverted, failed]
+            expected: {staged_unprotected: {status: 409, code: remediation.rollback_unavailable}, not_applied: {status: 409, code: remediation.wrong_state}, reverted: {status: 409, code: remediation.wrong_state}, failed: {status: 409, code: remediation.wrong_state}}
+            replaces: '1.13.0 rollback_endpoint, row_status [staged, not_applied, reverted, failed] expecting {staged: 202, not_applied: 409, reverted: 409, failed: 409}, whose staged row had no protected record and so is refused by the AC-38 floor; its test expected the unbound 503'
+          protected_staged_endpoint:
+            test: TestAPIRollbackStagedReachesGate
+            build_tag: openwatch_adapter_fixture
+            fixture: protectedApplyAPIFixture with AdapterFixtureMutationStaged, so a protected apply leaves the request staged with a staged journal step carrying its mutation action
+            rows: [the protected staged request, a pre-protection staged request on its host]
+            calls: [GET the protected staged request as viewer, ':rollback on each with no mutation store bound, then with it bound']
+            expected: {rollback_available: true, unbound: {protected_staged: {status: 503, code: remediation.unavailable, retryable: true}, pre_protection_staged: {status: 409, code: remediation.rollback_unavailable}}, bound: {pre_protection_staged: {status: 409, code: remediation.rollback_unavailable}, protected_staged: 202}}
       expected_output:
         result: $expected
     - id: AC-12
@@ -499,8 +552,17 @@ spec:
         a host that has since moved on. When the rule corpus is absent it
         returns 503 rather than an empty plan, since an empty preview reads as
         "this fix does nothing", which is a different and worse claim than "we
-        cannot tell you yet". When the host cannot be planned against it
-        returns 502 naming the cause rather than a bare failure. The response
+        cannot tell you yet". When the preview fails it returns a closed answer
+        that names the reason in detail.reason under a fixed message, and never
+        the error text. The distinctions an operator had stay distinct: host key
+        not trusted (409 remediation.plan_refused, host_key_refused), credential
+        could not be decrypted (503 remediation.plan_unavailable,
+        local_decrypt_failed), host busy (409 remediation.plan_refused,
+        retryable, slot_busy) and timed out (504 remediation.plan_timeout,
+        timeout); any other engine failure is 502 remediation.plan_failed,
+        kensa_error. Restated from 1.11.0, where planFailureMessage gave a
+        sentence per reason and its default branch carried the wrapped error
+        text; the protected path never echoes the error. The response
         carries Kensa's own step, validator and rollback summaries verbatim,
         the count of steps that actually captured pre-state, and the
         control-channel-sensitive flag.
@@ -512,32 +574,56 @@ spec:
         operation: getRemediationPlan
         request: {method: GET, path: "/api/v1/remediation/requests/<id>/plan"}
         caller: {role: viewer, permission: "remediation:read"}
-        remediation_request: {rule_id: sshd-permit-root-no, status: approved}
+        server: >
+          Restated from 1.11.0, whose cases ran on the removed unprotected plan
+          seam (WithRemediationPlan). The planned, second_read and
+          engine_failure cases run on the protected endpoint, linux only:
+          WithProtectedRemediationPlan over a loopback gliderlabs SSH host that
+          answers the three reviewed preview commands, so every read
+          establishes its execution. The plan function runs the real preview
+          and then returns plan_from_engine for its call n.
+        remediation_request: {rule_id: sysctl-net-ipv4-ip-forward, status: pending_approval}
         plan_from_engine:
-          rule_id: sshd-permit-root-no
+          plan_id: a new UUIDv7 per call
+          rule_id: sysctl-net-ipv4-ip-forward
           steps:
-            - {index: 0, mechanism: config_set, summary: set PermitRootLogin no, capturable: true}
-            - {index: 1, mechanism: command_exec, summary: reload sshd, capturable: false}
-          checks: [{name: sshd_config, summary: PermitRootLogin is no}]
-          undo: [{index: 0, mechanism: config_set, summary: restore PermitRootLogin yes}]
+            - {index: 0, mechanism: config_set, summary: "set net.ipv4.ip_forward = 0 (preview n)", capturable: true}
+            - {index: 1, mechanism: command_exec, summary: "sysctl --system (preview n)", capturable: false}
+          checks: [{name: sysctl_value, summary: "net.ipv4.ip_forward is 0 (preview n)"}]
+          undo: [{index: 0, mechanism: config_set, summary: "remove /etc/sysctl.d/99-kensa_net.ipv4.ip_forward.conf (preview n)"}]
           can_undo: 1
           transactional: true
           control_channel_sensitive: true
         cases:
-          no_plan_closure: {plan_closure: nil}
-          planned: {plan_closure: returns plan_from_engine}
-          second_read: {plan_closure: returns plan_from_engine with step 0 summary "set PermitRootLogin no (second read)" on its second call}
-          planning_timed_out: {plan_closure: returns reason timeout and an error}
-        source_inspection: GetRemediationPlan and planFailureMessage in internal/server/remediation_handlers.go
+          no_plan_closure: {test: TestRemediationPlan_FailsHonestly, plan_closure: nil}
+          planned: {test: TestProtectedPlanIsLive, reads: 2}
+          second_read: {test: TestProtectedPlanIsLive, plan_closure: returns plan_from_engine for call 2 on the second read}
+          engine_failure: {test: TestProtectedPlanFailureIsClosed, plan_closure: 'runs the real preview, then returns reason kensa_error and an error whose text names an engine path'}
+          failure_distinctions:
+            test: TestProtectedPlanFailureDistinctions
+            function: 'writePlanFailure, each error wrapping the cause "fixture-wrapped-cause 192.0.2.10:22 ssh: handshake failed"'
+            rows:
+              host_key_not_trusted: credprotect.NewAttemptFailure(FailureHostKeyRefused)
+              credential_not_decrypted: credprotect.NewAttemptFailure(FailureLocalDecryptFailed)
+              host_busy: credprotect.NewAttemptFailure(FailureSlotBusy)
+              timed_out: an error wrapping context.DeadlineExceeded
+        source_inspection: GetRemediationPlan in internal/server/remediation_handlers.go (TestProtectedPlanGateAndNoCache)
       expected_output:
         no_plan_closure: {status: 503, error_code: remediation.plan_unavailable}
         planned:
           status: 200
           schema: RemediationPlan
-          body: {rule_id: sshd-permit-root-no, reversible_steps: 1, transactional: true, control_channel_sensitive: true, steps: [{summary: set PermitRootLogin no, capturable: true}, {summary: reload sshd, capturable: false}], checks: [{name: sshd_config, summary: PermitRootLogin is no}], undo: [{summary: restore PermitRootLogin yes}]}
-        second_read: {plan_closure_calls: 2, "steps[0].summary": "set PermitRootLogin no (second read)"}
-        planning_timed_out: {status: 502, error_code: remediation.plan_failed, human_message: "planning timed out reaching the host, so its current state is unknown"}
-        source_inspection: {enforces: auth.RemediationRead, contains_none_of: [cache, memo, ttl], failure_sentences_for: [not trusted, could not be decrypted, already running, timed out], default_branch_prefix: "could not plan against the host: "}
+          body_per_read: {rule_id: sysctl-net-ipv4-ip-forward, plan_id: present, reversible_steps: 1, transactional: true, control_channel_sensitive: true, steps: 'both, with index, mechanism, summary verbatim and capturable true then false', checks: '[{name: sysctl_value, summary verbatim}]', undo: '[{index: 0, mechanism: config_set, summary verbatim}]'}
+          host_commands: 6 for two reads
+        second_read: {plan_closure_calls: 2, summaries: those of call 2, plan_id: differs from the first read}
+        engine_failure: {status: 502, error_code: remediation.plan_failed, detail.reason: kensa_error, body_excludes_error_text: true}
+        failure_distinctions:
+          host_key_not_trusted: {status: 409, code: remediation.plan_refused, fault: policy, retryable: false, human_message: "the protected preview was refused; review the reported reason", detail.reason: host_key_refused}
+          credential_not_decrypted: {status: 503, code: remediation.plan_unavailable, fault: server, retryable: false, human_message: "the dependencies needed for a protected preview are unavailable", detail.reason: local_decrypt_failed}
+          host_busy: {status: 409, code: remediation.plan_refused, fault: policy, retryable: true, human_message: "the protected preview was refused; review the reported reason", detail.reason: slot_busy}
+          timed_out: {status: 504, code: remediation.plan_timeout, fault: external, retryable: false, human_message: "the original preview deadline expired", detail.reason: timeout}
+          every_row: {body_excludes: [fixture-wrapped-cause, 192.0.2.10], answers: pairwise distinct in (status, code, retryable, detail.reason)}
+        source_inspection: {enforces: 'auth.RemediationRead, before the request is read', contains_none_of: [cache, memo, ttl]}
     - id: AC-14
       description: >
         An already-compliant run is never reported as a change. Kensa returns
@@ -570,7 +656,9 @@ spec:
             expected: {reason_contains: declined}
           readers_of_the_field:
             source_scan: every non-test .go file under internal/ and cmd/ that mentions AlreadyCompliant
-            expected: {files_outside_remediation_path: [], still_read_in: [internal/kensa/remediatefunc.go, internal/worker/remediation_worker.go]}
+            remediation_path: [internal/remediation/, internal/kensa/remediatefunc.go, internal/worker/remediation_worker.go, internal/mutationresult/types.go, internal/protectedmutation/native.go]
+            replaces: '#992 named only internal/remediation/, internal/kensa/remediatefunc.go and internal/worker/remediation_worker.go as the remediation path, and still_read_in [internal/kensa/remediatefunc.go, internal/worker/remediation_worker.go]'
+            expected: {files_outside_remediation_path: [], still_read_in: [internal/kensa/remediatefunc.go, internal/worker/remediation_worker.go, internal/protectedmutation/native.go]}
       expected_output:
         result: $expected
         not_applied_differs_from: [executed, staged]
@@ -604,16 +692,18 @@ spec:
             function: remediation.Service.RecordExecution on an executing request
             transaction: {status: committed, kensa_version: v0.13.0, mechanism: config_set, pre_state: [{index: 0, mechanism: config_set, capturable: true, data: {line: PermitRootLogin yes}, summary: PermitRootLogin was yes}]}
           plan_preview:
-            operation: getRemediationPlan
+            test: TestProtectedPlanSummariesAreNeverStored (linux only)
+            operation: getRemediationPlan on the protected endpoint of AC-13's planned case
             caller: viewer
+            note: Restated from 1.11.0, which ran on the removed unprotected plan seam.
             plan_closure:
-              returns_before: [{index: 0, mechanism: config_set, summary: PermitRootLogin was yes}]
+              runs the real preview, then returns_before: [{index: 0, mechanism: config_set, summary: "/etc/sysctl.d/99-kensa_net.ipv4.ip_forward.conf was absent (preview 1)"}]
       expected_output:
         mapping: {non_capturable_summary: non-empty marker, non_capturable_capturable: false, capturable_data_path: /etc/shadow, capturable_summary: non-empty}
         go_source: {forbidden_reads_found: []}
         frontend_source: {files_scanned_at_least: 1, files_decoding: []}
         persisted: {kensa_version: v0.13.0, "pre_state[0].summary": PermitRootLogin was yes, "pre_state[0].data.line": PermitRootLogin yes}
-        plan_preview: {status: 200, "before[0].summary": PermitRootLogin was yes, remediation_transactions_rows_written: 0}
+        plan_preview: {status: 200, "before[0]": {index: 0, mechanism: config_set, summary: "/etc/sysctl.d/99-kensa_net.ipv4.ip_forward.conf was absent (preview 1)"}, remediation_transactions_rows_written: 0}
     - id: AC-16
       description: >
         The terminal audit outcome mirrors the six-outcome status. Driven through
@@ -671,10 +761,12 @@ spec:
             function: the same two jobs signed with no actor
             expected: {remediation_rolled_back_actor: {type: system, id: ""}}
           handlers:
+            test: TestAPI_Remediation_ActHandlersSignTheCaller (build tag openwatch_adapter_fixture)
             operations: [executeRemediation, rollbackRemediation]
             caller: security_admin
-            request: POST <id>:execute on an approved request, and POST <id>:rollback on an executed request
-            expected: {status: 202, queued_payload_actor_id: security_admin's user id, rollback_payload_action: rollback}
+            request: POST <id>:execute on an approved request under the protected fixture store, and POST <id>:rollback on a request with one recorded protected apply
+            note: Restated from 1.11.0, where the caller was read from the v1 job body on a server with no protected store; that server now answers 503 to both. The caller is read from the v2 mutationjob payload that verifies with the queue key.
+            expected: {status: 202, verified_payload_actor: {type: user, id: security_admin's user id}, execute_payload_kind: apply, rollback_payload_kind: rollback}
           signature:
             function: signRemediation, verifyRemediation, MarshalRemediationJob and parseRemediationPayload with one key
             payload: {rule_id: audit-sudo-log, action: execute, actor_id: alice}
@@ -813,10 +905,16 @@ spec:
           job_status: completed
     - id: AC-22
       description: >
-        1.10.0 (OW-106, AC-19 before the merge with main 1.9.0).
-        When the rule corpus is not loaded, getRemediationPlan
-        returns 503 naming the corpus, rather than an empty plan, which would
-        read as "this fix does nothing".
+        1.10.0 (OW-106, AC-19 before the merge with main 1.9.0). When the rule
+        corpus does not load, getRemediationPlan answers 503
+        remediation.plan_unavailable with detail.reason corpus_unavailable,
+        rather than an empty plan, which would read as "this fix does
+        nothing", and the host is not contacted. Restated from 1.11.0, where an
+        unloaded corpus left the plan closure nil and the 503 said "planning
+        needs the Kensa rule corpus, which is not loaded on this server": the
+        protected preview loads its corpus for each read, and the protected
+        path names the reason in detail.reason under a fixed message instead
+        of a per-reason sentence.
       priority: critical
       references_constraints: [C-09]
       inputs:
@@ -826,9 +924,8 @@ spec:
           path: /api/v1/remediation/requests/{rid}/plan
           credentials: session cookie of the caller
         caller: {role: viewer, permission: "remediation:read"}
-        remediation_request: {rid: {generated: remediation_requests.id}, rule_id: etc-group-backup-permissions}
-        plan_func: nil
-        plan_unavailable_reason: rule_corpus_unavailable
+        remediation_request: {rid: {generated: remediation_requests.id}}
+        plan_func: "live protected preview (TestProtectedPlanCorpusUnavailable) whose RulesDir does not exist"
       expected_output:
         status: 503
         schema: ErrorEnvelope
@@ -837,41 +934,44 @@ spec:
             code: remediation.plan_unavailable
             fault: server
             retryable: false
-            human_message: planning needs the Kensa rule corpus, which is not loaded on this server
+            human_message: the dependencies needed for a protected preview are unavailable
+            detail: {reason: corpus_unavailable}
+        engine_calls: 0
+        host_commands: 0
     - id: AC-23
       description: >
-        1.10.0 (OW-106, AC-20 before the merge with main 1.9.0).
-        When the Kensa engine could not start,
-        getRemediationPlan returns 503 naming the engine, not the corpus. An
-        unusable evidence signing key is not this case: planning does not
-        sign, and the preview stays live (system-kensa-evidence-key AC-08).
+        1.10.0 (OW-106, AC-20 before the merge with main 1.9.0). No plan
+        endpoint runs without its Kensa engine. Restated from 1.11.0, where
+        serve kept running when the engine could not start and
+        getRemediationPlan answered 503 "planning needs the Kensa engine, which
+        could not start on this server": a failed protected read or Kensa
+        composition is logged and serve and the worker exit 1. An unusable
+        evidence signing key is not this case: planning does not sign, and the
+        preview stays live (system-kensa-evidence-key AC-08). A server with no
+        plan closure bound still answers 503 remediation.plan_unavailable
+        (AC-13).
       priority: critical
       references_constraints: [C-09]
       inputs:
-        operation: getRemediationPlan
-        request:
-          method: GET
-          path: /api/v1/remediation/requests/{rid}/plan
-          credentials: session cookie of the caller
-        caller: {role: viewer, permission: "remediation:read"}
-        remediation_request: {rid: {generated: remediation_requests.id}, rule_id: etc-group-backup-permissions}
-        plan_func: nil
-        plan_unavailable_reason: engine_unavailable
+        source: [cmd/openwatch/main.go, cmd/openwatch/worker.go]
+        calls:
+          kensa.NewReadCoordinator(readDeps): protected read composition unavailable
+          kensa.NewProductionReadFuncs(readDeps): protected Kensa composition unavailable
       expected_output:
-        status: 503
-        schema: ErrorEnvelope
-        body:
-          error:
-            code: remediation.plan_unavailable
-            fault: server
-            retryable: false
-            human_message: planning needs the Kensa engine, which could not start on this server
+        on_error: {log_level: ERROR, log_msg: "<the call's message>", exit_code: 1}
+        test: TestProtectedCompositionFailureStopsTheProcess
     - id: AC-24
       description: >
-        1.10.0 (OW-106, AC-21 before the merge with main 1.9.0).
-        When planning times out reaching the host,
-        getRemediationPlan returns 502 and says so, rather than a bare
-        failure. Planning reaches the host, so the failure is the host's.
+        1.10.0 (OW-106, AC-21 before the merge with main 1.9.0). When the
+        preview's deadline expires, getRemediationPlan says so with an answer
+        of its own rather than a bare failure: 504 remediation.plan_timeout,
+        fault external, detail.reason timeout, under the fixed message "the
+        original preview deadline expired". Restated from 1.11.0, where a
+        timeout was 502 remediation.plan_failed with "planning timed out
+        reaching the host, so its current state is unknown"; the preview reads
+        the host and changes nothing, and the protected path names the reason
+        in detail.reason instead of a per-reason sentence. A timeout stays
+        distinct from a host that is busy or refused (AC-13).
       priority: critical
       references_constraints: [C-09]
       inputs:
@@ -881,17 +981,20 @@ spec:
           path: /api/v1/remediation/requests/{rid}/plan
           credentials: session cookie of the caller
         caller: {role: viewer, permission: "remediation:read"}
-        remediation_request: {rid: {generated: remediation_requests.id}, rule_id: etc-group-backup-permissions}
-        plan_func: "returns kensa.ReasonTimeout with error dial tcp 192.0.2.10:22: i/o timeout"
+        cases:
+          mapping: {test: TestProtectedPlanTimeout, error: "an error wrapping context.DeadlineExceeded and a cause naming 192.0.2.10:22"}
+          real_deadline: {test: TestProtectedPreviewRealCaptureAndOrigin, mode: operation-timeout, preview_ceiling: 13s, host: holds the reviewed capture command open until the session ends}
       expected_output:
-        status: 502
+        status: 504
         schema: ErrorEnvelope
         body:
           error:
-            code: remediation.plan_failed
-            fault: server
-            retryable: true
-            human_message: planning timed out reaching the host, so its current state is unknown
+            code: remediation.plan_timeout
+            fault: external
+            retryable: false
+            human_message: the original preview deadline expired
+            detail: {reason: timeout, read_kind: preview, coverage: unavailable}
+        body_excludes: [the wrapped cause, 192.0.2.10]
     - id: AC-25
       description: >
         v1.11.0 - errored with HostUnchanged=false is partially_applied. Kensa
@@ -906,7 +1009,14 @@ spec:
         mapExecTxns), RecordExecution and finishExecute: the request ends
         partially_applied with that reason as its review note, exactly one
         remediation-failure notification is raised, no rule is flipped, and no
-        reversible transaction is offered for rollback.
+        reversible transaction is offered for rollback. Restated in 1.15.0
+        (OW-96): the same holds on the protected terminal path. The native
+        conversion, MutationOutcome and chooseDecision give
+        partially_applied with disposition failed, no rollback and no
+        projection; Finalize journals partially_applied, raises one failure
+        notification, and RecordMutationWith writes the same reason as the
+        review note. The same error with HostUnchanged=true is failed and
+        keeps the protected path's general note.
       priority: critical
       references_constraints: [C-09]
       inputs:
@@ -930,6 +1040,10 @@ spec:
             executor: Kensa remediate stubbed to return kensa.NewRemediationRunResult over one kensaapi.TransactionResult with Status errored, HostUnchanged false, no steps and Error $kensa_text
             governance_notifier: a recorder of RemediationFailed calls
             expected_reason: "$inspect_copy Kensa reported: $kensa_text"
+          protected:
+            function: protectedmutation envelopeApply, MutationOutcome, chooseDecision and Store.Finalize, with one security_admin recipient
+            transaction: {status: errored, host_unchanged: false, error: "sign evidence envelope: signing key unavailable after apply"}
+            control: {status: errored, host_unchanged: true, the same error}
       expected_output:
         recognized: true
         request_status: partially_applied
@@ -945,6 +1059,16 @@ spec:
           host_rule_state_row_for_rule: absent
           first_reversible_txn: none
           job_status: completed
+        protected:
+          request_status: partially_applied
+          disposition: failed
+          queue_status: failed
+          project_current: false
+          phase_result: partially_applied
+          failure_notifications: 1
+          rule_current_status: fail
+          review_note: "$inspect_copy Kensa reported: sign evidence envelope: signing key unavailable after apply"
+          control: {request_status: failed, phase_result: skipped, failure_notifications: 1, review_note: "Remediation did not complete. Inspect the host. Host changes may have occurred."}
     - id: AC-26
       description: >
         v1.11.0 - a success that carries an Error is still a success. Kensa
@@ -1011,7 +1135,17 @@ spec:
         the job's last_error for a rollback. Checked with a sentinel in the engine error and the
         result's Err, read back from the stored notification row. One
         notification per attempt; repeats are not suppressed (Kensa A1 or
-        A2 first).
+        A2 first). Restated in 1.15.0 for the protected terminal
+        path: its notification body is its fixed guidance, then "Reason: "
+        and one fixed line chosen by Finalize (failureNotice). Execute lines
+        are the same as above. The protected path writes no job error, so a
+        failed rollback reads "rollback did not restore the host. The
+        request stays executed; open the request for the reason." and a
+        partial one "rollback restored the host only in part. Inspect this
+        host. The request stays executed; open the request for the reason."
+        The code-to-notice mapping lives in mutationresult.RefusalNotice,
+        which kensa.UnavailableNotice returns, so both paths use one text per
+        code; evidence_key_changed gets its own.
       priority: high
       references_constraints: [C-08, C-09]
       inputs:
@@ -1076,35 +1210,44 @@ spec:
             rollback_result: {status: failed, err: $restore_detail}
             expected_reason: $rollback_failed
             job_last_error: "rollback did not restore: failed: $restore_detail"
+          protected_lines:
+            function: protectedmutation.failureNotice for apply refused (kensa_store_unavailable), partially_applied, failed; rollback refused (evidence_key_missing), partially_restored, failed, no result; and mutationresult.RefusalNotice for every code in RefusalCodes
+          protected_notification:
+            function: protectedmutation Store.Finalize with one security_admin recipient, read back from the stored notification row
+            guidance: "The operation did not complete successfully. Evidence is retained. Inspect the host."
+            cases:
+              apply_refused: {refusal: {code: evidence_key_missing, message: "the Kensa evidence signing key $key_path does not exist"}, expected_reason: "Remediation did not start: the Kensa evidence signing key does not exist. No host change was made."}
+              apply_unconfirmed_host: {kensa_result: {status: errored, host_unchanged: false, error: $sentinel}, expected_reason: $exec_partial}
+              apply_failed: {kensa_result: {status: errored, host_unchanged: true, error: $sentinel}, expected_reason: $exec_failed}
       expected_output:
+        protected_notification: {notifications: 1, body: "$guidance Reason: $expected_reason", body_contains_sentinel: false}
         notifications: 1
         notification_body: "An automated fix did not complete successfully. Review the host and re-run or remediate manually. Reason: $expected_reason"
         notification_contains_sentinel: false
         notification_contains_key_path: false
     - id: AC-28
       description: >
-        v1.11.0 - a Kensa remediation store that will not open refuses
-        remediation with its own stable code, kensa_store_unavailable, and a
-        fixed message that names the runbook, never Kensa's text. When the
-        rule corpus loads and the evidence key is usable but Kensa reports
-        that its store would not open (its "kensa: open store: " wrap),
-        NewProductionRemediation wires no apply, rollback or plan closure,
-        sets UnavailableCode kensa_store_unavailable with the fixed message,
-        keeps Kensa's text and the store path in UnavailableDetail, and gives
-        the plan preview engine_unavailable (planning composes the same
-        service). Classification happens in composeFailure alone, on the
-        error exactly as pkg/kensa returns it (pkg/kensa/kensa.go:257 in
-        v0.12.0), until Kensa exports a typed store-open error (KN-OW-209).
-        The failed open leaves the store byte-identical, with its
-        mode and nothing new beside it (no -wal, -shm or lock file). Any
-        other compose failure stays engine_unavailable. At
-        boot, applyRemediationWiring logs one ERROR with the code and Kensa's
-        text in its detail; the refusal Remediate and Rollback return carries
-        only the code and the fixed message. Through the worker, an execute
-        fails before any host contact through system-kensa-evidence-key C-05:
-        the review note and the failure notification read "Remediation did
-        not start: $message. No host change was made.", no journal row is
-        written, the job completes and the audit event carries the code.
+        v1.11.0, restated in 1.15.0 for the protected path (OW-96) - a Kensa
+        remediation store that will not open refuses remediation with its own
+        stable code, kensa_store_unavailable, and a fixed message that names
+        the runbook, never Kensa's text. The protected path composes its
+        engine per operation, over the configured store, when the mutation
+        coordinator's Prepare runs (protectedmutation prepareNative). When
+        Kensa reports that its store would not open (its "kensa: open store: "
+        wrap), Prepare refuses with kensa_store_unavailable and the fixed
+        message, keeps no engine and never contacts the host; Kensa's text
+        stays in the error chain for the operation log only, and the closed
+        reason is unavailable. Classification happens in
+        mutationresult.CompositionRefusal alone, on the error exactly as
+        pkg/kensa returns it (pkg/kensa/kensa.go:257 in v0.12.0), until Kensa
+        exports a typed store-open error (KN-OW-209); any other compose
+        failure is engine_unavailable. The failed open leaves the store
+        byte-identical, with its mode and nothing new beside it (no -wal, -shm
+        or lock file). The plan preview composes over an in-memory store
+        (internal/kensa/read_funcs.go), so a remediation store that will not
+        open cannot fail it: the preview still returns the rule's plan and
+        leaves the store as it was. Detection at boot is api-health AC-07's;
+        the worker's review note and notification for the refusal are AC-27's.
         The Kensa v0.12.0 schema-3 store holding an orphan recover_journal
         row, which Kensa v0.14.0 refuses to migrate, replaces the
         corrupt-file fixture when OW-98 moves go.mod to v0.14.0.
@@ -1113,52 +1256,591 @@ spec:
       inputs:
         message: "the Kensa remediation store could not be opened on this server; see docs/runbooks/KENSA_REMEDIATION_STORE.md"
         cases:
-          boot_positive_control:
-            function: kensa.NewProductionRemediation with a usable evidence key
-            rules_dir: internal/kensa/testdata/evidencekey (one rule)
-            store: a fresh path in an empty temp dir
-          boot_store_will_not_open:
-            function: kensa.NewProductionRemediation with a usable evidence key
-            rules_dir: internal/kensa/testdata/evidencekey (one rule)
-            store: a file of 1216 bytes, "not a sqlite store " repeated 64 times
+          protected_compose_store_will_not_open:
+            function: protectedmutation Coordinator.Prepare with prepareNative, an admitted apply claim and the fixture signing
+            rule: internal/kensa/testdata/evidencekey (one rule), selected as the claim's rule
+            store: a file of 1216 bytes, "not a sqlite store " repeated 64 times, mode 0600, alone in its directory
+            transport: a factory that counts host connections
           classification:
-            function: kensa.composeFailure
+            function: mutationresult.CompositionRefusal
             store_errors: ["kensa: open store: store: migrate: file is not a database", "kensa: open store: store: ensure parent dir /x: permission denied"]
             engine_errors: ["kensa: new: engine option rejected", "kensa: KENSA_SIGNING_KEY=/k: bad key", "wrapped: kensa: open store: x", "kensa: open store"]
-          boot_log:
-            function: applyRemediationWiring, then Executor.Remediate and Executor.Rollback
-            wiring: {code: kensa_store_unavailable, message: $message, detail: "open Kensa remediation store /var/lib/openwatch/kensa/remediation.db: kensa: open store: store: migrate: file is not a database"}
-          worker:
-            function: RemediationWorker.ProcessJob on one HMAC-signed execute job for an approved request on rule audit-sudo-log
-            executor: remediation unavailable with code kensa_store_unavailable and $message, over a remediate seam that counts host contacts
-            governance_notifier: a recorder of RemediationFailed calls
+          preview_independent_of_store:
+            function: the protected preview from kensa.NewProductionReadFuncs on rule sysctl-net-ipv4-ip-forward
+            store: OPENWATCH_KENSA_STORE_PATH naming the same 1216-byte file
+        replaces: '1.11.0 boot_positive_control, boot_store_will_not_open, boot_log and worker cases, which read kensa.NewProductionRemediation, composeFailure, applyRemediationWiring and the legacy executor; the protected path composes per operation and has none of them. Its plan_code engine_unavailable is replaced by preview_independent_of_store'
       expected_output:
-        boot_positive_control: {code: "", remediate: wired, rollback: wired, plan: wired}
-        boot_store_will_not_open:
-          remediate: nil
-          rollback: nil
-          plan: nil
-          code: kensa_store_unavailable
-          message: $message
-          plan_code: engine_unavailable
-          detail_contains: ["kensa: open store:", the store path]
+        protected_compose_store_will_not_open:
+          refusal: {code: kensa_store_unavailable, message: $message}
           message_contains_any_of: {values: ["kensa:", "open store", the store path, "database"], expected: false}
+          error_chain_contains: "kensa: open store:"
+          closed_reason: unavailable
+          engine_kept: false
+          host_connections: 0
           store_file_byte_identical: true
           store_mode: "0600"
           store_dir_entries: [remediation.db]
-        classification: {store_errors: kensa_store_unavailable, engine_errors: engine_unavailable, plan_code: engine_unavailable, detail_contains: the error text}
-        boot_log:
-          log_lines: 1
-          level: ERROR
-          code: kensa_store_unavailable
-          detail_contains: "kensa: open store: store: migrate: file is not a database"
-          refusal: {code: kensa_store_unavailable, message: $message}
-          refusal_text_contains_any_of: {values: ["open store", "remediation.db"], expected: false}
-        worker:
-          host_contacts: 0
-          request_status: failed
-          review_note: "Remediation did not start: $message. No host change was made."
-          notification_reason: the review note
-          journal_rows: 0
-          job_status: completed
-          audit: {code: remediation.executed, outcome: failed, reason_code: kensa_store_unavailable}
+        classification: {store_errors: kensa_store_unavailable, engine_errors: engine_unavailable, message_contains_raw_text: false}
+        preview_independent_of_store: {plan_rule: sysctl-net-ipv4-ip-forward, failure_reason: "", store_file_byte_identical: true, store_dir_entries: [remediation.db]}
+    - id: AC-29
+      description: >
+        Authenticated real GET plan invokes protected capture and never
+        mutation, even with an apply-capable backend: any command outside the
+        three reviewed preview commands fails the test. Successful established
+        capture returns 200 with the request's rule, a non-empty captured
+        before-state and non-empty steps; a missing account, a changed account
+        or endpoint, a lost or denied command and an operation timeout return no
+        200 substitute.
+      priority: critical
+      references_constraints: [C-11]
+      inputs:
+        operation: GET /api/v1/remediation/requests/{id}/plan (handlers.GetRemediationPlan) with a ReadCoordinator wired by Server.WithProtectedRemediationPlan
+        caller: auth.RoleOpsLead (ops_lead)
+        request: seedPendingRemediation, status pending_approval, rule sysctl-net-ipv4-ip-forward, on a seedHostForIntel host
+        build_constraint: real-capture test file is protected_plan_real_linux_test.go (GOOS=linux by filename suffix, no //go:build line); both tests need the test database
+        cases:
+          missing_account: {test: TestProtectedPreviewHTTPRefusesMissingAccount, credential_row: none, plan_func: 'stub that counts calls and returns RemediationPlan{RuleID: sysctl-net-ipv4-ip-forward}'}
+          absent_request: {test: TestProtectedPreviewHTTPRefusesMissingAccount, request_id: fresh uuid with no row}
+          real_cases:
+            test: TestProtectedPreviewRealCaptureAndOrigin
+            transport: httptest.NewTLSServer over server.srv.Handler
+            host_endpoint: 127.0.0.1 and a gliderlabs SSH peer, host credential username operator, password auth fixture-preview-password
+            plan_func: kensa.NewProductionReadFuncs preview with RulesDir from the pinned Kensa module's rules
+            reviewed_commands: [/usr/bin/id probe, "sysctl -n 'net.ipv4.ip_forward'", "if [ -e '/etc/sysctl.d/99-kensa_net.ipv4.ip_forward.conf' ... capture"]
+            any_other_command: t.Errorf "preview attempted mutation or unreviewed command" and exit 99
+            modes:
+              capture: id prints 0 (root, apply-capable), capture prints __KENSA_ABSENT__
+              endpoint_changed: after the preview returns, UPDATE hosts SET port=port+1
+              account_aba: after the preview returns, credential username set to changed then back to operator
+              command_lost: SSH session closed during the id probe
+              cached_denial: "id prints 1000, then '/usr/bin/sudo' '-n' ... sysctl -n exits 1"
+              operation_timeout: ReadDependencies.PreviewCeiling 13s, capture blocks until the session ends
+      expected_output:
+        missing_account: {status: 503, body_contains: no_credential, plan_func_calls: 0}
+        absent_request: {status: 404}
+        capture: {status: 200, rule_id: sysctl-net-ipv4-ip-forward, before: non-empty, steps: non-empty, ssh_commands: 3, authentications: 1}
+        endpoint_changed: {status: 409, body_contains: account_changed, ssh_commands: 3, authentications: 1}
+        account_aba: {status: 409, body_contains: account_changed, ssh_commands: 3, authentications: 1}
+        command_lost: {status: 502, body_contains: execution_not_established, ssh_commands: 1, authentications: 1}
+        cached_denial: {status: 502, body_contains: sudo_refused, ssh_commands: 2, authentications: 1}
+        operation_timeout: {status: 504, body_contains: timeout, ssh_commands: 3, authentications: 1}
+        unreviewed_or_mutating_commands: 0
+        every_real_case:
+          protection_process_status_available: true
+          credprotect_submissions_for_host: {slot_held: 0, outcome_at_null: 0}
+    - id: AC-30
+      description: >
+        Refusal 409, unavailable 503, genuine failure 502 and operation timeout
+        504 carry safe closed reasons. No raw engine text, credentials,
+        native-owner notice or blocking submission IDs leak, and recovery detail
+        on a refusal changes neither status nor body. The endpoint keeps its
+        existing gates: an anonymous caller is refused with 401 or 403 before
+        any protected work, an absent request is 404, and with no license loaded
+        an authorized caller still reaches the protected read, because the
+        endpoint is free core and never license-gated.
+      priority: critical
+      references_constraints: [C-11]
+      inputs:
+        function: writePlanFailure(httptest.ResponseRecorder, err)
+        test: TestProtectedPreviewSafeFailures (protected_plan_test.go, no build tag, no database)
+        sentinel_error: a fixed fixture error whose text stands for a native owner, a credential and command output, wrapped as the cause in every AttemptFailure case
+        cases:
+          attempt_failures:
+            constructor: credprotect.NewAttemptFailure(reason, sentinel_error, nil)
+            refusal_409: [slot_busy, admission_expired, policy_refused, account_changed]
+            unavailable_503: [protection_unavailable, not_recorded]
+            genuine_failure_502: [transport, auth_unsuccessful]
+          plain_errors:
+            slot_busy_over_deadline: credprotect.NewAttemptFailure(FailureSlotBusy, context.DeadlineExceeded, nil)
+            deadline: context.DeadlineExceeded
+            canceled: context.Canceled
+            raw_engine_error: the sentinel error
+          forged_reason: an AttemptFailure built directly with the sentinel text as its Reason
+          recovery_detail:
+            test: TestProtectedPreviewFailureHidesRecoveryDetail
+            reasons: [blocked, slot_busy, recovery_required, not_recorded, transport]
+            recovery: {state: recovery_required, blocking: two fresh submission UUIDs, may_be_permanent: true, notice: a native-owner notice naming pid 4242 and machine fixture-host-9f3c}
+          http_gates:
+            test: TestProtectedPreviewKeepsAuthAndLicenseBehavior
+            server: freshAPIServerWithHandles after license.Reset, so every enabled feature is free tier; protected preview bound to a counting plan stub; request on sysctl-net-ipv4-ip-forward whose host has no credential
+            calls: [anonymous GET plan, viewer GET plan for an absent request, viewer GET plan]
+      expected_output:
+        attempt_failures:
+          refusal_409: {status: 409, body_contains: the reason string}
+          unavailable_503: {status: 503, body_contains: the reason string}
+          genuine_failure_502: {status: 502, body_contains: the reason string}
+        plain_errors:
+          slot_busy_over_deadline: {status: 409, body_contains: slot_busy}
+          deadline: {status: 504, body_contains: timeout}
+          canceled: {status: 409, body_contains: canceled}
+          raw_engine_error: {status: 502, body_contains: kensa_error}
+        forged_reason: {body_contains_sentinel: false}
+        every_case_body_contains_sentinel: false
+        recovery_detail: {status_and_body: identical to the same reason without recovery detail, body_contains_blocking_ids: false, body_contains_notice: false}
+        http_gates: {anonymous: 401 or 403, absent_request: 404, unlicensed_viewer: {status: 503, body_contains: no_credential, license_denial: none}, plan_stub_calls: 0}
+    - id: AC-31
+      description: >
+        Real TLS request canceled in TCP, handshake, admission wait and capture
+        retains cancellation. No later launch; HTTP drain joins before closing
+        process resources.
+      priority: critical
+      references_constraints: [C-11]
+      inputs:
+        test: TestProtectedPreviewTLSCancellation (shares testProtectedPreviewReal with AC-29)
+        build_constraint: protected_plan_real_linux_test.go (GOOS=linux by filename suffix, no //go:build line); needs the test database and /proc/net/tcp
+        operation: GET /api/v1/remediation/requests/{id}/plan as auth.RoleOpsLead over TLS, client request context canceled by the test
+        request: seedPendingRemediation, rule sysctl-net-ipv4-ip-forward, host credential operator/password on a loopback endpoint
+        plan_func: kensa.NewProductionReadFuncs preview, wrapped to report its returned error
+        cases:
+          tcp_canceled: listen backlog 0 with one filler connection; cancel once /proc/net/tcp shows the endpoint in state 02 (SYN_SENT)
+          handshake_canceled: raw TCP peer accepts and discards bytes, never speaks SSH; cancel after accept
+          admission_canceled: a transaction holds LOCK TABLE credprotect_submissions IN ACCESS EXCLUSIVE MODE; cancel once pg_stat_activity shows a Lock wait on credprotect_submissions
+          capture_canceled: SSH peer answers id (0) and sysctl, then the capture command blocks until the session ends; cancel there
+          server_drain:
+            server: real Server.Run with a self-signed TLS certificate on a free loopback port
+            sequence: the id probe blocks; run context canceled; RegisterOnShutdown hook fires; 100ms later the probe is released and capture blocks; the plan func holds its return until the test releases it
+      expected_output:
+        client_canceled_cases:
+          applies_to: [tcp_canceled, handshake_canceled, admission_canceled, capture_canceled]
+          client_error: errors.Is context.Canceled within 3s
+          preview_error: errors.Is context.Canceled within 3s
+        server_drain:
+          preview_error: errors.Is context.Canceled within 35s, before Server.Run returns
+          before_release: {server_run_returned: false, protection_process_status_available: true, pool_ping: ok}
+          after_release: {server_run_error: errors.Is context.DeadlineExceeded within 3s, http_client_finished: within 3s}
+        later_launch:
+          tcp_canceled: {ssh_commands: 0, authentications: 0}
+          handshake_canceled: {ssh_commands: 0, authentications: 0}
+          admission_canceled: {ssh_commands: 0, authentications: 0}
+          capture_canceled: {ssh_commands: 3}
+          server_drain: {ssh_commands: 3}
+        handshake_peer_joined: within 3s at cleanup
+        every_case:
+          protection_process_status_available: true
+          credprotect_submissions_for_host: {slot_held: 0, outcome_at_null: 0}
+    - id: AC-32
+      description: >
+        Error plus committed-looking partial result records the journal and an
+        authoritative failure: the request and queue fail, the rule is not
+        passed and nothing is projected. Finish(nil) cannot erase a captured
+        semantic engine error after complete commands, and editing the displayed
+        view of the partial result does not change the decision. Through the
+        protected worker, a complete apply is executed and a partial error is
+        failed, each with one journal row, receipt and entry, and a duplicate
+        enqueue reprocessed under a rebound claim runs no further commands.
+      priority: critical
+      references_constraints: [C-12]
+      inputs:
+        cases:
+          transport_fixture:
+            test: protectedmutation.TestMutationObservedCommandsCannotEraseEngineFailure
+            build_tag: openwatch_adapter_fixture
+            function: Coordinator.Apply, Operation.Finish(nil), Store.FreezeTerminal, Store.Finalize
+            fixture: real SSH server (readfixture) behind the protected transport; engine run stubbed to connect, run "cat /etc/os-release" once and return one transaction {status committed, evidence '{"fixture":true}'}
+            seeded_host_rule_state: {rule_id: mutation-fixture, current_status: fail, severity: critical, last_scan_id: prior scan UUID}
+            modes:
+              success: engine returns nil error
+              semantic_failure: engine returns the result plus sentinel "semantic validation failure after complete commands"; the caller then writes Status "committed" into the displayed Transactions[0]
+              stale_after_freeze: credentials.username set to 'changed' after FreezeTerminal, before Finalize
+              deleted_account: credentials row deleted after FreezeTerminal, before Finalize
+          worker_legacy_partial:
+            test: worker.TestMutationWorkerRetainsFailedPartial
+            function: RemediationWorker.ProcessJob on one HMAC-signed execute job for an approved request on rule mutation-fixture
+            executor: kensa remediate stubbed to return one transaction {status committed, evidence '{"returned_progress":1}'} with kensa.ReasonKensaError and error "engine failed after returning progress"
+          worker_owned:
+            test: worker.TestProtectedMutationWorkerOwnedOutcome
+            build_tag: openwatch_adapter_fixture
+            function: NewProtectedRemediationWorker then ProcessMutation on a Store.Enqueue apply job; then a duplicate Store.Enqueue and a second ProcessMutation under a rebound ReadSupervisor claim of the same job
+            modes:
+              complete: AdapterFixtureMutationComplete, one committed transaction and nil error
+              partial_error: AdapterFixtureMutationPartialError, the same committed transaction plus error "synthetic engine validation failure"
+      expected_output:
+        transport_fixture:
+          all_modes:
+            frozen_report: {remote_complete: true, recording_complete: true}
+            engine_calls: 1
+            network: {execs: 2, authentications: 1}
+            host_rule_state_unchanged: {last_scan_id: prior scan UUID, severity: critical}
+          success: {disposition: completed, project_current: true, current_status: pass, active_entry_id: "NULL (hold cleared)"}
+          semantic_failure: {apply_error: errors.Is sentinel, finish_error: errors.Is sentinel, queue_status: failed, project_current: false, current_status: fail}
+          stale_after_freeze_and_deleted_account: {queue_status: failed, project_current: false, current_status: fail, disposition: stale_origin, active_entry_id: non-null}
+        worker_legacy_partial:
+          engine_calls: 1
+          remediation_transactions_rows: 1
+          request_status: not executed (exact value not pinned)
+          host_rule_state_mutation_fixture: absent or not pass
+        worker_owned:
+          complete: {request_status: executed, job_queue_status: completed}
+          partial_error: {request_status: failed, job_queue_status: failed}
+          both_modes:
+            row_counts: {remediation_transactions: 1, mutation_receipts: 1, mutation_entries: 1}
+            duplicate_enqueue: {error: nil, existing: true, action_id: unchanged, job_id: unchanged}
+            after_rebound_process_mutation: {network_execs: 2, network_authentications: 1}
+    - id: AC-33
+      description: >
+        Duplicate enqueue returns the existing action and a second claim of the
+        same job is record-only; a budget canceled before binding grants no
+        authority. Process death after entry, a lost entry reply, a rolled-back
+        entry insert, and a committed entry whose permit expired or was canceled
+        never invoke the engine, and a later apply on the same claim cannot
+        either. Recovery after the bound records the outcome as unknown, and an
+        entry lookup cannot mint another permit.
+      priority: critical
+      references_constraints: [C-13]
+      inputs:
+        fixture: newStoreFixture, a fresh DB with one approved remediation_requests row on rule mutation-fixture and a Store whose catalog and dependency readiness are set on (package-private); fixtureOperation for Coordinator/Operation
+        cases:
+          duplicate_enqueue_and_rebind:
+            test: TestMutationDurableClaims
+            steps: Store.Enqueue once, then 4 concurrent Enqueue for the same request; Dequeue, VerifyJob, BindClaim; json.Marshal(Claim); BindClaim again on the same job with a fresh budget; BindClaim with a random LeaseToken
+          canceled_budget:
+            test: TestMutationCanceledBudgetCannotBindAuthority
+            steps: MutationBudget from a job context canceled before BindClaim; BindClaim called with a different, live context
+          process_death_after_entry:
+            test: TestMutationProcessDeathAfterEntry
+            steps: the test re-execs itself (OPENWATCH_MUTATION_CRASH_CONFIG) with an 11s ceiling; the child's enter wrapper commits the real entry, writes marker "committed-before-engine" and calls os.Exit(23); the engine stub would write "engine-ran". The parent calls Store.ReconcileUnknown(limit 10) before end_ns, after end_ns plus 20ms, and once more
+          entry_reply_lost:
+            test: TestMutationEntryReplyLossCannotMintExecution
+            steps: enter wrapper commits the real entry, then returns a permit holding only its id, state "unknown" and sentinel "reply lost after committed entry"; Finish(nil); FreezeTerminal; ResolveEntry under budget.Record; newMutationFactory; a second Apply; FreezeTerminal; RecordFrozen
+          entry_insert_rolled_back:
+            test: TestMutationKnownEntryRollbackSpendsAttempt
+            steps: BEFORE INSERT trigger fixture_entry_failure on mutation_entries raises 'entry insert failure'; Apply; drop the trigger; Apply again; Finish(ErrPreEntryBusy); FreezeTerminal; RecordFrozen
+          committed_entry_expired_permit:
+            test: TestMutationCommittedEntryCannotSpendExpiredPermit
+            modes:
+              deadline: 11s ceiling; enter wrapper waits until the budget PreEntry bound plus 1ms after the real commit
+              canceled: enter wrapper cancels the caller context after the real commit
+            steps: Apply; Apply again with a live context; Finish(nil); FreezeTerminal; Finalize
+      expected_output:
+        duplicate_enqueue_and_rebind:
+          duplicate_enqueue: {error: nil, existing: true, action_id: same, job_id: same}
+          first_bind: {error: nil, record_only: false}
+          claim_json_marshal: error (Claim.MarshalJSON returns protectedmutation.ErrInvalid)
+          second_bind: {error: nil, record_only: true, budget_bounds: equal to the first claim's}
+          stale_lease_bind: non-nil error
+          row_counts: {mutation_actions: 1, mutation_claims: 1, job_queue: 1}
+        canceled_budget: {bind: error or record_only true, mutation_actions_start_ns: "NULL"}
+        process_death_after_entry:
+          child_exit_code: 23
+          marker_after_crash: committed-before-engine
+          rows_after_crash: {mutation_entries: 1, mutation_receipts: 0, active_entry_id: non-null}
+          reconcile_before_end_ns: {recorded: 0}
+          reconcile_after_end_ns: {recorded: 1}
+          receipt: {decision: progress_unknown, reason: recording_unknown, job_queue_status: failed, active_entry_id: non-null}
+          reconcile_again: {recorded: 0}
+          marker_after_recovery: committed-before-engine
+        entry_reply_lost:
+          apply: {error: errors.Is sentinel, engine_calls: 0}
+          finish_error: errors.Is sentinel
+          freeze_before_resolution: non-nil error
+          resolve_entry: {entry_state: committed}
+          new_mutation_factory: non-nil error
+          second_apply: {error: non-nil, engine_calls: 0}
+          receipt: {decision: progress_unknown, reason: recording_unknown, clear_hold: false}
+        entry_insert_rolled_back:
+          first_apply: {error: non-nil, engine_calls: 0}
+          apply_after_trigger_dropped: {error: non-nil, engine_calls: 0}
+          outcome_deferrable: false
+          receipt_decision: not_started
+        committed_entry_expired_permit:
+          apply_error: {deadline: context.DeadlineExceeded, canceled: context.Canceled}
+          engine_calls: 0
+          second_apply: {error: non-nil, engine_calls: 0}
+          finalize_error: nil
+          mutation_entries_for_action: 1
+          active_entry_id: non-null
+    - id: AC-34
+      description: >
+        A second claim of the same rollback job is record-only and cannot enter
+        while the first runs. A rollback uses only its own request's retained
+        journal: another request on the same host, with the same or another
+        rule, cannot name it explicitly or reach it by implicit selection, and
+        the refusal leaves no action, job or intent. Native rollback mapping
+        keeps partial and error results with their raw engine record. A changed
+        or missing native target, or zero reversible steps, refuses before
+        entry, and a failed or stale restore never becomes rolled_back. The
+        original apply journal is unchanged.
+      priority: critical
+      references_constraints: [C-14]
+      inputs:
+        rollback_fixture: preparedRollback, an SSH fixture (networkMutation) apply for rule mutation-fixture finalized with a synthetic native SQLite record (one capturable step 0, pre_state data {value original}); a rollback Store.Enqueue with TargetTxnID set to that transaction; claim bound and Coordinator.Prepare run with prepareNative unless stated
+        cases:
+          concurrent_rollback_claims:
+            test: TestMutationConcurrentRollbackClaims
+            build_tag: openwatch_adapter_fixture
+            steps: a second BindClaim on the same rollback job with a fresh budget, and Prepare of that claim; the original Rollback blocks inside the engine, which returns {status partially_restored, evidence '{"fixture_partial":true}'} and error "synthetic restore stopped"; the duplicate Rollback runs while the original is blocked
+          native_return_flags:
+            test: TestMutationNativeRollbackReturnFlags
+            function: mapNativeRollbackReturn
+            raw: kensaapi.RollbackResult {step_index 3, mechanism fixture, detail "operator attention", source manual}
+            cases: [{success: true, partial: false}, {success: false, partial: false}, {success: true, partial: true}, {success: false, partial: true}, nil]
+          native_target_changes:
+            test: TestMutationNativeRollbackTargetChanges
+            build_tag: openwatch_adapter_fixture
+            modes:
+              file_loss: native SQLite file renamed to .moved after Prepare
+              changed_prestate: pre_states.state_json set to '{"value":"redirected"}' after Prepare
+              changed_prestate_before_capture: same edit with Prepare not running prepareNative; prepareNative called afterwards
+              zero_reversible: the target's pre_states rows deleted after Prepare
+          stale_rollback:
+            test: TestMutationStaleRollbackPreservesApply
+            build_tag: openwatch_adapter_fixture
+            modes:
+              restored: engine runs one command and returns {status rolled_back, evidence '{"restored":true}'}, nil error
+              partial_error: >-
+                engine returns {status partially_restored, evidence ' { "partial" : true } '}
+                and sentinel "restore incomplete"
+              stale_success: as restored, then credentials.username set to 'changed' after FreezeTerminal, before Finalize
+          staged_rollback_entry:
+            test: TestMutationStagedRollbackEntry
+            build_tag: openwatch_adapter_fixture
+            steps: the apply transaction is recorded with status staged; the rollback engine returns error "synthetic restore stopped"
+          json_integer_identity:
+            test: TestMutationJSONEvidencePreservesIntegerIdentity
+            function: equalJSON
+            pairs:
+              - '{"value":9007199254740992} vs {"value":9007199254740993}'
+              - '{ "value" : 9007199254740993 } (extra whitespace) vs {"value":9007199254740993}'
+          other_requests_target:
+            test: TestMutationRollbackRefusesAnotherRequestsTarget
+            build_tag: openwatch_adapter_fixture
+            setup: preparedRollback, then a second request on the same host in status executed, with rule mutation-fixture or other-fixture-rule
+            calls: [the owning request's explicit rollback as a control, the second request's rollback naming the first request's target, the second request's implicit rollback]
+      expected_output:
+        concurrent_rollback_claims:
+          second_bind: {error: nil, record_only: true}
+          duplicate_prepare: returns a non-nil record-only Operation
+          duplicate_rollback_error: non-nil
+          original_rollback: {error: non-nil, engine_calls: 1}
+          finalize_error: nil
+          mutation_entries_for_action: 1
+          apply_journal_row: to_jsonb of the source_journal_id row identical before and after
+        native_return_flags:
+          status: {success_only: rolled_back, neither: failed, success_and_partial: partially_restored, partial_only: partially_restored}
+          evidence: unmarshals to a kensaapi.RollbackResult DeepEqual to the raw input
+          err_when_not_success: equals raw.Detail ("operator attention")
+          nil_input: {result: nil, error: nil}
+        native_target_changes:
+          file_loss_changed_prestate_zero_reversible: {rollback_error: non-nil, engine_calls: 0, mutation_entries_for_action: 0}
+          changed_prestate_before_capture: {prepare_native_error: non-nil}
+        stale_rollback:
+          restored: {disposition: restored, request_after: rolled_back}
+          partial_error: {rollback_error: errors.Is sentinel, queue_status: failed, request_after: executed}
+          stale_success: {queue_status: failed, request_after: executed, disposition: stale_origin, clear_hold: false}
+          all_modes: {apply_journal_row: row_to_json bytes of the request's remediation_transactions row unchanged, engine_calls: 1}
+        staged_rollback_entry: {engine_calls: 1, mutation_entries_for_action: 1}
+        json_integer_identity: {distinct_large_integers_equal: false, whitespace_only_difference_equal: true}
+        other_requests_target: {control: Existing true, explicit: error, implicit: error, second_request_actions: 0, remediation_jobs: unchanged, queued_rollback_intents: unchanged, first_request_journal: unchanged}
+    - id: AC-35
+      description: >
+        Every writer and affected-row failure rolls back the entire terminal
+        bundle. Identical retry and lost commit acknowledgment resolve from
+        exact input and stored decision; conflicting retry refuses and never
+        calls the engine. A stale account or endpoint after freeze retains
+        history, records no projection and commits the exact stale decision;
+        matching replay ignores later edits.
+      priority: critical
+      references_constraints: [C-15]
+      inputs:
+        function: protectedmutation Store.Finalize, Store.RecordFrozen (recordFrozen), Store.ReconcileUnknown, Store.ClaimSignals and remediation.Service.RecordMutationWith
+        fixture: newStoreFixture on a fresh test database; request on rule mutation-fixture in status approved, enqueued as apply, claimed and entered; engine run stubbed per case; output frozen with FreezeTerminal
+        build_tag: openwatch_adapter_fixture for concurrency_fixture_test.go and terminal_matrix_fixture_test.go (mutationTerminalFixture, loopback SSH); recovery_test.go, terminal_test.go and writer_failure_test.go have none
+        cases:
+          concurrent_finalize: {test: TestMutationConcurrentTerminalReceipt, engine_result: two committed transactions, callers: 8 goroutines calling Finalize on the same claim and frozen input at once}
+          writer_failure_matrix:
+            test: TestMutationAtomicFailureMatrix
+            engine_result: two committed transactions, run once without (failed=false) and once with (failed=true) a synthetic semantic error
+            injection: BEFORE row trigger that raises an exception, or returns NULL (zero affected rows); the commit point is a DEFERRABLE INITIALLY DEFERRED constraint trigger on mutation_receipts, raise only
+            points: [remediation_transactions INSERT, mutation_submission_links INSERT, remediation_requests UPDATE, audit_events INSERT, job_queue UPDATE, mutation_receipts INSERT, mutation_host_heads UPDATE, commit, host_rule_state UPDATE (failed=false only), transactions INSERT (failed=false only), notifications INSERT (failed=true only)]
+            after_matrix: triggers dropped, Finalize called twice
+          receipt_insert_failure: {test: TestMutationTerminalAtomicFailure, engine_result: one partially_applied transaction plus error, injection: BEFORE INSERT trigger on mutation_receipts raising "injected receipt writer failure", after_failure: trigger dropped and Finalize retried}
+          journal_zero_rows: {test: TestMutationJournalRequiresAffectedRow, function: RecordMutationWith on a transaction whose Exec returns tag "INSERT 0 0" for INSERT INTO remediation_transactions, engine_result: one partially_applied transaction plus error}
+          lost_commit_reply: {test: TestMutationLostTerminalCommitReply, engine_result: two committed transactions plus semantic error, finalizer: real Finalize that commits then returns ErrRecordingUnknown; called through recordFrozen inside budget.Record}
+          record_frozen_retry: {test: TestMutationRecordOnlyAndSignals, engine_result: 'nil result, error "uncertain remote result"', calls: [RecordFrozen twice inside budget.Record, ClaimSignals, Consume on the permit and on a copy of it, ClaimSignals again]}
+          conflicting_retry: {test: TestMutationExpiredEntryRecovery, ceiling: 12s, engine_result: 'nil result, error "completion unavailable"', calls: [ReconcileUnknown before the budget End, ReconcileUnknown after it, Finalize with the original frozen input, Apply again, ReconcileUnknown again]}
+          stale_origin:
+            test: TestMutationStaleTerminalReplay
+            engine_result: one partially_applied transaction, evidence {"progress":true}, error "engine stopped after progress"
+            edits_after_freeze: {account: credentials.username set to changed, endpoint: hosts.port set to 23, aba: username set to changed then back to ops}
+            replay: username set to later, then Finalize with the same frozen input
+      expected_output:
+        concurrent_finalize: {errors: 0, fresh: 1, replayed: 7, receipt_digest: identical for all 8, mutation_receipts: 1, remediation_transactions: 2, remediation_executed_audit_rows: 2}
+        writer_failure_matrix:
+          finalize_error: non-nil at every injection point
+          snapshot_unchanged: [remediation_requests row, job_queue row, mutation_host_heads row, remediation_transactions, mutation_receipts, mutation_submission_links, host_rule_state, transactions, audit_events, notifications]
+          after_matrix: {first_finalize: succeeds, second_finalize: Replayed true with equal Decision(), snapshot_after_replay: unchanged}
+        receipt_insert_failure: {finalize_error: non-nil, remediation_transactions: 0, mutation_receipts: 0, request_status: executing, job_queue_status: processing, retry_after_drop: succeeds}
+        journal_zero_rows: {record_mutation_error: 'non-nil ("remediation: mutation journal row missing")'}
+        lost_commit_reply: {error: nil, result_replayed: true, finalizer_calls: 1, remediation_transactions: 2, mutation_receipts: 1}
+        record_frozen_retry: {second_record_frozen_replayed: true, first_claim_signals: true, consume: {permit: true, copy: false, emitted: 1}, second_claim_signals: false, engine_calls: 1}
+        conflicting_retry:
+          reconcile_before_end: {recorded: 0}
+          reconcile_after_end: {recorded: 1, receipt_decision: progress_unknown, receipt_reason: recording_unknown, host_hold_retained: true}
+          late_finalize: ErrTerminalConflict
+          apply_again: {error: non-nil, engine_calls: 1}
+          reconcile_again: {recorded: 0}
+        stale_origin:
+          decision: {disposition: stale_origin, origin_disposition: account_changed for account and aba / endpoint_changed for endpoint, request_after: partially_applied, project_current: false, clear_hold: false}
+          terminal_audit_outcome: failure (audit_events id uuid.NewSHA1(action_id, "terminal-audit"))
+          stored: {remediation_requests.status: partially_applied, remediation_transactions.phase_result: partially_applied, mutation_host_heads.active_entry_id: not null}
+          replay_after_later_edit: {replayed: true, receipt_digest: equal to the first, remediation_transactions_for_action: 1}
+    - id: AC-36
+      description: >
+        Grants, v2 HMAC fields, actor type, fixed target and duplicate behavior
+        are checked; an accepted enqueue records exactly one action, job and
+        queued intent, and a refused one records none. Legacy v1 and missing
+        metadata cannot launch, and rejecting an entered job keeps its verified
+        claim and host hold. A v1 job the earlier version queued and left on the
+        queue across the upgrade is not lost silently: the worker logs one WARN
+        naming the job, the request and the reason legacy_untracked, and when
+        its v1 signature verifies with the queue key, an execute moves its
+        approved request on the same host to failed with a fixed note saying it
+        did not start because it was queued before the upgrade and no host
+        change was made. A rollback leaves its request's status as it was
+        (AC-38 states the note it adds), and an execute naming another host
+        leaves its request as it was. The store refuses enqueue while the reviewed
+        catalog or its dependencies are unavailable, and the API answers 503
+        when no protected mutation store is bound.
+      priority: critical
+      references_constraints: [C-16]
+      inputs:
+        signing: mutationjob.Marshal / mutationjob.Verify, domain "openwatch-remediation-v2\x00", envelope version 2 with 10 fields
+        build_tag: openwatch_adapter_fixture for enqueue_retry_fixture_test.go, api_mutation_fixture_test.go and api_rollback_retry_fixture_test.go
+        cases:
+          v2_payload: {test: TestMutationJobV2, key: 32 x 0x42, payload: 'Apply, rule_id rule-fixture, actor api_key with a UUID', fields_set_to_changed: [action_id, request_id, host_id, rule_id, actor_id, actor_type, kind], other_tampering: [duplicate action_id key, '"version":2 changed to "version":1', verify with key 32 x 0x41], rollback: Kind Rollback with TargetTxnID set and then uuid.Nil}
+          independent_vectors: {test: TestMutationJobIndependentVectors, file: internal/mutationjob/testdata/v2_vectors.json, vectors: [apply/system, apply/user, rollback/api_key, rollback/system], removal: each envelope field removed in turn}
+          catalog_gate: {tests: [TestMutationProductionCatalogUnavailable, TestMutationDependencyCannotBeImpliedByCatalog], function: Store.Enqueue apply with system actor, store_states: [catalogReady and dependencyReady both false, catalogReady true only]}
+          legacy_job: {test: TestMutationLegacyJobRefusesWithoutTrustingTarget, job: 'queue.Enqueue "remediation" {version: 1, host_id: random, request_id: the approved request}', calls: [VerifyJob, RejectJob(ErrInvalid)]}
+          linked_invalid_payload: {test: TestMutationRejectedLinkedJobIsRecordOnly, job: 'a v2 apply job dequeued with payload replaced by {}', calls: [VerifyJob, RejectJob(ErrInvalid)]}
+          entered_invalid_payload: {test: TestMutationRejectedEnteredJobPreservesHold, job: an entered apply whose engine returned an error, call: 'RejectJob(ErrInvalid) with payload {}'}
+          rollback_implicit_retry: {test: TestMutationRollbackImplicitRetry, fixture: preparedRollback with a retained committed or staged journal, calls: explicit-target Enqueue; 3 implicit (TargetTxnID nil); implicit with a user actor; explicit with a random target}
+          concurrent_implicit_rollback: {test: TestMutationConcurrentRollbackImplicitEnqueue, fixture: mutationTerminalFixture finalized, callers: 2 implicit rollback Enqueue calls held behind a FOR UPDATE on remediation_requests and then released}
+          rollback_lock_order: {test: TestMutationRollbackRetryLocksQueueBeforeRequest, setup: existing rollback job_queue row locked FOR UPDATE elsewhere, calls: [implicit rollback Enqueue, remediation_requests FOR UPDATE NOWAIT from another transaction while it waits]}
+          api_execute: {test: TestAPIMutationV2EnqueueAndDuplicate, endpoint: 'POST /api/v1/remediation/requests/{id}:execute on an approved request', callers: 'viewer once, security_admin twice, then GET /api/v1/remediation/requests/{id} as viewer'}
+          api_unavailable: {test: TestAPIMutationRefusesUnavailableProductionCatalog, server: freshAPIServer with no mutation store bound, calls: ':execute on approved as security_admin', note: 'the rollback case moved to AC-38: a staged request with no protected journal now answers the permanent 409 before the 503, and AC-38 keeps a protected rollback answering 503 with no store bound'}
+          api_rollback_lost_response: {test: TestAPIMutationRollbackLostResponseRetry, fixture: one protected synthetic apply recorded over loopback SSH, calls: 'viewer :rollback; security_admin :rollback with the response discarded after the server answers; 6 concurrent security_admin retries; one admin call'}
+          legacy_job_outcome: {test: TestProtectedWorkerReportsLegacyJob, function: ProtectedRemediationWorker.ProcessMutation, jobs: ['v1 execute signed with the queue key for an approved request', 'v1 rollback signed with the queue key for an executed request', 'v1 rollback signed with the queue key for an approved request', 'v1 execute signed with the queue key naming another host', 'v1 execute signed with a different key']}
+          worker_legacy: {test: TestProtectedMutationWorkerRejectsLegacy, function: ProtectedRemediationWorker.ProcessMutation, store: protectedmutation.New with the ProductionCatalog binding, job: legacy MarshalRemediationJob execute payload signed with the queue key, executor: Kensa remediate/rollback stubs counting calls}
+      expected_output:
+        v2_payload: {roundtrip: equal payload, every_tamper: Verify error, rollback_with_target: round-trips unchanged, rollback_without_target: Marshal error}
+        independent_vectors: {verify: accepted, signed_bytes_and_sha256: equal to bytes_hex and sha256, remarshal: byte-identical envelope, any_field_removed: Verify error}
+        catalog_gate: {neither_ready: ErrCatalogUnavailable with mutation_actions 0, catalog_only: ErrDependencyUnavailable}
+        legacy_job: {verify: error, job_queue_status: failed, request_status: approved, mutation_actions: 0, credprotect_submissions: 0}
+        linked_invalid_payload: {verify: error, claim_verification: rejected, job_queue_status: failed, receipt_decision: not_started, mutation_entries: 0}
+        entered_invalid_payload: {reject_error: nil, job_queue_status: processing, claim_verification: verified, host_hold_retained: true, mutation_receipts: 0}
+        rollback_implicit_retry: {explicit: Existing true, implicit_x3: Existing true with the same action_id and job_id, different_actor: ErrTerminalConflict, foreign_target: error, job_payload: unchanged, rollback_actions: 1, remediation_jobs: 2, rolled_back_queued_intents: 1}
+        concurrent_implicit_rollback: {lock_waiters: 2, errors: 0, results: 2 with one Existing false and the same ids, target_txn_id: first committed apply transaction TxnID, rollback_actions: 1, queued_intents: 1, mutation_entries: 1, mutation_receipts: 1}
+        rollback_lock_order: {enqueue_waits_on: 'SELECT id FROM job_queue WHERE id=$1 FOR UPDATE', request_nowait_lock: acquired, enqueue_after_release: nil error}
+        api_execute:
+          viewer: 403
+          security_admin: '202 {status: queued} both times, same job_id'
+          payload: {request_id: the request, actor_type: user, actor_id: security_admin user id, action_id: non-nil, target_txn_id: nil}
+          counts: {mutation_actions: 1, remediation_jobs: 1, remediation_executed_queued_intents: 1}
+          get_protected_mutation: {keys: 7, disposition: queued}
+          get_body_excludes: [source_pin, submission_id, fingerprint, native_bytes, owner_pid]
+        api_unavailable: {execute: 503, remediation_jobs: 0, mutation_actions: 0}
+        api_rollback_lost_response:
+          viewer: 403
+          lost_first_call: server answered 202; stored payload verifies with target_txn_id, action_id and actor_id of security_admin
+          retries: '6 x 202 {status: queued} with the original job_id'
+          admin: 409
+          counts: {rollback_actions: 1, remediation_jobs: 2, rolled_back_queued_intents: 1, mutation_entries: 1, payload_unchanged: true, ssh_execs: 2, ssh_authentications: 1}
+        legacy_job_outcome:
+          every_job: {job_queue_status: failed, last_error: legacy_untracked for a verified v1 job, engine_calls: 0}
+          execute: {request_status: failed, review_note: 'Remediation did not start: it was queued before this server was upgraded, and the upgraded server does not run jobs queued by the earlier version; request the fix again to run it. No host change was made.', warn: 'one, with job_id, request_id, reason legacy_untracked, request_status failed'}
+          rollback: {request_status: executed, review_note: 'the approver''s note, then a newline and the AC-38 note', warn: one with request_status executed}
+          rollback_naming_approved: {request_status: approved, warn: one}
+          other_host: {request_status: approved, warn: one with request_status approved}
+          different_key: {request_status: approved, warn_naming_request: none}
+        worker_legacy: {foreign_executor: NewProtectedRemediationWorker error, job_queue_status: failed, mutation_actions: 0, engine_calls: 0}
+    - id: AC-38
+      description: >
+        OpenWatch rolls back only a change it holds a protected record of: an
+        executed or staged request with a committed or staged journal step that
+        a protected apply recorded. The request read and list report this as
+        the required boolean rollback_available, a permanent property of the
+        request's record computed by the same condition the rollback uses, not
+        whether mutation support is available now. A rollback of an executed or
+        staged request without such a record, such as a change applied before
+        protected remediation, answers 409 remediation.rollback_unavailable,
+        not retryable, with a fixed message, before any retryable refusal and
+        whether or not mutation support is bound, and records no action or
+        job; a protected rollback with no mutation support bound still answers
+        the retryable 503. A rollback the earlier version queued for such a
+        request is dropped as AC-36 states, its status stays as it was, and
+        its review note gains once, after any note already there, a fixed note
+        that the rollback did not run, that OpenWatch cannot roll the change
+        back, the change's Kensa transaction IDs, and a pointer to the v0.9.0
+        upgrade notes. The note names no command. The UI offers Roll back only
+        when rollback_available is true (frontend-remediation-tab AC-12).
+      priority: critical
+      references_constraints: [C-14, C-16]
+      inputs:
+        condition: remediation.ProtectedRollbackTargetRow, used by remediation.RollbackAvailableSQL, Store.checkRollbackTarget, resolveRollbackTarget and the legacy rollback note
+        pre_protection_request: 'status executed or staged; one remediation_transactions row, phase_result committed, a kensa_txn_id, mutation_action_id NULL'
+        cases:
+          store: {test: TestMutationRollbackUnavailableBeforeProtection, function: Store.Enqueue rollback with a system actor, statuses: [executed, staged], catalog: [closed, open], plus: an apply of an approved request with the catalog open}
+          api_unbound: {test: TestAPIRollbackUnavailableBeforeProtection, server: freshAPIServer with no mutation store bound, requests: [pre-protection executed, pre-protection staged, approved], calls: [GET each as viewer, list by host as viewer, ':rollback on each pre-protection request as security_admin']}
+          api_bound: {test: TestAPIRollbackAvailable, build_tag: openwatch_adapter_fixture, fixture: protectedApplyAPIFixture complete, requests: [the protected executed request, pre-protection executed on its host, approved on its host], calls: [GET each as viewer, list by host as viewer, ':rollback on the pre-protection request', 'WithProtectedMutations(nil), then :rollback on the pre-protection and the protected request']}
+          own_rule_and_phase: {test: TestMutationRollbackTargetIsOwnRuleAndPhase, build_tag: openwatch_adapter_fixture, fixture: appliedRollbackTarget, extra_rows: 'with the request''s protected action id: on the request, rule other-fixture-rule committed and rule mutation-fixture rolled_back; on a second executed request of the host (rule second-fixture-rule), rule mutation-fixture committed and rule second-fixture-rule rolled_back', calls: [explicit rollback naming each extra row, implicit rollback, Get of both requests, rollback of the second request]}
+          rolled_back: {test: TestMutationRolledBackRequestHasNoRollback, build_tag: openwatch_adapter_fixture, fixture: 'preparedRollback, then a restored rollback finalized'}
+          legacy_rollback_note: {test: TestProtectedWorkerNotesDroppedLegacyRollback, jobs: ['v1 rollback for a pre-protection request with the approver note "approved by the change board", twice', 'v1 rollback for a pre-protection request with no note', 'v1 rollback naming another host']}
+      expected_output:
+        store: {error: ErrRollbackUnavailable and never ErrCatalogUnavailable or ErrDependencyUnavailable, mutation_actions: 0, job_queue: 0, get_rollback_available: false, approved_apply: nil error}
+        api_unbound: {rollback_available: false for all three on read and list, rollback: '409 remediation.rollback_unavailable, fault client, retryable false, the fixed message', remediation_jobs: 0, mutation_actions: 0}
+        api_bound:
+          rollback_available: {protected: true, pre_protection: false, approved: false, read_and_list_agree: true}
+          pre_protection_rollback: the same 409 with the store bound and unbound, mutation_actions 0
+          protected_rollback_unbound: 503 remediation.unavailable, retryable true
+        own_rule_and_phase: {explicit_other_rule_or_phase: refused with no rollback action, implicit_target: the committed step's TxnID, first_request_rollback_available: true, second_request_rollback_available: false, second_request_rollback: ErrRollbackUnavailable}
+        rolled_back: {before: 'executed, rollback_available true', after: 'rolled_back, rollback_available false, committed protected row retained'}
+        legacy_rollback_note:
+          note: 'Rollback requested before the upgrade did not run. This change cannot be rolled back by OpenWatch. Kensa transaction: <txn>. See the v0.9.0 upgrade notes, "Changes applied before the upgrade".'
+          with_approver_note: {request_status: executed, review_note: 'approver note, newline, note'}
+          second_job: review_note unchanged
+          without_note: review_note is the note alone
+          other_host: request unchanged
+          command_named: never
+    - id: AC-37
+      description: >
+        Stored summaries keep completed, failed and not_recorded distinct, and
+        cancellation cannot erase not_recorded. An existing NULL is unknown. The
+        request read and list expose only the seven closed summary keys, and
+        they, the 409 refusal and the 503 refusal carry none of the mutation's
+        stored internals: submission, claim, lease and entry identities, the
+        native owner, the source and engine pins, or the journal's raw evidence.
+        Free-core grants are unchanged: a viewer reads and lists requests.
+      priority: critical
+      references_constraints: [C-17]
+      inputs:
+        test: TestMutationStoredSafeSummary
+        function: remediation.Service.Get and Service.ListRequests, reading protected_mutation through mutationSummarySQL and parseMutationSummary
+        fixture: newStoreFixture on a fresh test database; one approved request on rule mutation-fixture; fixtureOperation enqueues and claims an apply
+        engine_result: nil result, error errors.Join(owssh.ErrNotRecorded, context.Canceled)
+        checkpoints:
+          before_action: request row with protected_mutation NULL and no mutation action
+          queued: after enqueue and claim, before Apply (no mutation_entries row)
+          in_progress: after Apply (entry exists, no receipt)
+          terminal: after Finish, FreezeTerminal and Finalize
+        http:
+          test: TestAPIMutationSummaryLeaksNoInternals
+          build_tag: openwatch_adapter_fixture
+          fixture: protectedApplyAPIFixture, one protected synthetic apply recorded over loopback SSH
+          modes: {completed: AdapterFixtureMutationComplete, failed: AdapterFixtureMutationPartialError}
+          internals: every stored value of 8 or more characters among credprotect_submissions id, owner_machine and owner_start; the action's submission-link submission, profile and evidence ids; its source_pin, engine_pin and engine_module_sum; its entry id, claim_id and lease_token; its receipt lease_token; and the journal's evidence text and keys
+          calls: [viewer GET the request, viewer GET the list, 'security_admin POST :execute', 'security_admin POST :rollback after the mutation store is unbound']
+      expected_output:
+        before_action: {protected_mutation: nil}
+        queued: {disposition: queued}
+        in_progress: {disposition: in_progress}
+        terminal: {disposition: not_recorded, reason: not_recorded, unresolved: true}
+        list_matches_get: ListRequests returns 1 item whose protected_mutation equals Get's
+        http:
+          completed: {request_status: executed, disposition: completed}
+          failed: {request_status: failed, disposition: failed}
+          summary_keys: [disposition, kind, origin_disposition, progress, reason, unresolved, version]
+          viewer_read_and_list: 200
+          execute_on_terminal: 409
+          rollback_without_store: 503 in completed mode
+          internals_collected: at least 5
+          internals_in_any_body: none

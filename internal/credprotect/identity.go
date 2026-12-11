@@ -48,42 +48,6 @@ type target struct {
 	hostRecord uuid.UUID // uuid.Nil when (host, username) has no record
 }
 
-// credentialUsername reads a credential's normalized username. It runs
-// before the lock is taken, to learn which lock to take; callers re-check it
-// under the lock with lockCredential.
-func credentialUsername(ctx context.Context, q pgx.Tx, credentialID uuid.UUID) (string, error) {
-	var u string
-	err := q.QueryRow(ctx, `SELECT username FROM credentials WHERE id = $1`, credentialID).Scan(&u)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return "", fmt.Errorf("%w: credential", ErrNotFound)
-	}
-	if err != nil {
-		return "", fmt.Errorf("credprotect: read credential: %w", err)
-	}
-	return normalizeUsername(u), nil
-}
-
-// lockCredential takes the lock for the credential's username and returns
-// the username, read again under the lock: a username edited in between
-// would otherwise leave the caller holding another account's lock.
-func lockCredential(ctx context.Context, tx pgx.Tx, credentialID uuid.UUID) (string, error) {
-	username, err := credentialUsername(ctx, tx, credentialID)
-	if err != nil {
-		return "", err
-	}
-	if err := lockUsername(ctx, tx, username); err != nil {
-		return "", err
-	}
-	again, err := credentialUsername(ctx, tx, credentialID)
-	if err != nil {
-		return "", err
-	}
-	if again != username {
-		return "", fmt.Errorf("%w: the credential's username changed; retry", ErrInvalid)
-	}
-	return username, nil
-}
-
 // identityRow is an identity as stored.
 type identityRow struct {
 	id        uuid.UUID
@@ -185,14 +149,15 @@ func ensureHostRecord(ctx context.Context, tx pgx.Tx, host uuid.UUID, username s
 type class struct {
 	scope     Scope
 	directory uuid.UUID
+	username  *string
 }
 
 func readClass(ctx context.Context, tx pgx.Tx, credentialID uuid.UUID) (class, error) {
 	var c class
 	var dir *uuid.UUID
 	err := tx.QueryRow(ctx, `
-		SELECT scope, directory_identity_id FROM credprotect_credential_classes WHERE credential_id = $1`,
-		credentialID).Scan(&c.scope, &dir)
+		SELECT scope, directory_identity_id, classified_username FROM credprotect_credential_classes WHERE credential_id = $1`,
+		credentialID).Scan(&c.scope, &dir, &c.username)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return class{scope: ScopeUnconfirmed}, nil
 	}
@@ -219,7 +184,10 @@ func readClass(ctx context.Context, tx pgx.Tx, credentialID uuid.UUID) (class, e
 //     scoped to the root.
 func (s *Store) resolveTarget(ctx context.Context, tx pgx.Tx, credentialID, host uuid.UUID,
 	username string) (target, error) {
-	now := s.clock.Now()
+	now, err := s.now(ctx, tx)
+	if err != nil {
+		return target{}, err
+	}
 	root, err := ensureRoot(ctx, tx, username, now)
 	if err != nil {
 		return target{}, err
@@ -234,6 +202,9 @@ func (s *Store) resolveTarget(ctx context.Context, tx pgx.Tx, credentialID, host
 	c, err := readClass(ctx, tx, credentialID)
 	if err != nil {
 		return target{}, err
+	}
+	if c.username == nil || *c.username != username {
+		return t, nil
 	}
 	switch c.scope {
 	case ScopeDirectory:
@@ -257,22 +228,6 @@ func (s *Store) resolveTarget(ctx context.Context, tx pgx.Tx, credentialID, host
 		}
 	}
 	return t, nil
-}
-
-// Resolve returns the scope an attempt by credentialID on host would have
-// now: the identity whose slot it would hold.
-func (s *Store) Resolve(ctx context.Context, credentialID, hostID uuid.UUID) (uuid.UUID, error) {
-	var id uuid.UUID
-	err := s.inTx(ctx, func(tx pgx.Tx) error {
-		username, err := lockCredential(ctx, tx, credentialID)
-		if err != nil {
-			return err
-		}
-		t, err := s.resolveTarget(ctx, tx, credentialID, hostID, username)
-		id = t.scope
-		return err
-	})
-	return id, err
 }
 
 // outstanding refuses while any attempt for a username holds a slot or
@@ -323,7 +278,10 @@ func (s *Store) CreateDirectory(ctx context.Context, name, username string) (uui
 		if err := lockUsername(ctx, tx, username); err != nil {
 			return err
 		}
-		now := s.clock.Now()
+		now, err := s.now(ctx, tx)
+		if err != nil {
+			return err
+		}
 		if _, err := ensureRoot(ctx, tx, username, now); err != nil {
 			return err
 		}
@@ -392,7 +350,10 @@ func (s *Store) AssertDistinct(ctx context.Context, candidate uuid.UUID, covers 
 			return fmt.Errorf("%w: the usable directory identities changed; review them and assert again",
 				ErrStaleAssertion)
 		}
-		now := s.clock.Now()
+		now, err := s.now(ctx, tx)
+		if err != nil {
+			return err
+		}
 		if err := resolveCandidate(ctx, tx, admitCandidateSQL, candidate); err != nil {
 			return err
 		}
@@ -430,7 +391,10 @@ func (s *Store) ResolveSame(ctx context.Context, candidate, into, actor uuid.UUI
 		if history {
 			return fmt.Errorf("%w: the candidate has protection history", ErrCandidate)
 		}
-		now := s.clock.Now()
+		now, err := s.now(ctx, tx)
+		if err != nil {
+			return err
+		}
 		if err := resolveCandidate(ctx, tx, retireCandidateSQL, candidate, into); err != nil {
 			return err
 		}
@@ -514,7 +478,10 @@ func (s *Store) ConfirmLocal(ctx context.Context, host uuid.UUID, username strin
 		if intent {
 			return fmt.Errorf("%w: a directory-bound attempt recorded intent for this host account", ErrBinding)
 		}
-		now := s.clock.Now()
+		now, err := s.now(ctx, tx)
+		if err != nil {
+			return err
+		}
 		if _, err := ensureRoot(ctx, tx, username, now); err != nil {
 			return err
 		}
@@ -557,65 +524,4 @@ func (s *Store) WithdrawLocal(ctx context.Context, host uuid.UUID, username stri
 type Target struct {
 	Scope     Scope
 	Directory uuid.UUID // for ScopeDirectory
-}
-
-// Classify sets what a credential claims about its account (spec C-12):
-// unconfirmed, local, or a directory identity for its username, a
-// candidate included. It is refused while any attempt for the username
-// holds a slot or counts in o. Nothing is copied or moved: restrictions
-// stay where they were recorded, and the classes of spec C-01 decide which
-// of them later attempts consult.
-func (s *Store) Classify(ctx context.Context, credentialID uuid.UUID, to Target) error {
-	return s.inTx(ctx, func(tx pgx.Tx) error {
-		username, err := lockCredential(ctx, tx, credentialID)
-		if err != nil {
-			return err
-		}
-		if err := outstanding(ctx, tx, username); err != nil {
-			return err
-		}
-		now := s.clock.Now()
-		switch to.Scope {
-		case ScopeUnconfirmed:
-			if _, err := tx.Exec(ctx, `DELETE FROM credprotect_credential_classes WHERE credential_id = $1`,
-				credentialID); err != nil {
-				return fmt.Errorf("credprotect: record classification: %w", err)
-			}
-			return nil
-		case ScopeLocal:
-		case ScopeDirectory:
-			d, err := readIdentity(ctx, tx, to.Directory)
-			if errors.Is(err, ErrNotFound) {
-				return fmt.Errorf("%w: no such directory identity", ErrClassification)
-			}
-			if err != nil {
-				return err
-			}
-			if d.scope != ScopeDirectory {
-				return fmt.Errorf("%w: not a directory identity", ErrClassification)
-			}
-			if d.username != username {
-				return fmt.Errorf("%w: the directory identity is for another username", ErrClassification)
-			}
-			if Admission(*d.admission) == AdmissionRetired {
-				return fmt.Errorf("%w: the directory identity is retired", ErrClassification)
-			}
-		default:
-			return fmt.Errorf("%w: unknown scope %q", ErrClassification, to.Scope)
-		}
-		var dir *uuid.UUID
-		if to.Scope == ScopeDirectory {
-			dir = &to.Directory
-		}
-		if _, err := tx.Exec(ctx, `
-			INSERT INTO credprotect_credential_classes (credential_id, scope, directory_identity_id, classified_at)
-			VALUES ($1, $2, $3, $4)
-			ON CONFLICT (credential_id) DO UPDATE
-			   SET scope = EXCLUDED.scope, directory_identity_id = EXCLUDED.directory_identity_id,
-			       classified_at = EXCLUDED.classified_at`,
-			credentialID, string(to.Scope), dir, now); err != nil {
-			return fmt.Errorf("credprotect: record classification: %w", err)
-		}
-		return nil
-	})
 }

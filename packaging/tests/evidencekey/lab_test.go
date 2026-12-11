@@ -1,6 +1,7 @@
 // Harness for the system-kensa-evidence-key process tests: the real
 // openwatch binary (serve and worker) against PostgreSQL and the local SSH
-// fixture (internal/ssh/testdata/sshd-faillock), with keys provisioned by the
+// fixture (internal/ssh/testdata/sshd-faillock, with sysctl added; see
+// startSSHFixture), with keys provisioned by the
 // real provision-identity-keys.sh and records checked by the released kensa
 // verify.
 //
@@ -13,6 +14,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -38,17 +40,14 @@ import (
 	cryptossh "golang.org/x/crypto/ssh"
 
 	"github.com/Hanalyx/openwatch/internal/audit"
-	"github.com/Hanalyx/openwatch/internal/correlation"
-	"github.com/Hanalyx/openwatch/internal/queue"
 	"github.com/Hanalyx/openwatch/internal/remediation"
 	"github.com/Hanalyx/openwatch/internal/scheduler"
 	"github.com/Hanalyx/openwatch/internal/systemconfig"
-	"github.com/Hanalyx/openwatch/internal/worker"
 )
 
 const (
 	labRule      = "etc-group-backup-permissions"
-	labSSHImage  = "openwatch-test/sshd-faillock"
+	labSSHImage  = "openwatch-test/evidencekey-host"
 	labProvImage = "openwatch-test/provision"
 )
 
@@ -129,6 +128,39 @@ func runOut(t *testing.T, name string, args ...string) string {
 	return strings.TrimSpace(string(out))
 }
 
+// imageIDPattern is the image ID docker build -q prints.
+var imageIDPattern = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
+
+// labHostPackages is what the lab host adds to the SSH fixture: procps-ng
+// gives it sysctl, which every real host has and AC-08's sysctl rule reads.
+const labHostPackages = "\nRUN dnf -y -q install procps-ng && dnf clean all\n"
+
+// dockerBuildHost builds the SSH fixture's Dockerfile with labHostPackages
+// appended, in the fixture's directory, under the lab's own tag, and returns
+// the image ID from stdout alone. The fixture's Dockerfile and its tags are
+// shared with other packages and with other checkouts on the same docker
+// host, so the lab neither changes that file nor runs a shared tag.
+func dockerBuildHost(t *testing.T, dir string) string {
+	t.Helper()
+	base, err := os.ReadFile(filepath.Join(dir, "Dockerfile"))
+	if err != nil {
+		t.Fatalf("read the SSH fixture's Dockerfile: %v", err)
+	}
+	var stderr bytes.Buffer
+	cmd := exec.Command("docker", "build", "-q", "-t", labSSHImage, "-f", "-", dir)
+	cmd.Stdin = strings.NewReader(string(base) + labHostPackages)
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("docker build: %v\n%s", err, redact(string(tail(stderr.Bytes()))))
+	}
+	id := strings.TrimSpace(string(out))
+	if !imageIDPattern.MatchString(id) {
+		t.Fatalf("docker build printed %q on stdout, not an image ID", redact(string(tail([]byte(id)))))
+	}
+	return id
+}
+
 // containerIDPattern is the full container ID docker run -d prints.
 var containerIDPattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
@@ -202,6 +234,20 @@ func kensaVerifyBin(t *testing.T, app string) string {
 // registers the fixture host through a serve process with the key in place.
 func newLab(t *testing.T) *lab {
 	t.Helper()
+	return buildLab(t, false)
+}
+
+// newPinnedCorpusLab is newLab with the whole pinned Kensa rules tree as the
+// rules directory, copied from the module directory the source lock pins.
+// Preview needs it: a one-rule directory is not the pinned corpus, so a
+// preview of it refuses before any command.
+func newPinnedCorpusLab(t *testing.T) *lab {
+	t.Helper()
+	return buildLab(t, true)
+}
+
+func buildLab(t *testing.T, pinnedCorpus bool) *lab {
+	t.Helper()
 	parent := testDSN(t)
 	requireContainerTests(t)
 	app := appDir(t)
@@ -219,13 +265,18 @@ func newLab(t *testing.T) *lab {
 
 	l.rulesDir = filepath.Join(l.work, "rules")
 	_ = os.MkdirAll(l.rulesDir, 0o755)
-	rule, err := os.ReadFile(filepath.Join(app, "internal", "kensa", "testdata", "evidencekey", labRule+".yml"))
-	if err != nil {
-		t.Fatal(err)
+	if pinnedCorpus {
+		copyPinnedRules(t, app, l.rulesDir)
+	} else {
+		rule, err := os.ReadFile(filepath.Join(app, "internal", "kensa", "testdata", "evidencekey", labRule+".yml"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(l.rulesDir, labRule+".yml"), rule, 0o644); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if err := os.WriteFile(filepath.Join(l.rulesDir, labRule+".yml"), rule, 0o644); err != nil {
-		t.Fatal(err)
-	}
+	var err error
 
 	l.keys = filepath.Join(l.work, "keys")
 	l.keyFile = filepath.Join(l.keys, "kensa-evidence.key")
@@ -355,8 +406,10 @@ func keyIDOf(t *testing.T, path string) string {
 
 func (l *lab) startSSHFixture() {
 	t := l.t
-	runOut(t, "docker", "build", "-q", "-t", labSSHImage, filepath.Join(l.app, "internal", "ssh", "testdata", "sshd-faillock"))
-	l.sshID = dockerRunDetached(t, "--rm", "-p", "127.0.0.1::22", labSSHImage)
+	// Run by ID: a concurrent build that retags labSSHImage cannot change
+	// the image this lab starts.
+	image := dockerBuildHost(t, filepath.Join(l.app, "internal", "ssh", "testdata", "sshd-faillock"))
+	l.sshID = dockerRunDetached(t, "--rm", "-p", "127.0.0.1::22", image)
 	t.Cleanup(func() { _ = exec.Command("docker", "rm", "-f", l.sshID).Run() })
 	port := runOut(t, "docker", "port", l.sshID, "22/tcp")
 	p, err := strconv.Atoi(port[strings.LastIndex(port, ":")+1:])
@@ -538,17 +591,6 @@ func (l *lab) sshCommands() []string {
 	return strings.Split(out, "\n")
 }
 
-// touching counts the commands in cmds that name path.
-func touching(cmds []string, path string) int {
-	n := 0
-	for _, c := range cmds {
-		if strings.Contains(c, path) {
-			n++
-		}
-	}
-	return n
-}
-
 // hostMode is the octal mode of /etc/group- on the fixture.
 func (l *lab) hostMode() string { return l.sshExec("stat", "-c", "%a", "/etc/group-") }
 
@@ -589,11 +631,6 @@ func (p *proc) stop() {
 		_ = p.cmd.Wait()
 	})
 }
-
-// pause and resume stop and continue the process group without ending it,
-// so a test can decide which of two running processes takes a job.
-func (p *proc) pause()  { _ = syscall.Kill(-p.cmd.Process.Pid, syscall.SIGSTOP) }
-func (p *proc) resume() { _ = syscall.Kill(-p.cmd.Process.Pid, syscall.SIGCONT) }
 
 // logTail is the redacted end of the process log, for a failure message.
 func (p *proc) logTail(secrets ...string) string {
@@ -740,8 +777,11 @@ func (l *lab) createFixtureHost() {
 }
 
 // newRequest creates an approved remediation request through the API.
-func (l *lab) newRequest() uuid.UUID {
-	r := l.api("POST", "/api/v1/remediation/requests", map[string]any{"host_id": l.hostID, "rule_id": labRule})
+func (l *lab) newRequest() uuid.UUID { return l.newRequestFor(labRule) }
+
+// newRequestFor creates a remediation request for rule on the lab host.
+func (l *lab) newRequestFor(rule string) uuid.UUID {
+	r := l.api("POST", "/api/v1/remediation/requests", map[string]any{"host_id": l.hostID, "rule_id": rule})
 	if r.status != 201 {
 		l.t.Fatalf("create remediation request: %s", r)
 	}
@@ -755,18 +795,6 @@ func (l *lab) execute(id uuid.UUID) string {
 		l.t.Fatalf("execute: %s", r)
 	}
 	return l.waitTerminal(id)
-}
-
-// enqueueExecute signs and enqueues the execute job directly, for a worker
-// running without serve.
-func (l *lab) enqueueExecute(id uuid.UUID) {
-	body := worker.MarshalRemediationJob(l.queueKey, worker.RemediationPayload{
-		RequestID: id, HostID: uuid.MustParse(l.hostID), RuleID: labRule, Action: worker.RemediationActionExecute,
-	})
-	ctx := correlation.Set(context.Background(), correlation.Generate("ow106-test"))
-	if _, err := queue.Enqueue(ctx, l.pool, worker.RemediationJobType, body); err != nil {
-		l.t.Fatalf("enqueue: %v", err)
-	}
 }
 
 func (l *lab) waitTerminal(id uuid.UUID) string {
@@ -820,36 +848,6 @@ func (l *lab) record(id uuid.UUID) record {
 	return record{form: evs[0].Form, bytes: evs[0].Bytes, keyID: env.SigningKeyID, kensaID: evs[0].KensaTxnID}
 }
 
-// trustDir copies only the kept .pub files, as an operator hands them to an
-// auditor, and fails if any of them holds a private key.
-func (l *lab) trustDir(only ...string) string {
-	t := l.t
-	dir := t.TempDir()
-	entries, err := os.ReadDir(l.pubDir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, e := range entries {
-		if !strings.HasSuffix(e.Name(), ".pub") {
-			continue
-		}
-		if len(only) > 0 && !inList(only, strings.TrimSuffix(e.Name(), ".pub")) {
-			continue
-		}
-		b, err := os.ReadFile(filepath.Join(l.pubDir, e.Name()))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if bytes.Contains(b, []byte("PRIVATE KEY")) {
-			t.Fatalf("kept public key %s holds a private key", e.Name())
-		}
-		if err := os.WriteFile(filepath.Join(dir, e.Name()), b, 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
-	return dir
-}
-
 func inList(list []string, s string) bool {
 	for _, x := range list {
 		if x == s {
@@ -872,14 +870,58 @@ func (l *lab) verify(rec record, trust string) (int, string) {
 	return cmd.ProcessState.ExitCode(), string(out)
 }
 
-// tookIt reports whether the process with Kensa store prefix took the
-// transaction: its own Kensa store holds the transaction id.
-func (l *lab) tookIt(sub, kensaID string) bool {
-	matches, _ := filepath.Glob(filepath.Join(l.work, sub+"-*.db*"))
-	for _, m := range matches {
-		if b, err := os.ReadFile(m); err == nil && bytes.Contains(b, []byte(kensaID)) {
-			return true
+// copyPinnedRules copies the rules tree of the Kensa module the source lock
+// pins into dir. The module directory is read only; the copy is checked
+// against every rules/ digest in the lock, so it follows a version bump and
+// fails rather than run a lab on a corpus the lock does not name.
+func copyPinnedRules(t *testing.T, app, dir string) {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join(app, "internal", "ssh", "sudo_sources.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var lock struct {
+		Sources []struct {
+			Kind, Version string
+			Files         []struct{ Path, SHA256 string }
 		}
 	}
-	return false
+	if err = json.Unmarshal(raw, &lock); err != nil {
+		t.Fatal(err)
+	}
+	version, want := "", map[string]string{}
+	for _, src := range lock.Sources {
+		if src.Kind == "kensa" {
+			version = src.Version
+			for _, f := range src.Files {
+				if rel, ok := strings.CutPrefix(f.Path, "rules/"); ok {
+					want[rel] = f.SHA256
+				}
+			}
+		}
+	}
+	cmd := exec.Command("go", "list", "-m", "-f", "{{.Dir}} {{.Version}}", "github.com/Hanalyx/kensa")
+	cmd.Dir = app
+	out, err := cmd.Output()
+	fields := strings.Fields(string(out))
+	if err != nil || len(fields) != 2 || fields[1] != version || len(want) == 0 {
+		t.Fatalf("pinned Kensa module: %v %q, lock version %s with %d rule files", err, fields, version, len(want))
+	}
+	src := filepath.Join(fields[0], "rules")
+	for rel, digest := range want {
+		b, err := os.ReadFile(filepath.Join(src, filepath.FromSlash(rel)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if sum := sha256.Sum256(b); hex.EncodeToString(sum[:]) != digest {
+			t.Fatalf("rules/%s differs from the source lock", rel)
+		}
+		target := filepath.Join(dir, filepath.FromSlash(rel))
+		if err = os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err = os.WriteFile(target, b, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
 }

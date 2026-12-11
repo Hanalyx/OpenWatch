@@ -28,7 +28,7 @@ spec:
   # slice 2), entered as never with the same shared reason: the fingerprint
   # keys identify every password in the protection history, so deleting one
   # would make its records unmatchable. The undecided list is unchanged.
-  version: "1.4.0"
+  version: "1.8.0"
   status: approved
   tier: 1
 
@@ -127,6 +127,10 @@ spec:
         keeping every row whose column is NULL. All five entries naming
         a column satisfy this today. The rule exists so the sixth is
         caught by CI rather than by review.
+        The host_observation_heads entry is StateNever with a nonempty
+        ordering-retention reason, no TTL and zero grace. History pruning
+        retains heads, watermarks and live provenance. SQL guards and
+        downgrade refuse resetting populated ordering state.
       type: technical
       enforcement: error
     - id: C-02
@@ -150,6 +154,10 @@ spec:
         entirely, which keys on used_at. Enumerating tables and
         demanding an explicit decision is the only version that cannot
         miss one.
+        The host_observation_heads entry is StateNever with a nonempty
+        ordering-retention reason, no TTL and zero grace. History pruning
+        retains heads, watermarks and live provenance. SQL guards and
+        downgrade refuse resetting populated ordering state.
       type: technical
       enforcement: error
     - id: C-03
@@ -320,6 +328,37 @@ spec:
         state of the decision and pointing at bugs/OW-013.
       type: technical
       enforcement: error
+    - id: C-14
+      description: >-
+        credprotect_classification_events and
+        credprotect_classification_heads are StateNever, with reasons and no
+        TTL/grace. Preserve history after current-class removal and
+        permitted credential deletion.
+      type: security
+      enforcement: error
+
+    - id: C-15
+      description: "Register sudo host_policy, account_gates, challenges, evidence, profiles, submission_bindings, revocations and policy_events as StateNever, each with a reason and no TTL/Grace. No sweep/reset may remove authority or retained history."
+      type: technical
+      enforcement: error
+
+    - id: C-16
+      description: "Scan history, job_queue, immutable scan claims and terminal receipts remain StateUndecided and unswept with no TTL or grace. Scan heads are StateNever and cannot reset. Database references and guards reject deletion of live, unresolved or referenced records and published runs. This package introduces no history deletion permission. Future pruning needs a separate policy; missing receipt tests assert refusal only. Populated downgrade refuses loss."
+      type: technical
+      enforcement: error
+
+    - id: C-17
+      description: "Populated upgrade preserves old requests, journal, proofs, profiles, scan/observation heads. New diagnostic is NULL. Legacy active/queued work gets no entry authority. Any populated new state refuses downgrade before removal."
+      type: technical
+      enforcement: error
+    - id: C-18
+      description: "Real sweeper, direct parent deletes, cascade attempts and TRUNCATE cannot remove new evidence, host hold, linked journal, jobs or protection references. StateNever/Undecided have no TTL/grace. Empty-only down control passes."
+      type: technical
+      enforcement: error
+    - id: C-19
+      description: "Direct SQL violates every declared shape, uniqueness, link, immutability, budget, entry/head/receipt/queue and diagnostic rule. All reject without side effects. Multi-row and deferred-constraint cases are included."
+      type: technical
+      enforcement: error
 
   acceptance_criteria:
     - id: AC-01
@@ -334,6 +373,10 @@ spec:
         TTLColumn NOT NULL. This reads the schema, not the registry, so
         an entry naming a nullable column fails even though the entry
         itself is well formed.
+        The host_observation_heads entry is StateNever with a nonempty
+        ordering-retention reason, no TTL and zero grace. History pruning
+        retains heads, watermarks and live provenance. SQL guards and
+        downgrade refuse resetting populated ordering state.
       priority: critical
       references_constraints: [C-01]
     - id: AC-02
@@ -352,6 +395,10 @@ spec:
         registry entry names a table in that set. The test fails naming
         the table that has no entry. No part of this check reads a
         column name.
+        The host_observation_heads entry is StateNever with a nonempty
+        ordering-retention reason, no TTL and zero grace. History pruning
+        retains heads, watermarks and live provenance. SQL guards and
+        downgrade refuse resetting populated ordering state.
       priority: critical
       references_constraints: [C-02]
     - id: AC-03
@@ -513,3 +560,31 @@ spec:
         while both of them stay green.
       priority: critical
       references_constraints: [C-13, C-06]
+    - id: AC-17
+      description: >-
+        Both classification events and heads are registered StateNever with
+        nonempty reasons and no TTL/grace. A real sweep preserves the A to
+        unconfirmed to B chain and head, along with existing protection,
+        including after permitted credential deletion.
+      priority: critical
+      references_constraints: [C-14]
+    - id: AC-18
+      description: "All eight sudo tables retain referenced and unreferenced rows through a real sweep. Their database guards refuse deletion, truncation, immutable edits and epoch resets. Keep all proof and challenge links after live deletion."
+      priority: critical
+      references_constraints: [C-15]
+    - id: AC-19
+      description: "Real sweep preserves live claims, referenced receipts and StateNever scan heads. Parents, claims and receipts remain StateUndecided with no TTL. Direct deletes of referenced records refuse; hypothetical missing receipts cannot authorize replay. Populated downgrade and raw SQL immutable/order violations refuse."
+      priority: critical
+      references_constraints: [C-16]
+    - id: AC-20
+      description: "Populated upgrade preserves old requests, journal, proofs, profiles, scan/observation heads. New diagnostic is NULL. Legacy active/queued work gets no entry authority. Any populated new state refuses downgrade before removal."
+      priority: critical
+      references_constraints: [C-17]
+    - id: AC-21
+      description: "Real sweeper, direct parent deletes, cascade attempts and TRUNCATE cannot remove new evidence, host hold, linked journal, jobs or protection references. StateNever/Undecided have no TTL/grace. Empty-only down control passes."
+      priority: critical
+      references_constraints: [C-18]
+    - id: AC-22
+      description: "Direct SQL violates every declared shape, uniqueness, link, immutability, budget, entry/head/receipt/queue and diagnostic rule. All reject without side effects. Multi-row and deferred-constraint cases are included."
+      priority: critical
+      references_constraints: [C-19]

@@ -13,15 +13,15 @@
 //   AC-11  TestCmdServe_AllServerBuildersWired
 //   AC-12  TestCmdServe_RetentionSweeperWired
 //
-// These tests are source-inspection — they read cmd/openwatch/main.go
-// and the Slice B package directories and assert structural invariants.
-// A runtime ordering test would need to refactor cmdServe to accept
-// injected NewX wrappers; that lands when the spec next bumps to v1.1.0.
+// These tests inspect the serve path, its shared protected constructor and
+// package sources. They enforce structural wiring alongside runtime consumer tests.
 
 package main
 
 import (
+	"bytes"
 	"go/ast"
+	"go/format"
 	"go/parser"
 	"go/token"
 	"os"
@@ -40,6 +40,53 @@ func mainGoSource(t *testing.T) string {
 		t.Fatalf("read main.go: %v", err)
 	}
 	return string(src)
+}
+
+// compositionSource follows actual function bodies without counting comments.
+func compositionSource(t *testing.T, filename, name string) string {
+	t.Helper()
+	_, file, _, _ := runtime.Caller(0)
+	fset := token.NewFileSet()
+	parsed, err := parser.ParseFile(fset, filepath.Join(filepath.Dir(file), filename), nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, decl := range parsed.Decls {
+		fn, ok := decl.(*ast.FuncDecl)
+		if !ok || fn.Name.Name != name {
+			continue
+		}
+		var out bytes.Buffer
+		if err := format.Node(&out, fset, fn.Body); err != nil {
+			t.Fatal(err)
+		}
+		return out.String()
+	}
+	t.Fatalf("%s missing function %s", filename, name)
+	return ""
+}
+
+func protectedComposition(t *testing.T) (string, string) {
+	t.Helper()
+	serve := compositionSource(t, "main.go", "cmdServe")
+	for _, want := range []string{
+		"inventory, inventoryErr := buildProtectedInventory(pool, protection.process, cfgStore, bus, pinger)",
+		"liveSvc, discoSvc, collSvc := inventory.liveness, inventory.discovery, inventory.collector",
+	} {
+		if !strings.Contains(serve, want) {
+			t.Errorf("serve missing protected composition: %s", want)
+		}
+	}
+	inventory := compositionSource(t, "protected_inventory.go", "buildProtectedInventory")
+	for _, want := range []string{
+		"observations := process.Observations()",
+		"protectedread.New(protectedread.Dependencies{Process: process, Observations: observations,",
+	} {
+		if !strings.Contains(inventory, want) {
+			t.Errorf("inventory missing shared protection input: %s", want)
+		}
+	}
+	return serve, inventory
 }
 
 // orderedContains reports whether all needles appear in src in the
@@ -79,19 +126,22 @@ func TestMainImportsSliceBPackages(t *testing.T) {
 // AC-02: cmdServe's textual boot sequence matches C-01.
 func TestCmdServe_BootSequenceOrder(t *testing.T) {
 	t.Run("system-daemon-orchestration/AC-02", func(t *testing.T) {
-		src := mainGoSource(t)
+		src, inventory := protectedComposition(t)
 		seq := []string{
 			"eventbus.NewBus",
 			"alertrouter.NewRouter",
 			"router.Register",
 			"router.Start",
-			"liveness.NewService",
-			"liveSvc.Run",
+			"buildProtectedInventory",
+			"protection.Go(liveSvc.Run)",
 			"server.New",
 			"srv.Run",
 		}
 		if _, missing := orderedContains(src, seq); missing != "" {
 			t.Errorf("boot sequence broken — could not find %q after the preceding step", missing)
+		}
+		if !strings.Contains(inventory, "liveness.NewService(pool, audit.Emit, bus).WithPinger(pinger).WithProtectedPrivilegeProbe(observations, sshprivilege.ProtectedProbe(reads))") {
+			t.Error("inventory does not construct liveness with its protected probe")
 		}
 	})
 }
@@ -130,12 +180,12 @@ func TestCmdServe_RouterStartBeforeLivenessRun(t *testing.T) {
 	t.Run("system-daemon-orchestration/AC-04", func(t *testing.T) {
 		src := mainGoSource(t)
 		idxRouterStart := strings.Index(src, "router.Start(ctx)")
-		idxGoLive := strings.Index(src, "go liveSvc.Run(ctx)")
+		idxGoLive := strings.Index(src, "protection.Go(liveSvc.Run)")
 		if idxRouterStart < 0 || idxGoLive < 0 {
-			t.Fatalf("router.Start / go liveSvc.Run missing")
+			t.Fatalf("router.Start / joined liveSvc.Run missing")
 		}
 		if idxRouterStart > idxGoLive {
-			t.Errorf("router.Start(ctx) appears AFTER go liveSvc.Run — bus could see a publish before any subscriber exists (C-09 violation)")
+			t.Errorf("router.Start(ctx) appears after liveSvc.Run starts; a publish could precede subscription (C-09)")
 		}
 	})
 }
@@ -232,39 +282,29 @@ func TestCmdServe_RegistersStdoutWildcardChannel(t *testing.T) {
 }
 
 // @ac AC-08
-// AC-08: discovery service is constructed with the lookup +
-// credential wiring and threaded into the HTTP server via
-// server.WithDiscovery. Without this, POST /hosts/{id}/discovery:run
-// returns 503 server.unavailable.
+// AC-08: protected discovery construction reaches the HTTP server.
 func TestCmdServe_DiscoveryServiceWired(t *testing.T) {
 	t.Run("system-daemon-orchestration/AC-08", func(t *testing.T) {
-		src := mainGoSource(t)
-		patterns := []string{
-			"discovery.NewService(pool, audit.Emit, bus)",
-			"WithHostLookup(discovery.PoolHostLookup{Pool: pool})",
-			"WithCredentialService(credSvc)",
-			"WithDiscovery(discoSvc)",
+		src, inventory := protectedComposition(t)
+		if !strings.Contains(inventory, "discovery.NewService(pool, audit.Emit, publisher).WithProtectedReads(observations, reads)") {
+			t.Error("inventory does not construct protected discovery")
 		}
-		for _, p := range patterns {
-			if !strings.Contains(src, p) {
-				t.Errorf("main.go missing required pattern for AC-08: %q", p)
-			}
+		if !strings.Contains(src, "WithDiscovery(discoSvc)") {
+			t.Error("protected discovery does not reach the HTTP server")
 		}
 	})
 }
 
 // @ac AC-09
-// AC-09: collector + scheduler are wired and the scheduler runs in
-// its own goroutine. WithSSHTransport is required — without it
-// collector.RunCycle returns "ssh transport not wired" silently and
-// the scheduler does nothing.
+// AC-09: the scheduler uses protected collection and the shared lifecycle.
 func TestCmdServe_IntelligenceSchedulerWired(t *testing.T) {
 	t.Run("system-daemon-orchestration/AC-09", func(t *testing.T) {
-		src := mainGoSource(t)
+		src, inventory := protectedComposition(t)
+		if !strings.Contains(inventory, "collector.NewService(pool, audit.Emit, publisher).WithProtectedReads(observations, reads)") {
+			t.Error("inventory does not construct protected collection")
+		}
 		patterns := []string{
-			"collector.NewService(pool, audit.Emit, bus)",
-			"WithSSHTransport(",
-			"scheduler.NewService(pool,",
+			"scheduler.NewService(pool, intelRunner{collector: collSvc})",
 			"WithConfigLoader(cfgStore.LoadIntelligence)",
 		}
 		for _, p := range patterns {
@@ -272,7 +312,7 @@ func TestCmdServe_IntelligenceSchedulerWired(t *testing.T) {
 				t.Errorf("main.go missing required pattern for AC-09: %q", p)
 			}
 		}
-		runRe := regexp.MustCompile(`go\s+func\(\)\s*\{\s*_\s*=\s*intelSched\.Run\(ctx\)\s*\}\(\)`)
+		runRe := regexp.MustCompile(`protection\.Go\(func\(ctx context\.Context\)\s*\{\s*defer\s+intelSched\.Stop\(\)\s*_\s*=\s*intelSched\.Run\(ctx\)\s*\}\)`)
 		if !runRe.MatchString(src) {
 			t.Error("main.go does not start intelSched.Run in a goroutine")
 		}

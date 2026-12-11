@@ -19,19 +19,25 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"time"
 
 	"github.com/google/uuid"
 	openapitypes "github.com/oapi-codegen/runtime/types"
 
 	"github.com/Hanalyx/openwatch/internal/audit"
 	"github.com/Hanalyx/openwatch/internal/auth"
+	"github.com/Hanalyx/openwatch/internal/credprotect"
 	"github.com/Hanalyx/openwatch/internal/host"
 	"github.com/Hanalyx/openwatch/internal/kensa"
-	"github.com/Hanalyx/openwatch/internal/queue"
+	"github.com/Hanalyx/openwatch/internal/mutationjob"
+	"github.com/Hanalyx/openwatch/internal/protectedmutation"
 	"github.com/Hanalyx/openwatch/internal/remediation"
 	"github.com/Hanalyx/openwatch/internal/server/api"
-	"github.com/Hanalyx/openwatch/internal/worker"
 )
+
+// rollbackUnavailableMessage is the fixed answer to a rollback of a request
+// that holds no protected rollback target.
+const rollbackUnavailableMessage = "OpenWatch holds no protected record of this change that it can roll back; a change applied before protected remediation cannot be rolled back by OpenWatch"
 
 // toAPIRemediation maps a service request to the wire shape.
 func toAPIRemediation(rq remediation.Request) api.RemediationRequest {
@@ -47,6 +53,11 @@ func toAPIRemediation(rq remediation.Request) api.RemediationRequest {
 		ReviewedAt:     rq.ReviewedAt,
 		RebootRequired: &rebootReq,
 		Transactional:  &txnal,
+
+		RollbackAvailable: rq.RollbackAvailable,
+	}
+	if m := rq.ProtectedMutation; m != nil {
+		out.ProtectedMutation = &api.ProtectedMutationSummary{Version: api.ProtectedMutationSummaryVersion(m.Version), Kind: api.ProtectedMutationSummaryKind(m.Kind), Disposition: api.ProtectedMutationSummaryDisposition(m.Disposition), Reason: m.Reason, OriginDisposition: api.ProtectedMutationSummaryOriginDisposition(m.OriginDisposition), Progress: api.ProtectedMutationSummaryProgress(m.Progress), Unresolved: m.Unresolved}
 	}
 	if rq.ReviewedBy != nil {
 		rb := openapitypes.UUID(*rq.ReviewedBy)
@@ -364,22 +375,7 @@ func (h *handlers) ExecuteRemediation(w http.ResponseWriter, r *http.Request, ri
 		return
 	}
 
-	body := worker.MarshalRemediationJob(h.scanQueueKey, worker.RemediationPayload{
-		RequestID: rq.ID,
-		HostID:    rq.HostID,
-		RuleID:    rq.RuleID,
-		Action:    worker.RemediationActionExecute,
-		ActorID:   actorUUID(r),
-		ActorType: auth.FromContext(r.Context()).AuditActor().Type,
-	})
-	jobID, err := queue.Enqueue(ctx, h.pool, worker.RemediationJobType, body)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "server.error", "server",
-			"enqueue failed", true)
-		return
-	}
-	h.emitRemediationActQueued(ctx, r, rq, worker.RemediationActionExecute, jobID)
-	h.writeRemediationAccepted(w, rq, jobID)
+	h.enqueueProtectedMutation(w, r, rq, mutationjob.Apply)
 }
 
 // RollbackRemediation implements api.ServerInterface (FREE core, Tier A).
@@ -413,23 +409,15 @@ func (h *handlers) RollbackRemediation(w http.ResponseWriter, r *http.Request, r
 			"only an executed or staged request can be rolled back", false)
 		return
 	}
-
-	body := worker.MarshalRemediationJob(h.scanQueueKey, worker.RemediationPayload{
-		RequestID: rq.ID,
-		HostID:    rq.HostID,
-		RuleID:    rq.RuleID,
-		Action:    worker.RemediationActionRollback,
-		ActorID:   actorUUID(r),
-		ActorType: auth.FromContext(r.Context()).AuditActor().Type,
-	})
-	jobID, err := queue.Enqueue(ctx, h.pool, worker.RemediationJobType, body)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "server.error", "server",
-			"enqueue failed", true)
+	// The same value the read reports. It is permanent, so it answers before
+	// anything retryable, including an unbound or closed mutation catalog;
+	// the store checks it again under its own transaction.
+	if !rq.RollbackAvailable {
+		writeError(w, http.StatusConflict, "remediation.rollback_unavailable", "client", rollbackUnavailableMessage, false)
 		return
 	}
-	h.emitRemediationActQueued(ctx, r, rq, worker.RemediationActionRollback, jobID)
-	h.writeRemediationAccepted(w, rq, jobID)
+
+	h.enqueueProtectedMutation(w, r, rq, mutationjob.Rollback)
 }
 
 // writeRemediationAccepted writes the 202 envelope for a queued act. The body
@@ -456,31 +444,45 @@ func actorUUID(r *http.Request) uuid.UUID {
 	return id
 }
 
-// emitRemediationActQueued records who asked for an execute/rollback, from
-// where. The terminal remediation.executed / remediation.rolled_back audit
-// follows from the worker once the job completes.
-func (h *handlers) emitRemediationActQueued(ctx context.Context, r *http.Request,
-	rq remediation.Request, action string, jobID uuid.UUID) {
-	ident := auth.FromContext(r.Context())
-	detail, _ := json.Marshal(map[string]string{
-		"request_id": rq.ID.String(),
-		"host_id":    rq.HostID.String(),
-		"rule_id":    rq.RuleID,
-		"action":     action,
-		"job_id":     jobID.String(),
-		"outcome":    "queued",
-	})
-	code := audit.RemediationExecuted
-	if action == worker.RemediationActionRollback {
-		code = audit.RemediationRolledBack
+// enqueueProtectedMutation records the action, v2 job and intent audit in one
+// transaction. Errors expose only closed operational categories.
+func (h *handlers) enqueueProtectedMutation(w http.ResponseWriter, r *http.Request, rq remediation.Request, kind mutationjob.Kind) {
+	if h.mutationStore == nil || !h.mutationStore.UsesPool(h.pool) {
+		writeError(w, http.StatusServiceUnavailable, "remediation.unavailable", "server", "protected mutation unavailable", true)
+		return
 	}
-	queued := audit.Event{
-		ResourceType: "remediation_request",
-		ResourceID:   rq.ID.String(),
-		Detail:       detail,
+	actor := auth.FromContext(r.Context()).AuditActor()
+	if actorUUID(r) == uuid.Nil {
+		actor = audit.SystemActor()
 	}
-	ident.AuditActor().Set(&queued) // a token is api_key, not user; bugs/OW-100
-	audit.Emit(ctx, code, queued)
+	result, err := h.mutationStore.Enqueue(r.Context(), protectedmutation.EnqueueRequest{RequestID: rq.ID, Kind: kind, Actor: actor})
+	h.writeEnqueueOutcome(w, rq, kind, result, err)
+}
+
+// writeEnqueueOutcome answers a protected enqueue. Errors expose only closed
+// operational categories.
+func (h *handlers) writeEnqueueOutcome(w http.ResponseWriter, rq remediation.Request, kind mutationjob.Kind, result protectedmutation.EnqueueResult, err error) {
+	switch {
+	case err == nil && result.Finished != "":
+		// A replay of an action that already finished is not a new acceptance.
+		// Answering 202 here would tell the caller a job was queued when the
+		// only job has already ended. A rollback that refused before host
+		// contact never reaches this branch: Enqueue creates its next attempt.
+		writeErrorDetail(w, http.StatusConflict, "remediation.already_finished", "client",
+			"this "+kind.String()+" already finished with outcome "+result.Finished+" and cannot be repeated", false,
+			map[string]any{"outcome": result.Finished, "action_id": result.ActionID.String(), "job_id": result.JobID.String()})
+	case err == nil:
+		h.writeRemediationAccepted(w, rq, result.JobID)
+	case errors.Is(err, protectedmutation.ErrRollbackUnavailable):
+		// Permanent, so it is checked before the catalog's retryable 503.
+		writeError(w, http.StatusConflict, "remediation.rollback_unavailable", "client", rollbackUnavailableMessage, false)
+	case errors.Is(err, protectedmutation.ErrCatalogUnavailable) || errors.Is(err, protectedmutation.ErrDependencyUnavailable):
+		writeError(w, http.StatusServiceUnavailable, "remediation.unavailable", "server", "reviewed mutation support unavailable", true)
+	case errors.Is(err, protectedmutation.ErrHostHeld) || errors.Is(err, protectedmutation.ErrTerminalConflict) || errors.Is(err, remediation.ErrWrongState):
+		writeError(w, http.StatusConflict, "remediation.conflict", "client", "mutation conflicts with retained state", false)
+	default:
+		writeError(w, http.StatusInternalServerError, "server.error", "server", "mutation enqueue failed", true)
+	}
 }
 
 // GetRemediationPlan previews what a request's fix would do, without changing
@@ -491,68 +493,76 @@ func (h *handlers) emitRemediationActQueued(ctx context.Context, r *http.Request
 // host has since left, which is exactly the mistake Kensa's PlanStaleError
 // exists to prevent on the execute side.
 func (h *handlers) GetRemediationPlan(w http.ResponseWriter, r *http.Request, rid openapitypes.UUID) {
-	if denied := auth.EnforcePermission(w, r, auth.RemediationRead); denied {
+	ceiling := 60 * time.Second
+	if h.readCoordinator != nil {
+		ceiling = h.readCoordinator.Ceiling(kensa.PreviewRead)
+	}
+	budget, err := credprotect.NewReadBudget(r.Context(), ceiling)
+	if err != nil {
+		writePlanFailure(w, err)
+		return
+	}
+	defer budget.Close()
+	if auth.EnforcePermission(w, r, auth.RemediationRead) {
 		return
 	}
 	if !h.remediationSvcReady(w) {
 		return
 	}
-	ctx := r.Context()
+	ctx := budget.WorkContext()
 	req, err := h.remediationSvc.Get(ctx, uuid.UUID(rid))
+	if ctx.Err() != nil {
+		writePlanFailure(w, ctx.Err())
+		return
+	}
 	if mapRemediationErr(w, err) {
 		return
 	}
-	if h.remediationPlan == nil {
-		// Not an empty plan. An empty preview reads as "this fix does
-		// nothing", which is a different and much worse claim than "we cannot
-		// tell you yet".
-		//
-		// The 503 names the actual cause. An unusable evidence signing key is
-		// never one: planning does not sign, so the preview stays wired when
-		// only the key fails (system-kensa-evidence-key C-04).
-		writeError(w, http.StatusServiceUnavailable, "remediation.plan_unavailable", "server",
-			planUnavailableMessage(h.remediationPlanUnavailable), false)
+	// Not an empty plan: an empty preview reads as "this fix does nothing",
+	// a different and much worse claim than "we cannot tell you yet".
+	if h.remediationPlan == nil || h.readCoordinator == nil || h.protection == nil || !h.readCoordinator.UsesObservationStore(h.protection.Observations()) {
+		writeError(w, http.StatusServiceUnavailable, "remediation.plan_unavailable", "server", "protected preview is unavailable on this deployment", false)
 		return
 	}
-
-	plan, reason, planErr := h.remediationPlan(ctx, req.HostID, req.RuleID)
-	if planErr != nil {
-		// Planning reaches the host, so its failures are the host's, not the
-		// server's. Name which one rather than returning a bare 502.
-		writeError(w, http.StatusBadGateway, "remediation.plan_failed", "server",
-			planFailureMessage(reason, planErr), true)
+	operation, err := h.readCoordinator.BeginWithBudget(r.Context(), kensa.ReadRequest{ID: uuid.New(), HostID: req.HostID, RuleID: req.RuleID, Kind: kensa.PreviewRead}, budget)
+	if operation != nil {
+		defer operation.Close()
+	}
+	var plan *kensa.RemediationPlan
+	if err == nil {
+		plan, _, err = h.remediationPlan(operation.WorkContext(), operation)
+	}
+	if operation != nil {
+		if _, finishErr := operation.Finish(); finishErr != nil {
+			err = finishErr
+		}
+	}
+	if err == nil && plan == nil {
+		err = kensa.ErrKensaInternal
+	}
+	if err != nil {
+		writePlanFailure(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, toAPIPlan(plan))
-}
-
-// planUnavailableMessage names why planning is not wired on this server.
-func planUnavailableMessage(code string) string {
-	if code == kensa.EngineUnavailable {
-		return "planning needs the Kensa engine, which could not start on this server"
+	var projected api.RemediationPlan
+	err = operation.Record(func(record context.Context) error {
+		return h.protection.Observations().WithObservationWrite(record, operation.Origin(), func(origin credprotect.ObservationWrite) error {
+			if !origin.AccountValid() || !origin.EndpointValid() {
+				return credprotect.ErrAccountSnapshotChanged
+			}
+			projected = toAPIPlan(plan)
+			return record.Err()
+		})
+	})
+	if err != nil {
+		writePlanFailure(w, err)
+		return
 	}
-	return "planning needs the Kensa rule corpus, which is not loaded on this server"
-}
-
-// planFailureMessage turns a Kensa failure reason into something an operator
-// can act on. The reasons are the same ones a scan reports, because planning
-// takes the same path to the host.
-func planFailureMessage(reason kensa.FailureReason, err error) string {
-	switch reason {
-	case kensa.ReasonHostKeyUnknown:
-		return "the host's SSH key is not trusted yet, so planning could not connect"
-	case kensa.ReasonCredentialDecryptionFailed:
-		return "the stored credential for this host could not be decrypted"
-	case kensa.ReasonHostBusy:
-		return "the host is already running a scan or remediation; try again shortly"
-	case kensa.ReasonTimeout:
-		return "planning timed out reaching the host, so its current state is unknown"
-	default:
-		// Includes ReasonKensaError. Planning reads root-owned state over
-		// SSH, so an unreachable host, a refused login and a refused sudo all
-		// land here; the wrapped error carries which.
-		return "could not plan against the host: " + err.Error()
+	if err = r.Context().Err(); err != nil {
+		writePlanFailure(w, err)
+		return
 	}
+	writeJSON(w, http.StatusOK, projected)
 }
 
 func toAPIPlan(p *kensa.RemediationPlan) api.RemediationPlan {

@@ -1,7 +1,7 @@
 spec:
   id: system-discovery-scheduler
   title: OS discovery recurring sweep scheduler
-  version: "1.2.0"
+  version: "1.3.0"
   status: approved
   tier: 2
 
@@ -159,6 +159,11 @@ spec:
       type: technical
       enforcement: error
 
+    - id: C-13
+      description: "Protection refusals do not become network failures or immediate whole-operation retries. Queue ownership remains fenced and completion is atomic with accepted observations."
+      type: security
+      enforcement: error
+
   acceptance_criteria:
     - id: AC-01
       description: 'systemconfig.DiscoveryConfig has fields IntervalSec, RateLimit, DetectOnFirstContact, MaintenanceGlobal. DefaultDiscovery() returns IntervalSec=86400, RateLimit=25, DetectOnFirstContact=true, MaintenanceGlobal=false'
@@ -266,3 +271,7 @@ spec:
         and then queues nothing; after the backoff it queues again.
       priority: critical
       references_constraints: [C-11]
+    - id: AC-19
+      description: "A protection refusal waits for normal cadence, preserves previous facts, and never resends credentials through discovery replay. Lease loss rolls back completion and observations."
+      priority: critical
+      references_constraints: [C-13]

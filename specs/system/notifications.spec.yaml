@@ -1,7 +1,9 @@
 spec:
   id: system-notifications
   title: Notification channels — encrypted store + SSRF-guarded delivery
-  version: "1.12.0"
+  # 1.14.0 (OW-96, merged with main 566c6580): main's AC-25 (OW-114)
+  # keeps its number; OW-96's AC-25 and AC-26 are AC-26 and AC-27.
+  version: "1.14.0"
   status: approved
   tier: 2
 
@@ -173,6 +175,16 @@ spec:
         own (system-api-tokens C-07, bugs/OW-098).
       type: security
       enforcement: error
+    - id: C-11
+      description: "ProjectScanWith stages grouped scan feed and recipient writes in the terminal transaction. Failure rolls back the entire bundle. Replay or refusal cannot resurface notifications or increase unread counts. Only a durable one-shot claim permits a post-commit best-effort bus signal; signal loss is possible, duplicate state application is forbidden."
+      type: technical
+      enforcement: error
+
+    - id: C-12
+      description: "Failure feed/group/recipients are atomic with the receipt under existing remediation grants. Failure injection rolls all back. Signal claim is one-way; lost claim reply may lose a signal but cannot duplicate effects."
+      type: technical
+      enforcement: error
+
   acceptance_criteria:
     - id: AC-01
       description: Create encrypts the config and persists config_ciphertext + target_hint; a round-trip getDecrypted returns the original URL + token, and the ciphertext column never equals the plaintext URL bytes.
@@ -378,3 +390,11 @@ spec:
       expected_output:
         notification_received_by_ops_lead: true
         body: $expected_body
+    - id: AC-26
+      description: "Include grouped feed and recipient writes in the callback. Failure rolls back all rows. Receipt replay cannot resurface a notification or increase unread counts twice."
+      priority: critical
+      references_constraints: [C-11]
+    - id: AC-27
+      description: "Failure feed/group/recipients are atomic with the receipt under existing remediation grants. Failure injection rolls all back. Signal claim is one-way; lost claim reply may lose a signal but cannot duplicate effects."
+      priority: critical
+      references_constraints: [C-12]

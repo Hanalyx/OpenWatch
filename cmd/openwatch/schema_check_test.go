@@ -19,6 +19,7 @@ import (
 	"crypto/x509/pkix"
 	"encoding/pem"
 	"fmt"
+	"io"
 	"math/big"
 	"net"
 	"net/http"
@@ -163,9 +164,20 @@ evidence_public_key_dir = %q
 // the last value of a duplicate key).
 func (e *gateEnv) start(t *testing.T, subcommand string, extraEnv ...string) (*exec.Cmd, *bytes.Buffer) {
 	t.Helper()
-	cmd := exec.Command(os.Args[0])
 	var out bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &out, &out
+	cmd := e.command(t, subcommand, &out, extraEnv...)
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	return cmd, &out
+}
+
+// command is start without starting: the child's output goes to out, which
+// the caller may read while the child runs if out is safe for that.
+func (e *gateEnv) command(t *testing.T, subcommand string, out io.Writer, extraEnv ...string) *exec.Cmd {
+	t.Helper()
+	cmd := exec.Command(os.Args[0])
+	cmd.Stdout, cmd.Stderr = out, out
 	cmd.Dir = t.TempDir()
 	env := []string{}
 	for _, kv := range os.Environ() {
@@ -180,10 +192,7 @@ func (e *gateEnv) start(t *testing.T, subcommand string, extraEnv ...string) (*e
 		"OPENWATCH_KENSA_RULES_DIR="+e.rules,
 	)
 	cmd.Env = append(cmd.Env, extraEnv...)
-	if err := cmd.Start(); err != nil {
-		t.Fatal(err)
-	}
-	return cmd, &out
+	return cmd
 }
 
 // waitExit waits for the child to exit by itself and returns its exit code.

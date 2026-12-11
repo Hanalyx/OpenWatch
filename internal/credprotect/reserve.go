@@ -11,7 +11,7 @@ import (
 )
 
 // Request asks to reserve one submission of a secret.
-type Request struct {
+type reservationInput struct {
 	CredentialID uuid.UUID
 	HostID       uuid.UUID
 	Secret       Secret
@@ -69,94 +69,8 @@ func refusal(st state, kind Kind) error {
 const conflict = `(
 	($3 = 'directory' AND (s.identity_id = $2 OR s.class = 'unconfirmed'))
  OR ($3 = 'unconfirmed' AND (s.class IN ('unconfirmed', 'directory')
-                             OR (s.class = 'confirmed_local' AND s.host_id = $4)))
- OR ($3 = 'confirmed_local' AND (s.identity_id = $2 OR (s.class = 'unconfirmed' AND s.host_id = $4))))`
-
-// Reserve reserves one submission before any network I/O (spec C-06). It
-// is refused, reserving nothing, unless the secret's mode for the attempt's
-// target allows the kind and no attempt that may reach the same account
-// holds a slot. An error of any kind, including an unreachable store,
-// means: send nothing.
-func (s *Store) Reserve(ctx context.Context, r Request) (Submission, error) {
-	if err := r.Secret.valid(); err != nil {
-		return Submission{}, err
-	}
-	if r.Kind != KindOrdinary && r.Kind != KindVerification {
-		return Submission{}, fmt.Errorf("%w: kind %q", ErrInvalid, r.Kind)
-	}
-	if r.TTL <= 0 || r.Stage == "" || !r.Owner.complete() || r.HostID == uuid.Nil {
-		return Submission{}, fmt.Errorf("%w: a reservation needs a host, a TTL, a stage and a complete owner",
-			ErrInvalid)
-	}
-	var sub Submission
-	err := s.inTx(ctx, func(tx pgx.Tx) error {
-		username, err := lockCredential(ctx, tx, r.CredentialID)
-		if err != nil {
-			return err
-		}
-		if err := checkKeyring(ctx, tx, r.Secret); err != nil {
-			return err
-		}
-		t, err := s.resolveTarget(ctx, tx, r.CredentialID, r.HostID, username)
-		if err != nil {
-			return err
-		}
-		now := s.clock.Now()
-		if t.class == ClassDirectory {
-			if err := checkBinding(ctx, tx, t); err != nil {
-				return err
-			}
-		}
-		st, err := readState(ctx, tx, t, r.Secret, now)
-		if err != nil {
-			return err
-		}
-		if err := refusal(st, r.Kind); err != nil {
-			return err
-		}
-		var busy bool
-		if err := tx.QueryRow(ctx, `
-			SELECT EXISTS (SELECT 1 FROM credprotect_submissions s
-			                WHERE s.username = $1 AND s.slot_held AND `+conflict+`)`,
-			username, t.scope, string(t.class), t.host).Scan(&busy); err != nil {
-			return fmt.Errorf("credprotect: check slots: %w", err)
-		}
-		if busy {
-			return ErrSlotBusy
-		}
-		sub = Submission{ID: newID(), Identity: t.scope, Class: t.class, Kind: r.Kind, Deadline: now.Add(r.TTL),
-			Snapshot: st.ids()}
-		keys, ids := aliasArrays(r.Secret)
-		_, err = tx.Exec(ctx, `
-			INSERT INTO credprotect_submissions
-			       (id, identity_id, class, username, credential_id, host_id, kind, stage, secret_kind,
-			        alias_key_ids, alias_ids, owner_machine, owner_pid, owner_start, reserved_at, deadline, snapshot,
-			        slot_held)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, true)`,
-			sub.ID, t.scope, string(t.class), username, r.CredentialID, r.HostID, string(r.Kind), r.Stage,
-			string(r.Secret.Kind), keys, ids, r.Owner.Machine, r.Owner.PID, r.Owner.Start, now, sub.Deadline,
-			sub.Snapshot)
-		// The conflict check above already covers the scope's own slot under
-		// the username's lock; uq_credprotect_submissions_slot backs it as a
-		// database invariant, and if it ever fires the error refuses too.
-		if err != nil {
-			return fmt.Errorf("credprotect: reserve: %w", err)
-		}
-		if t.class == ClassDirectory {
-			if _, err := tx.Exec(ctx, `
-				INSERT INTO credprotect_directory_bindings (host_id, username, directory_id, created_at)
-				VALUES ($1, $2, $3, $4)
-				ON CONFLICT DO NOTHING`, t.host, username, t.scope, now); err != nil {
-				return fmt.Errorf("credprotect: record binding intent: %w", err)
-			}
-		}
-		return nil
-	})
-	if err != nil {
-		return Submission{}, err
-	}
-	return sub, nil
-}
+                             OR (s.class = 'confirmed_local' AND COALESCE(s.host_id, s.bound_host_id) = $4)))
+ OR ($3 = 'confirmed_local' AND (s.identity_id = $2 OR (s.class = 'unconfirmed' AND COALESCE(s.host_id, s.bound_host_id) = $4))))`
 
 // checkBinding refuses a directory attempt on a host account that is
 // confirmed local, or that another directory already recorded binding
@@ -194,34 +108,34 @@ type Reader interface {
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
 }
 
-// Current is the credential as Fence's read callback found it, under the
-// fence's lock on the credential row.
-type Current struct {
-	Active bool
-	Secret Secret
-}
-
 // submissionRow is a submission as stored.
 type submissionRow struct {
-	id           uuid.UUID
-	identity     uuid.UUID
-	class        Class
-	username     string
-	credentialID *uuid.UUID
-	hostID       *uuid.UUID
-	kind         Kind
-	secret       Secret
-	ownerMachine string
-	ownerPID     int
-	ownerStart   string
-	deadline     time.Time
-	snapshot     []uuid.UUID
-	slotHeld     bool
-	ended        bool
-	overridden   bool
-	outcome      *string
-	outcomeBy    *string
-	lateOutcome  *string
+	id                uuid.UUID
+	identity          uuid.UUID
+	class             Class
+	username          string
+	credentialID      *uuid.UUID
+	hostID            *uuid.UUID
+	kind              Kind
+	stage             string
+	secret            Secret
+	ownerMachine      string
+	ownerPID          int
+	ownerStart        string
+	ownerRegistration *uuid.UUID
+	deadline          time.Time
+	snapshot          []uuid.UUID
+	slotHeld          bool
+	ended             bool
+	overridden        bool
+	outcome           *string
+	outcomeBy         *string
+	lateOutcome       *string
+	tracking          string
+	// origin and request: a verification's origin and, for an operator
+	// follow-up, its request (spec C-18). NULL for legacy rows.
+	origin  *string
+	request *uuid.UUID
 }
 
 // lockSubmission takes the lock for a submission's username and reads the
@@ -245,11 +159,12 @@ func lockSubmission(ctx context.Context, tx pgx.Tx, id uuid.UUID) (submissionRow
 	err = tx.QueryRow(ctx, `
 		SELECT id, identity_id, class, username, credential_id, host_id, kind, secret_kind, alias_key_ids, alias_ids,
 		       owner_machine, owner_pid, owner_start, deadline, snapshot, slot_held,
-		       ended_at IS NOT NULL, overridden_at IS NOT NULL, outcome, outcome_by, late_outcome
+		       ended_at IS NOT NULL, overridden_at IS NOT NULL, outcome, outcome_by, late_outcome,
+		       verification_origin, verification_request_id, fence_tracking, owner_registration_id, stage
 		  FROM credprotect_submissions WHERE id = $1 FOR UPDATE`, id).Scan(
 		&r.id, &r.identity, &r.class, &r.username, &r.credentialID, &r.hostID, &r.kind, &secretKind, &keyIDs, &ids,
 		&r.ownerMachine, &r.ownerPID, &r.ownerStart, &r.deadline, &r.snapshot, &r.slotHeld,
-		&r.ended, &r.overridden, &r.outcome, &r.outcomeBy, &r.lateOutcome)
+		&r.ended, &r.overridden, &r.outcome, &r.outcomeBy, &r.lateOutcome, &r.origin, &r.request, &r.tracking, &r.ownerRegistration, &r.stage)
 	if err != nil {
 		return submissionRow{}, fmt.Errorf("credprotect: read submission: %w", err)
 	}
@@ -274,7 +189,19 @@ func lockSubmission(ctx context.Context, tx pgx.Tx, id uuid.UUID) (submissionRow
 // and coordination scope, and is re-evaluated against current protection
 // (spec C-07, C-10).
 func (s *Store) targetOf(ctx context.Context, tx pgx.Tx, r submissionRow) (target, error) {
-	root, err := ensureRoot(ctx, tx, r.username, s.clock.Now())
+	b, err := readBinding(ctx, tx, r.id)
+	if err != nil {
+		return target{}, err
+	}
+	if b.version == 1 {
+		return target{class: r.class, scope: r.identity, username: r.username, host: b.account.host, root: b.root, hostRecord: b.hostRecord}, nil
+	}
+
+	now, err := s.now(ctx, tx)
+	if err != nil {
+		return target{}, err
+	}
+	root, err := ensureRoot(ctx, tx, r.username, now)
 	if err != nil {
 		return target{}, err
 	}
@@ -288,86 +215,32 @@ func (s *Store) targetOf(ctx context.Context, tx pgx.Tx, r submissionRow) (targe
 	return t, nil
 }
 
-// Fence runs immediately before the secret is handed to a transport (spec
-// C-07). read reads the credential again from its store and identifies the
-// secret it holds now. Fence calls it while holding the credential's row
-// FOR SHARE, after the username's lock, so an edit committed before the
-// read is seen, and one not yet committed waits until the fence has
-// passed. An edit after that is the window the contract accepts between
-// the fence and the transmission. Any error means: send nothing.
-//
-// Lock order: the username, then the credential row, then the keyring. A
-// credential edit that consults protection must take the username's lock
-// before it writes the row. read gets the fence's own transaction as a
-// Reader, so the fence never asks the pool for a second connection: fences
-// that each held one and waited for another would exhaust any pool.
-func (s *Store) Fence(ctx context.Context, id uuid.UUID, read func(context.Context, Reader) (Current, error)) error {
-	return s.inTx(ctx, func(tx pgx.Tx) error {
-		r, err := lockSubmission(ctx, tx, id)
-		if err != nil {
-			return err
-		}
-		if r.credentialID == nil {
-			return fmt.Errorf("%w: the credential was deleted", ErrFenceRefused)
-		}
-		var username string
-		var active bool
-		err = tx.QueryRow(ctx, `SELECT username, is_active FROM credentials WHERE id = $1 FOR SHARE`,
-			*r.credentialID).Scan(&username, &active)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return fmt.Errorf("%w: the credential was deleted", ErrFenceRefused)
-		}
-		if err != nil {
-			return fmt.Errorf("credprotect: read credential: %w", err)
-		}
-		cur, err := read(ctx, tx)
-		if err != nil {
-			return fmt.Errorf("%w: read the credential: %w", ErrFenceRefused, err)
-		}
-		if cur.Active {
-			if err := checkKeyring(ctx, tx, cur.Secret); err != nil {
-				return err
-			}
-		}
-		now := s.clock.Now()
-		switch {
-		case !r.slotHeld:
-			return fmt.Errorf("%w: the submission no longer holds its slot", ErrFenceRefused)
-		case !now.Before(r.deadline):
-			return fmt.Errorf("%w: the reservation's deadline has passed", ErrFenceRefused)
-		case !active || !cur.Active:
-			return fmt.Errorf("%w: the credential is not active", ErrFenceRefused)
-		case cur.Secret.valid() != nil || !cur.Secret.Same(r.secret):
-			return fmt.Errorf("%w: the credential's secret changed", ErrFenceRefused)
-		case normalizeUsername(username) != r.username:
-			// Binding changes cannot happen meanwhile: they wait while this
-			// submission holds its slot.
-			return fmt.Errorf("%w: the credential's username changed", ErrFenceRefused)
-		}
-		t, err := s.targetOf(ctx, tx, r)
-		if err != nil {
-			return err
-		}
-		st, err := readState(ctx, tx, t, r.secret, now)
-		if err != nil {
-			return err
-		}
-		if err := refusal(st, r.kind); err != nil {
-			return fmt.Errorf("%w: %w", ErrFenceRefused, err)
-		}
-		// A restriction that applies now and was not in the snapshot refuses
-		// the transmission, whatever the mode: a verification pending on an
-		// earlier request stays VERIFYING after a new block, but its secret
-		// must not be sent past that block (spec C-07).
-		snap := make(map[uuid.UUID]bool, len(r.snapshot))
-		for _, id := range r.snapshot {
-			snap[id] = true
-		}
-		for _, x := range st.applies {
-			if !snap[x.id] {
-				return fmt.Errorf("%w: a %s applies that was not in force at reserve", ErrFenceRefused, x.kind)
-			}
-		}
-		return nil
-	})
+// FenceStage is the transport step a fence guards, recorded with the first
+// passage.
+type FenceStage string
+
+// Fence stages. A sudo invocation fences before it launches sudo and again
+// at the password prompt; either one admitting it marks the attempt passed,
+// because the launch may already reach PAM.
+const (
+	FenceSSHPassword            FenceStage = "ssh_password"
+	FenceSSHPublicKey           FenceStage = "ssh_publickey"
+	FenceSSHKeyboardInteractive FenceStage = "ssh_keyboard_interactive"
+	FenceSudoLaunch             FenceStage = "sudo_launch"
+	FenceSudoPrompt             FenceStage = "sudo_prompt"
+)
+
+func (s FenceStage) known() bool {
+	switch s {
+	case FenceSSHPassword, FenceSSHPublicKey, FenceSSHKeyboardInteractive, FenceSudoLaunch, FenceSudoPrompt:
+		return true
+	}
+	return false
+}
+
+func deref(s *string) string {
+	if s == nil {
+		return ""
+	}
+	return *s
 }

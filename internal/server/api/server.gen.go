@@ -440,6 +440,69 @@ func (e ExceptionStatus) Valid() bool {
 	}
 }
 
+// Defines values for FieldObservationStatusAttemptOriginStatus.
+const (
+	FieldObservationStatusAttemptOriginStatusCurrent       FieldObservationStatusAttemptOriginStatus = "current"
+	FieldObservationStatusAttemptOriginStatusOriginChanged FieldObservationStatusAttemptOriginStatus = "origin_changed"
+	FieldObservationStatusAttemptOriginStatusUnknown       FieldObservationStatusAttemptOriginStatus = "unknown"
+)
+
+// Valid indicates whether the value is a known member of the FieldObservationStatusAttemptOriginStatus enum.
+func (e FieldObservationStatusAttemptOriginStatus) Valid() bool {
+	switch e {
+	case FieldObservationStatusAttemptOriginStatusCurrent:
+		return true
+	case FieldObservationStatusAttemptOriginStatusOriginChanged:
+		return true
+	case FieldObservationStatusAttemptOriginStatusUnknown:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for FieldObservationStatusEvaluation.
+const (
+	FieldObservationStatusEvaluationEvaluated    FieldObservationStatusEvaluation = "evaluated"
+	FieldObservationStatusEvaluationNotEvaluated FieldObservationStatusEvaluation = "not_evaluated"
+	FieldObservationStatusEvaluationUnknown      FieldObservationStatusEvaluation = "unknown"
+)
+
+// Valid indicates whether the value is a known member of the FieldObservationStatusEvaluation enum.
+func (e FieldObservationStatusEvaluation) Valid() bool {
+	switch e {
+	case FieldObservationStatusEvaluationEvaluated:
+		return true
+	case FieldObservationStatusEvaluationNotEvaluated:
+		return true
+	case FieldObservationStatusEvaluationUnknown:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for FieldObservationStatusOriginStatus.
+const (
+	FieldObservationStatusOriginStatusCurrent       FieldObservationStatusOriginStatus = "current"
+	FieldObservationStatusOriginStatusOriginChanged FieldObservationStatusOriginStatus = "origin_changed"
+	FieldObservationStatusOriginStatusUnknown       FieldObservationStatusOriginStatus = "unknown"
+)
+
+// Valid indicates whether the value is a known member of the FieldObservationStatusOriginStatus enum.
+func (e FieldObservationStatusOriginStatus) Valid() bool {
+	switch e {
+	case FieldObservationStatusOriginStatusCurrent:
+		return true
+	case FieldObservationStatusOriginStatusOriginChanged:
+		return true
+	case FieldObservationStatusOriginStatusUnknown:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for FleetComplianceStatesStatesState.
 const (
 	FleetComplianceStatesStatesStateCompliant       FleetComplianceStatesStatesState = "compliant"
@@ -538,19 +601,115 @@ func (e FleetTransactionStatus) Valid() bool {
 
 // Defines values for FreshnessEntryReason.
 const (
-	FreshnessEntryReasonDenied  FreshnessEntryReason = "denied"
-	FreshnessEntryReasonFailed  FreshnessEntryReason = "failed"
-	FreshnessEntryReasonTimeout FreshnessEntryReason = "timeout"
+	FreshnessEntryReasonAccountChanged          FreshnessEntryReason = "account_changed"
+	FreshnessEntryReasonAdmissionExpired        FreshnessEntryReason = "admission_expired"
+	FreshnessEntryReasonAllowanceUsed           FreshnessEntryReason = "allowance_used"
+	FreshnessEntryReasonAuthUnsuccessful        FreshnessEntryReason = "auth_unsuccessful"
+	FreshnessEntryReasonBlocked                 FreshnessEntryReason = "blocked"
+	FreshnessEntryReasonCanceled                FreshnessEntryReason = "canceled"
+	FreshnessEntryReasonCooldown                FreshnessEntryReason = "cooldown"
+	FreshnessEntryReasonDenied                  FreshnessEntryReason = "denied"
+	FreshnessEntryReasonExecutionNotEstablished FreshnessEntryReason = "execution_not_established"
+	FreshnessEntryReasonFailed                  FreshnessEntryReason = "failed"
+	FreshnessEntryReasonHostKeyRefused          FreshnessEntryReason = "host_key_refused"
+	FreshnessEntryReasonInvalidKey              FreshnessEntryReason = "invalid_key"
+	FreshnessEntryReasonLocalDecryptFailed      FreshnessEntryReason = "local_decrypt_failed"
+	FreshnessEntryReasonMethodNotOffered        FreshnessEntryReason = "method_not_offered"
+	FreshnessEntryReasonNoProfile               FreshnessEntryReason = "no_profile"
+	FreshnessEntryReasonNotAttempted            FreshnessEntryReason = "not_attempted"
+	FreshnessEntryReasonNotEvaluated            FreshnessEntryReason = "not_evaluated"
+	FreshnessEntryReasonNotRecorded             FreshnessEntryReason = "not_recorded"
+	FreshnessEntryReasonNotVerifying            FreshnessEntryReason = "not_verifying"
+	FreshnessEntryReasonOriginChanged           FreshnessEntryReason = "origin_changed"
+	FreshnessEntryReasonPartial                 FreshnessEntryReason = "partial"
+	FreshnessEntryReasonPaused                  FreshnessEntryReason = "paused"
+	FreshnessEntryReasonPolicyRefused           FreshnessEntryReason = "policy_refused"
+	FreshnessEntryReasonProtectionUnavailable   FreshnessEntryReason = "protection_unavailable"
+	FreshnessEntryReasonRecoveryRequired        FreshnessEntryReason = "recovery_required"
+	FreshnessEntryReasonSlotBusy                FreshnessEntryReason = "slot_busy"
+	FreshnessEntryReasonSudoPasswordRequired    FreshnessEntryReason = "sudo_password_required"
+	FreshnessEntryReasonSudoRefused             FreshnessEntryReason = "sudo_refused"
+	FreshnessEntryReasonTimeout                 FreshnessEntryReason = "timeout"
+	FreshnessEntryReasonTransport               FreshnessEntryReason = "transport"
+	FreshnessEntryReasonUnknown                 FreshnessEntryReason = "unknown"
+	FreshnessEntryReasonUnsupportedEngine       FreshnessEntryReason = "unsupported_engine"
+	FreshnessEntryReasonUnsupportedProfile      FreshnessEntryReason = "unsupported_profile"
+	FreshnessEntryReasonVerifying               FreshnessEntryReason = "verifying"
+	FreshnessEntryReasonWeakKey                 FreshnessEntryReason = "weak_key"
 )
 
 // Valid indicates whether the value is a known member of the FreshnessEntryReason enum.
 func (e FreshnessEntryReason) Valid() bool {
 	switch e {
+	case FreshnessEntryReasonAccountChanged:
+		return true
+	case FreshnessEntryReasonAdmissionExpired:
+		return true
+	case FreshnessEntryReasonAllowanceUsed:
+		return true
+	case FreshnessEntryReasonAuthUnsuccessful:
+		return true
+	case FreshnessEntryReasonBlocked:
+		return true
+	case FreshnessEntryReasonCanceled:
+		return true
+	case FreshnessEntryReasonCooldown:
+		return true
 	case FreshnessEntryReasonDenied:
+		return true
+	case FreshnessEntryReasonExecutionNotEstablished:
 		return true
 	case FreshnessEntryReasonFailed:
 		return true
+	case FreshnessEntryReasonHostKeyRefused:
+		return true
+	case FreshnessEntryReasonInvalidKey:
+		return true
+	case FreshnessEntryReasonLocalDecryptFailed:
+		return true
+	case FreshnessEntryReasonMethodNotOffered:
+		return true
+	case FreshnessEntryReasonNoProfile:
+		return true
+	case FreshnessEntryReasonNotAttempted:
+		return true
+	case FreshnessEntryReasonNotEvaluated:
+		return true
+	case FreshnessEntryReasonNotRecorded:
+		return true
+	case FreshnessEntryReasonNotVerifying:
+		return true
+	case FreshnessEntryReasonOriginChanged:
+		return true
+	case FreshnessEntryReasonPartial:
+		return true
+	case FreshnessEntryReasonPaused:
+		return true
+	case FreshnessEntryReasonPolicyRefused:
+		return true
+	case FreshnessEntryReasonProtectionUnavailable:
+		return true
+	case FreshnessEntryReasonRecoveryRequired:
+		return true
+	case FreshnessEntryReasonSlotBusy:
+		return true
+	case FreshnessEntryReasonSudoPasswordRequired:
+		return true
+	case FreshnessEntryReasonSudoRefused:
+		return true
 	case FreshnessEntryReasonTimeout:
+		return true
+	case FreshnessEntryReasonTransport:
+		return true
+	case FreshnessEntryReasonUnknown:
+		return true
+	case FreshnessEntryReasonUnsupportedEngine:
+		return true
+	case FreshnessEntryReasonUnsupportedProfile:
+		return true
+	case FreshnessEntryReasonVerifying:
+		return true
+	case FreshnessEntryReasonWeakKey:
 		return true
 	default:
 		return false
@@ -926,6 +1085,30 @@ func (e HostLivenessReachabilityStatus) Valid() bool {
 	}
 }
 
+// Defines values for HostMonitoringHistoryEntryDisposition.
+const (
+	HostMonitoringHistoryEntryDispositionApplied     HostMonitoringHistoryEntryDisposition = "applied"
+	HostMonitoringHistoryEntryDispositionStaleOrigin HostMonitoringHistoryEntryDisposition = "stale_origin"
+	HostMonitoringHistoryEntryDispositionSuperseded  HostMonitoringHistoryEntryDisposition = "superseded"
+	HostMonitoringHistoryEntryDispositionUnknown     HostMonitoringHistoryEntryDisposition = "unknown"
+)
+
+// Valid indicates whether the value is a known member of the HostMonitoringHistoryEntryDisposition enum.
+func (e HostMonitoringHistoryEntryDisposition) Valid() bool {
+	switch e {
+	case HostMonitoringHistoryEntryDispositionApplied:
+		return true
+	case HostMonitoringHistoryEntryDispositionStaleOrigin:
+		return true
+	case HostMonitoringHistoryEntryDispositionSuperseded:
+		return true
+	case HostMonitoringHistoryEntryDispositionUnknown:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for HostMonitoringHistoryEntryFailedLayer.
 const (
 	Ping      HostMonitoringHistoryEntryFailedLayer = "ping"
@@ -1241,6 +1424,204 @@ func (e NotificationFeedItemSeverity) Valid() bool {
 	case NotificationFeedItemSeverityLow:
 		return true
 	case NotificationFeedItemSeverityMedium:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for ObservationStatusEvaluation.
+const (
+	ObservationStatusEvaluationEvaluated    ObservationStatusEvaluation = "evaluated"
+	ObservationStatusEvaluationNotEvaluated ObservationStatusEvaluation = "not_evaluated"
+	ObservationStatusEvaluationUnknown      ObservationStatusEvaluation = "unknown"
+)
+
+// Valid indicates whether the value is a known member of the ObservationStatusEvaluation enum.
+func (e ObservationStatusEvaluation) Valid() bool {
+	switch e {
+	case ObservationStatusEvaluationEvaluated:
+		return true
+	case ObservationStatusEvaluationNotEvaluated:
+		return true
+	case ObservationStatusEvaluationUnknown:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for ObservationStatusOriginStatus.
+const (
+	ObservationStatusOriginStatusCurrent       ObservationStatusOriginStatus = "current"
+	ObservationStatusOriginStatusOriginChanged ObservationStatusOriginStatus = "origin_changed"
+	ObservationStatusOriginStatusUnknown       ObservationStatusOriginStatus = "unknown"
+)
+
+// Valid indicates whether the value is a known member of the ObservationStatusOriginStatus enum.
+func (e ObservationStatusOriginStatus) Valid() bool {
+	switch e {
+	case ObservationStatusOriginStatusCurrent:
+		return true
+	case ObservationStatusOriginStatusOriginChanged:
+		return true
+	case ObservationStatusOriginStatusUnknown:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for ProtectedMutationSummaryDisposition.
+const (
+	ProtectedMutationSummaryDispositionCompleted        ProtectedMutationSummaryDisposition = "completed"
+	ProtectedMutationSummaryDispositionFailed           ProtectedMutationSummaryDisposition = "failed"
+	ProtectedMutationSummaryDispositionInProgress       ProtectedMutationSummaryDisposition = "in_progress"
+	ProtectedMutationSummaryDispositionNotRecorded      ProtectedMutationSummaryDisposition = "not_recorded"
+	ProtectedMutationSummaryDispositionNotStarted       ProtectedMutationSummaryDisposition = "not_started"
+	ProtectedMutationSummaryDispositionProgressUnknown  ProtectedMutationSummaryDisposition = "progress_unknown"
+	ProtectedMutationSummaryDispositionQueued           ProtectedMutationSummaryDisposition = "queued"
+	ProtectedMutationSummaryDispositionRecordingUnknown ProtectedMutationSummaryDisposition = "recording_unknown"
+	ProtectedMutationSummaryDispositionRestored         ProtectedMutationSummaryDisposition = "restored"
+	ProtectedMutationSummaryDispositionRollbackFailed   ProtectedMutationSummaryDisposition = "rollback_failed"
+	ProtectedMutationSummaryDispositionStaleOrigin      ProtectedMutationSummaryDisposition = "stale_origin"
+)
+
+// Valid indicates whether the value is a known member of the ProtectedMutationSummaryDisposition enum.
+func (e ProtectedMutationSummaryDisposition) Valid() bool {
+	switch e {
+	case ProtectedMutationSummaryDispositionCompleted:
+		return true
+	case ProtectedMutationSummaryDispositionFailed:
+		return true
+	case ProtectedMutationSummaryDispositionInProgress:
+		return true
+	case ProtectedMutationSummaryDispositionNotRecorded:
+		return true
+	case ProtectedMutationSummaryDispositionNotStarted:
+		return true
+	case ProtectedMutationSummaryDispositionProgressUnknown:
+		return true
+	case ProtectedMutationSummaryDispositionQueued:
+		return true
+	case ProtectedMutationSummaryDispositionRecordingUnknown:
+		return true
+	case ProtectedMutationSummaryDispositionRestored:
+		return true
+	case ProtectedMutationSummaryDispositionRollbackFailed:
+		return true
+	case ProtectedMutationSummaryDispositionStaleOrigin:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for ProtectedMutationSummaryKind.
+const (
+	Apply    ProtectedMutationSummaryKind = "apply"
+	Rollback ProtectedMutationSummaryKind = "rollback"
+)
+
+// Valid indicates whether the value is a known member of the ProtectedMutationSummaryKind enum.
+func (e ProtectedMutationSummaryKind) Valid() bool {
+	switch e {
+	case Apply:
+		return true
+	case Rollback:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for ProtectedMutationSummaryOriginDisposition.
+const (
+	ProtectedMutationSummaryOriginDispositionAccountChanged  ProtectedMutationSummaryOriginDisposition = "account_changed"
+	ProtectedMutationSummaryOriginDispositionCurrent         ProtectedMutationSummaryOriginDisposition = "current"
+	ProtectedMutationSummaryOriginDispositionEndpointChanged ProtectedMutationSummaryOriginDisposition = "endpoint_changed"
+	ProtectedMutationSummaryOriginDispositionNotApplicable   ProtectedMutationSummaryOriginDisposition = "not_applicable"
+)
+
+// Valid indicates whether the value is a known member of the ProtectedMutationSummaryOriginDisposition enum.
+func (e ProtectedMutationSummaryOriginDisposition) Valid() bool {
+	switch e {
+	case ProtectedMutationSummaryOriginDispositionAccountChanged:
+		return true
+	case ProtectedMutationSummaryOriginDispositionCurrent:
+		return true
+	case ProtectedMutationSummaryOriginDispositionEndpointChanged:
+		return true
+	case ProtectedMutationSummaryOriginDispositionNotApplicable:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for ProtectedMutationSummaryProgress.
+const (
+	NotStarted ProtectedMutationSummaryProgress = "not_started"
+	Reported   ProtectedMutationSummaryProgress = "reported"
+	Unknown    ProtectedMutationSummaryProgress = "unknown"
+)
+
+// Valid indicates whether the value is a known member of the ProtectedMutationSummaryProgress enum.
+func (e ProtectedMutationSummaryProgress) Valid() bool {
+	switch e {
+	case NotStarted:
+		return true
+	case Reported:
+		return true
+	case Unknown:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for ProtectedMutationSummaryVersion.
+const (
+	ProtectedMutationSummaryVersionN1 ProtectedMutationSummaryVersion = 1
+)
+
+// Valid indicates whether the value is a known member of the ProtectedMutationSummaryVersion enum.
+func (e ProtectedMutationSummaryVersion) Valid() bool {
+	switch e {
+	case ProtectedMutationSummaryVersionN1:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for ProtectedScanReadCoverage.
+const (
+	ProtectedScanReadCoverageComplete    ProtectedScanReadCoverage = "complete"
+	ProtectedScanReadCoverageUnavailable ProtectedScanReadCoverage = "unavailable"
+)
+
+// Valid indicates whether the value is a known member of the ProtectedScanReadCoverage enum.
+func (e ProtectedScanReadCoverage) Valid() bool {
+	switch e {
+	case ProtectedScanReadCoverageComplete:
+		return true
+	case ProtectedScanReadCoverageUnavailable:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for ProtectedScanReadVersion.
+const (
+	ProtectedScanReadVersionN1 ProtectedScanReadVersion = 1
+)
+
+// Valid indicates whether the value is a known member of the ProtectedScanReadVersion enum.
+func (e ProtectedScanReadVersion) Valid() bool {
+	switch e {
+	case ProtectedScanReadVersionN1:
 		return true
 	default:
 		return false
@@ -1765,25 +2146,25 @@ func (e PostHostScan409JSONResponseBodyErrorDetailStatus) Valid() bool {
 
 // Defines values for GetIntelligenceEventsParamsSeverity.
 const (
-	Critical GetIntelligenceEventsParamsSeverity = "critical"
-	High     GetIntelligenceEventsParamsSeverity = "high"
-	Info     GetIntelligenceEventsParamsSeverity = "info"
-	Low      GetIntelligenceEventsParamsSeverity = "low"
-	Medium   GetIntelligenceEventsParamsSeverity = "medium"
+	GetIntelligenceEventsParamsSeverityCritical GetIntelligenceEventsParamsSeverity = "critical"
+	GetIntelligenceEventsParamsSeverityHigh     GetIntelligenceEventsParamsSeverity = "high"
+	GetIntelligenceEventsParamsSeverityInfo     GetIntelligenceEventsParamsSeverity = "info"
+	GetIntelligenceEventsParamsSeverityLow      GetIntelligenceEventsParamsSeverity = "low"
+	GetIntelligenceEventsParamsSeverityMedium   GetIntelligenceEventsParamsSeverity = "medium"
 )
 
 // Valid indicates whether the value is a known member of the GetIntelligenceEventsParamsSeverity enum.
 func (e GetIntelligenceEventsParamsSeverity) Valid() bool {
 	switch e {
-	case Critical:
+	case GetIntelligenceEventsParamsSeverityCritical:
 		return true
-	case High:
+	case GetIntelligenceEventsParamsSeverityHigh:
 		return true
-	case Info:
+	case GetIntelligenceEventsParamsSeverityInfo:
 		return true
-	case Low:
+	case GetIntelligenceEventsParamsSeverityLow:
 		return true
-	case Medium:
+	case GetIntelligenceEventsParamsSeverityMedium:
 		return true
 	default:
 		return false
@@ -1792,46 +2173,46 @@ func (e GetIntelligenceEventsParamsSeverity) Valid() bool {
 
 // Defines values for ListRemediationRequestsParamsStatus.
 const (
-	ListRemediationRequestsParamsStatusApproved         ListRemediationRequestsParamsStatus = "approved"
-	ListRemediationRequestsParamsStatusDryRunComplete   ListRemediationRequestsParamsStatus = "dry_run_complete"
-	ListRemediationRequestsParamsStatusExecuted         ListRemediationRequestsParamsStatus = "executed"
-	ListRemediationRequestsParamsStatusExecuting        ListRemediationRequestsParamsStatus = "executing"
-	ListRemediationRequestsParamsStatusFailed           ListRemediationRequestsParamsStatus = "failed"
-	ListRemediationRequestsParamsStatusNotApplied       ListRemediationRequestsParamsStatus = "not_applied"
-	ListRemediationRequestsParamsStatusPartiallyApplied ListRemediationRequestsParamsStatus = "partially_applied"
-	ListRemediationRequestsParamsStatusPendingApproval  ListRemediationRequestsParamsStatus = "pending_approval"
-	ListRemediationRequestsParamsStatusRejected         ListRemediationRequestsParamsStatus = "rejected"
-	ListRemediationRequestsParamsStatusReverted         ListRemediationRequestsParamsStatus = "reverted"
-	ListRemediationRequestsParamsStatusRolledBack       ListRemediationRequestsParamsStatus = "rolled_back"
-	ListRemediationRequestsParamsStatusStaged           ListRemediationRequestsParamsStatus = "staged"
+	Approved         ListRemediationRequestsParamsStatus = "approved"
+	DryRunComplete   ListRemediationRequestsParamsStatus = "dry_run_complete"
+	Executed         ListRemediationRequestsParamsStatus = "executed"
+	Executing        ListRemediationRequestsParamsStatus = "executing"
+	Failed           ListRemediationRequestsParamsStatus = "failed"
+	NotApplied       ListRemediationRequestsParamsStatus = "not_applied"
+	PartiallyApplied ListRemediationRequestsParamsStatus = "partially_applied"
+	PendingApproval  ListRemediationRequestsParamsStatus = "pending_approval"
+	Rejected         ListRemediationRequestsParamsStatus = "rejected"
+	Reverted         ListRemediationRequestsParamsStatus = "reverted"
+	RolledBack       ListRemediationRequestsParamsStatus = "rolled_back"
+	Staged           ListRemediationRequestsParamsStatus = "staged"
 )
 
 // Valid indicates whether the value is a known member of the ListRemediationRequestsParamsStatus enum.
 func (e ListRemediationRequestsParamsStatus) Valid() bool {
 	switch e {
-	case ListRemediationRequestsParamsStatusApproved:
+	case Approved:
 		return true
-	case ListRemediationRequestsParamsStatusDryRunComplete:
+	case DryRunComplete:
 		return true
-	case ListRemediationRequestsParamsStatusExecuted:
+	case Executed:
 		return true
-	case ListRemediationRequestsParamsStatusExecuting:
+	case Executing:
 		return true
-	case ListRemediationRequestsParamsStatusFailed:
+	case Failed:
 		return true
-	case ListRemediationRequestsParamsStatusNotApplied:
+	case NotApplied:
 		return true
-	case ListRemediationRequestsParamsStatusPartiallyApplied:
+	case PartiallyApplied:
 		return true
-	case ListRemediationRequestsParamsStatusPendingApproval:
+	case PendingApproval:
 		return true
-	case ListRemediationRequestsParamsStatusRejected:
+	case Rejected:
 		return true
-	case ListRemediationRequestsParamsStatusReverted:
+	case Reverted:
 		return true
-	case ListRemediationRequestsParamsStatusRolledBack:
+	case RolledBack:
 		return true
-	case ListRemediationRequestsParamsStatusStaged:
+	case Staged:
 		return true
 	default:
 		return false
@@ -2528,6 +2909,28 @@ type ExceptionReview struct {
 	Note *string `json:"note,omitempty"`
 }
 
+// FieldObservationStatus defines model for FieldObservationStatus.
+type FieldObservationStatus struct {
+	AttemptAt           *time.Time                                `json:"attempt_at,omitempty"`
+	AttemptOrigin       *ObservationProvenance                    `json:"attempt_origin,omitempty"`
+	AttemptOriginStatus FieldObservationStatusAttemptOriginStatus `json:"attempt_origin_status"`
+	Evaluation          FieldObservationStatusEvaluation          `json:"evaluation"`
+	Generation          *int64                                    `json:"generation,omitempty"`
+	ObservedAt          *time.Time                                `json:"observed_at,omitempty"`
+	OriginStatus        FieldObservationStatusOriginStatus        `json:"origin_status"`
+	Reason              *string                                   `json:"reason,omitempty"`
+	ValueOrigin         *ObservationProvenance                    `json:"value_origin,omitempty"`
+}
+
+// FieldObservationStatusAttemptOriginStatus defines model for FieldObservationStatus.AttemptOriginStatus.
+type FieldObservationStatusAttemptOriginStatus string
+
+// FieldObservationStatusEvaluation defines model for FieldObservationStatus.Evaluation.
+type FieldObservationStatusEvaluation string
+
+// FieldObservationStatusOriginStatus defines model for FieldObservationStatus.OriginStatus.
+type FieldObservationStatusOriginStatus string
+
 // FleetComplianceStates defines model for FleetComplianceStates.
 type FleetComplianceStates struct {
 	// States One entry per ComplianceState in ladder order; zero-count states included
@@ -3080,17 +3483,20 @@ type HostListItem struct {
 	LatestScanId      *openapi_types.UUID        `json:"latest_scan_id,omitempty"`
 
 	// Liveness Null when no liveness probe has ever run against this host.
-	Liveness           *HostLiveness          `json:"liveness,omitempty"`
-	MaintenanceMode    *bool                  `json:"maintenance_mode,omitempty"`
-	OsDiscoveredAt     *time.Time             `json:"os_discovered_at,omitempty"`
-	OsFamily           *string                `json:"os_family,omitempty"`
-	OsVersion          *string                `json:"os_version,omitempty"`
-	PlatformIdentifier *string                `json:"platform_identifier,omitempty"`
-	Port               int                    `json:"port"`
-	ScanState          *HostListItemScanState `json:"scan_state,omitempty"`
-	Tags               *[]string              `json:"tags,omitempty"`
-	UpdatedAt          *time.Time             `json:"updated_at,omitempty"`
-	Username           *string                `json:"username,omitempty"`
+	Liveness        *HostLiveness `json:"liveness,omitempty"`
+	MaintenanceMode *bool         `json:"maintenance_mode,omitempty"`
+
+	// ObservationAttempts Per-field attempt and value attribution. Missing values remain unknown.
+	ObservationAttempts *ObservationAttempts   `json:"observation_attempts,omitempty"`
+	OsDiscoveredAt      *time.Time             `json:"os_discovered_at,omitempty"`
+	OsFamily            *string                `json:"os_family,omitempty"`
+	OsVersion           *string                `json:"os_version,omitempty"`
+	PlatformIdentifier  *string                `json:"platform_identifier,omitempty"`
+	Port                int                    `json:"port"`
+	ScanState           *HostListItemScanState `json:"scan_state,omitempty"`
+	Tags                *[]string              `json:"tags,omitempty"`
+	UpdatedAt           *time.Time             `json:"updated_at,omitempty"`
+	Username            *string                `json:"username,omitempty"`
 }
 
 // HostListItemScanState defines model for HostListItem.ScanState.
@@ -3103,16 +3509,20 @@ type HostListResponse struct {
 
 // HostLiveness defines model for HostLiveness.
 type HostLiveness struct {
-	ConsecutiveFailures           *int                           `json:"consecutive_failures,omitempty"`
-	LastErrorType                 *string                        `json:"last_error_type,omitempty"`
-	LastProbeAt                   *time.Time                     `json:"last_probe_at,omitempty"`
-	LastResponseMs                *int                           `json:"last_response_ms,omitempty"`
-	LastStateChangeAt             *time.Time                     `json:"last_state_change_at,omitempty"`
-	MonitoringState               *HostLivenessMonitoringState   `json:"monitoring_state,omitempty"`
+	ConsecutiveFailures *int                         `json:"consecutive_failures,omitempty"`
+	LastErrorType       *string                      `json:"last_error_type,omitempty"`
+	LastProbeAt         *time.Time                   `json:"last_probe_at,omitempty"`
+	LastResponseMs      *int                         `json:"last_response_ms,omitempty"`
+	LastStateChangeAt   *time.Time                   `json:"last_state_change_at,omitempty"`
+	MonitoringState     *HostLivenessMonitoringState `json:"monitoring_state,omitempty"`
+
+	// ObservationAttempts Per-field attempt and value attribution. Missing values remain unknown.
+	ObservationAttempts           *ObservationAttempts           `json:"observation_attempts,omitempty"`
 	PingConsecutiveFailures       *int                           `json:"ping_consecutive_failures,omitempty"`
 	PingConsecutiveSuccesses      *int                           `json:"ping_consecutive_successes,omitempty"`
 	PrivilegeConsecutiveFailures  *int                           `json:"privilege_consecutive_failures,omitempty"`
 	PrivilegeConsecutiveSuccesses *int                           `json:"privilege_consecutive_successes,omitempty"`
+	PrivilegeObservation          *ObservationStatus             `json:"privilege_observation,omitempty"`
 	ReachabilityStatus            HostLivenessReachabilityStatus `json:"reachability_status"`
 	SshConsecutiveFailures        *int                           `json:"ssh_consecutive_failures,omitempty"`
 	SshConsecutiveSuccesses       *int                           `json:"ssh_consecutive_successes,omitempty"`
@@ -3132,19 +3542,26 @@ type HostMaintenanceRequest struct {
 
 // HostMonitoringHistoryEntry defines model for HostMonitoringHistoryEntry.
 type HostMonitoringHistoryEntry struct {
-	CheckTime       time.Time                                 `json:"check_time"`
-	ErrorMessage    *string                                   `json:"error_message,omitempty"`
-	ErrorType       *string                                   `json:"error_type,omitempty"`
-	FailedLayer     *HostMonitoringHistoryEntryFailedLayer    `json:"failed_layer,omitempty"`
-	HostId          openapi_types.UUID                        `json:"host_id"`
-	Id              int64                                     `json:"id"`
-	MonitoringState HostMonitoringHistoryEntryMonitoringState `json:"monitoring_state"`
-	PingOk          *bool                                     `json:"ping_ok,omitempty"`
-	PreviousState   *HostMonitoringHistoryEntryPreviousState  `json:"previous_state,omitempty"`
-	PrivilegeOk     *bool                                     `json:"privilege_ok,omitempty"`
-	ResponseTimeMs  *int                                      `json:"response_time_ms,omitempty"`
-	SshOk           *bool                                     `json:"ssh_ok,omitempty"`
+	CheckTime            time.Time                                 `json:"check_time"`
+	Disposition          *HostMonitoringHistoryEntryDisposition    `json:"disposition,omitempty"`
+	ErrorMessage         *string                                   `json:"error_message,omitempty"`
+	ErrorType            *string                                   `json:"error_type,omitempty"`
+	FailedLayer          *HostMonitoringHistoryEntryFailedLayer    `json:"failed_layer,omitempty"`
+	Generation           *int64                                    `json:"generation,omitempty"`
+	HostId               openapi_types.UUID                        `json:"host_id"`
+	Id                   int64                                     `json:"id"`
+	MonitoringState      HostMonitoringHistoryEntryMonitoringState `json:"monitoring_state"`
+	OperationId          *openapi_types.UUID                       `json:"operation_id,omitempty"`
+	PingOk               *bool                                     `json:"ping_ok,omitempty"`
+	PreviousState        *HostMonitoringHistoryEntryPreviousState  `json:"previous_state,omitempty"`
+	PrivilegeObservation *ObservationStatus                        `json:"privilege_observation,omitempty"`
+	PrivilegeOk          *bool                                     `json:"privilege_ok,omitempty"`
+	ResponseTimeMs       *int                                      `json:"response_time_ms,omitempty"`
+	SshOk                *bool                                     `json:"ssh_ok,omitempty"`
 }
+
+// HostMonitoringHistoryEntryDisposition defines model for HostMonitoringHistoryEntry.Disposition.
+type HostMonitoringHistoryEntryDisposition string
 
 // HostMonitoringHistoryEntryFailedLayer defines model for HostMonitoringHistoryEntry.FailedLayer.
 type HostMonitoringHistoryEntryFailedLayer string
@@ -3176,7 +3593,10 @@ type HostResponse struct {
 	Id              openapi_types.UUID  `json:"id"`
 	IpAddress       string              `json:"ip_address"`
 	MaintenanceMode *bool               `json:"maintenance_mode,omitempty"`
-	OsDiscoveredAt  *time.Time          `json:"os_discovered_at,omitempty"`
+
+	// ObservationAttempts Per-field attempt and value attribution. Missing values remain unknown.
+	ObservationAttempts *ObservationAttempts `json:"observation_attempts,omitempty"`
+	OsDiscoveredAt      *time.Time           `json:"os_discovered_at,omitempty"`
 
 	// OsFamily Distro ID from /etc/os-release (e.g. rhel, ubuntu, rocky, centos, almalinux, debian, opensuse-leap, sles); rollup family (rhel | debian | suse | alpine | arch | gentoo | other) ONLY when ID was empty; null pre-Discovery. Spec system-host-discovery v1.3.0 AC-22.
 	OsFamily  *string `json:"os_family,omitempty"`
@@ -3274,6 +3694,9 @@ type HostSystemInfo struct {
 	MemAvailableMb  *int               `json:"mem_available_mb,omitempty"`
 	MemTotalMb      *int               `json:"mem_total_mb,omitempty"`
 
+	// ObservationAttempts Per-field attempt and value attribution. Missing values remain unknown.
+	ObservationAttempts *ObservationAttempts `json:"observation_attempts,omitempty"`
+
 	// OsFamily Distro ID from /etc/os-release (rhel, ubuntu, rocky, ...); rollup family (rhel/debian/suse/alpine/arch/gentoo/other) only when ID was empty. Spec system-host-discovery v1.3.0 AC-22.
 	OsFamily           *string `json:"os_family,omitempty"`
 	OsId               *string `json:"os_id,omitempty"`
@@ -3353,6 +3776,9 @@ type IntelligenceState struct {
 	CategoryFreshness *CategoryFreshness `json:"category_freshness,omitempty"`
 	CollectedAt       time.Time          `json:"collected_at"`
 	HostId            openapi_types.UUID `json:"host_id"`
+
+	// ObservationAttempts Per-field attempt and value attribution. Missing values remain unknown.
+	ObservationAttempts *ObservationAttempts `json:"observation_attempts,omitempty"`
 
 	// Snapshot Free-form host_intelligence_state.snapshot — mirrors collector.Snapshot
 	Snapshot map[string]interface{} `json:"snapshot"`
@@ -3535,6 +3961,41 @@ type NotificationReadResult struct {
 	MarkedRead int `json:"marked_read"`
 }
 
+// ObservationAttempts Per-field attempt and value attribution. Missing values remain unknown.
+type ObservationAttempts map[string]FieldObservationStatus
+
+// ObservationProvenance defines model for ObservationProvenance.
+type ObservationProvenance struct {
+	CapturedAt         time.Time           `json:"captured_at"`
+	CredentialId       *openapi_types.UUID `json:"credential_id,omitempty"`
+	CredentialRevision *int64              `json:"credential_revision,omitempty"`
+	Endpoint           string              `json:"endpoint"`
+	Generation         int64               `json:"generation"`
+	HostId             openapi_types.UUID  `json:"host_id"`
+	HostRevision       int64               `json:"host_revision"`
+	Hostname           string              `json:"hostname"`
+	OperationId        openapi_types.UUID  `json:"operation_id"`
+	Port               int                 `json:"port"`
+	Username           *string             `json:"username,omitempty"`
+}
+
+// ObservationStatus defines model for ObservationStatus.
+type ObservationStatus struct {
+	AttemptAt    *time.Time                    `json:"attempt_at,omitempty"`
+	Evaluation   ObservationStatusEvaluation   `json:"evaluation"`
+	Generation   *int64                        `json:"generation,omitempty"`
+	ObservedAt   *time.Time                    `json:"observed_at,omitempty"`
+	OriginStatus ObservationStatusOriginStatus `json:"origin_status"`
+	Reason       *string                       `json:"reason,omitempty"`
+	Value        *bool                         `json:"value,omitempty"`
+}
+
+// ObservationStatusEvaluation defines model for ObservationStatus.Evaluation.
+type ObservationStatusEvaluation string
+
+// ObservationStatusOriginStatus defines model for ObservationStatus.OriginStatus.
+type ObservationStatusOriginStatus string
+
 // OscalDocument An OSCAL 1.0.6 Assessment Results document (JSON), as produced by Kensa's exporter. Opaque to OpenWatch — passed through verbatim.
 type OscalDocument map[string]interface{}
 
@@ -3574,6 +4035,61 @@ type ProjectedLift struct {
 	Nist *float64 `json:"nist,omitempty"`
 	Stig *float64 `json:"stig,omitempty"`
 }
+
+// ProtectedMutationSummary defines model for ProtectedMutationSummary.
+type ProtectedMutationSummary struct {
+	Disposition       ProtectedMutationSummaryDisposition       `json:"disposition"`
+	Kind              ProtectedMutationSummaryKind              `json:"kind"`
+	OriginDisposition ProtectedMutationSummaryOriginDisposition `json:"origin_disposition"`
+	Progress          ProtectedMutationSummaryProgress          `json:"progress"`
+	Reason            string                                    `json:"reason"`
+	Unresolved        bool                                      `json:"unresolved"`
+	Version           ProtectedMutationSummaryVersion           `json:"version"`
+}
+
+// ProtectedMutationSummaryDisposition defines model for ProtectedMutationSummary.Disposition.
+type ProtectedMutationSummaryDisposition string
+
+// ProtectedMutationSummaryKind defines model for ProtectedMutationSummary.Kind.
+type ProtectedMutationSummaryKind string
+
+// ProtectedMutationSummaryOriginDisposition defines model for ProtectedMutationSummary.OriginDisposition.
+type ProtectedMutationSummaryOriginDisposition string
+
+// ProtectedMutationSummaryProgress defines model for ProtectedMutationSummary.Progress.
+type ProtectedMutationSummaryProgress string
+
+// ProtectedMutationSummaryVersion defines model for ProtectedMutationSummary.Version.
+type ProtectedMutationSummaryVersion int
+
+// ProtectedScanRead Safe stored read summary. Absent means legacy unknown. Counts describe attempted work, not compliance outcomes.
+type ProtectedScanRead struct {
+	Attempts int64 `json:"attempts"`
+	Commands int64 `json:"commands"`
+
+	// CorpusPinned Whether the scanned rules are the pinned Kensa corpus. Absent for a scan recorded before this was kept.
+	CorpusPinned   *bool                     `json:"corpus_pinned,omitempty"`
+	Coverage       ProtectedScanReadCoverage `json:"coverage"`
+	PasswordWrites int64                     `json:"password_writes"`
+
+	// Reason Closed failure category; never raw engine text
+	Reason    *string `json:"reason,omitempty"`
+	Supported int64   `json:"supported"`
+
+	// TotalCommands Every command the scan's ledger chained.
+	TotalCommands *int64 `json:"total_commands,omitempty"`
+
+	// TruncatedAt Present when the ledger stored only this many command records of total_commands.
+	TruncatedAt *int64                   `json:"truncated_at,omitempty"`
+	Unsupported int64                    `json:"unsupported"`
+	Version     ProtectedScanReadVersion `json:"version"`
+}
+
+// ProtectedScanReadCoverage defines model for ProtectedScanRead.Coverage.
+type ProtectedScanReadCoverage string
+
+// ProtectedScanReadVersion defines model for ProtectedScanRead.Version.
+type ProtectedScanReadVersion int
 
 // RemediationPhase One Capture/Apply/Validate/Commit phase of a rule's transaction.
 type RemediationPhase struct {
@@ -3692,17 +4208,27 @@ type RemediationRequest struct {
 	Mechanism *string `json:"mechanism,omitempty"`
 
 	// ProjectedLift Estimated per-framework compliance-score delta (percentage points) if the rule flips to pass. Best-effort; a field is null when that framework's data is unavailable for the host.
-	ProjectedLift  *ProjectedLift           `json:"projected_lift,omitempty"`
-	RebootRequired *bool                    `json:"reboot_required,omitempty"`
-	RequestedAt    time.Time                `json:"requested_at"`
-	RequestedBy    openapi_types.UUID       `json:"requested_by"`
-	ReviewNote     *string                  `json:"review_note,omitempty"`
-	ReviewedAt     *time.Time               `json:"reviewed_at,omitempty"`
-	ReviewedBy     *openapi_types.UUID      `json:"reviewed_by,omitempty"`
-	RuleId         string                   `json:"rule_id"`
-	ScanRunId      *openapi_types.UUID      `json:"scan_run_id,omitempty"`
-	Status         RemediationRequestStatus `json:"status"`
-	Transactional  *bool                    `json:"transactional,omitempty"`
+	ProjectedLift     *ProjectedLift            `json:"projected_lift,omitempty"`
+	ProtectedMutation *ProtectedMutationSummary `json:"protected_mutation,omitempty"`
+	RebootRequired    *bool                     `json:"reboot_required,omitempty"`
+	RequestedAt       time.Time                 `json:"requested_at"`
+	RequestedBy       openapi_types.UUID        `json:"requested_by"`
+	ReviewNote        *string                   `json:"review_note,omitempty"`
+	ReviewedAt        *time.Time                `json:"reviewed_at,omitempty"`
+	ReviewedBy        *openapi_types.UUID       `json:"reviewed_by,omitempty"`
+
+	// RollbackAvailable True when the request is executed or staged and OpenWatch holds a
+	// protected record of the change it can roll back. False for a
+	// change applied before protected remediation, which OpenWatch
+	// cannot roll back, and for any request that is not executed or
+	// staged. A permanent property of the request's record: it does not
+	// say whether reviewed mutation support is available now, which a
+	// rollback reports separately as 503 remediation.unavailable.
+	RollbackAvailable bool                     `json:"rollback_available"`
+	RuleId            string                   `json:"rule_id"`
+	ScanRunId         *openapi_types.UUID      `json:"scan_run_id,omitempty"`
+	Status            RemediationRequestStatus `json:"status"`
+	Transactional     *bool                    `json:"transactional,omitempty"`
 }
 
 // RemediationRequestStatus defines model for RemediationRequest.Status.
@@ -4198,6 +4724,9 @@ type ScanSummary struct {
 	Hostname      *string            `json:"hostname,omitempty"`
 	IpAddress     *string            `json:"ip_address,omitempty"`
 	PolicyVersion string             `json:"policy_version"`
+
+	// ProtectedRead Safe stored read summary. Absent means legacy unknown. Counts describe attempted work, not compliance outcomes.
+	ProtectedRead *ProtectedScanRead `json:"protected_read,omitempty"`
 	QueuedAt      time.Time          `json:"queued_at"`
 	RulesError    int                `json:"rules_error"`
 	RulesFail     int                `json:"rules_fail"`

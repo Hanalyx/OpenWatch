@@ -17,6 +17,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Hanalyx/openwatch/internal/db/dbtest"
+
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -39,8 +41,7 @@ func seedLensHost(t *testing.T, pool *pgxpool.Pool, user uuid.UUID,
 	t.Helper()
 	ctx := context.Background()
 	hostID := seedFleetHost(t, pool, user)
-	if _, err := pool.Exec(ctx,
-		`UPDATE hosts SET os_family='rhel', os_version='9.6' WHERE id=$1`, hostID); err != nil {
+	if _, err := dbtest.PolicyExec(ctx, pool, hostID, `UPDATE hosts SET os_family='rhel', os_version='9.6' WHERE id=$1`, hostID); err != nil {
 		t.Fatalf("set host os: %v", err)
 	}
 	runID := corpustest.CurrentRun(t, pool, hostID)

@@ -1,264 +1,33 @@
+//go:build openwatch_adapter_fixture
+
 package credprotect
 
 import (
 	"context"
-	"crypto/rand"
 	"errors"
-	"os"
-	"path/filepath"
-	"sync"
-	"testing"
 	"time"
 
-	"github.com/Hanalyx/openwatch/internal/credprotect/fingerprint"
-	"github.com/Hanalyx/openwatch/internal/secretkey"
+	"github.com/Hanalyx/openwatch/internal/credential"
 
-	"github.com/Hanalyx/openwatch/internal/db/dbtest"
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-// fakeClock is a controlled time source.
-type fakeClock struct {
-	mu sync.Mutex
-	t  time.Time
-}
-
-func (c *fakeClock) Now() time.Time {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.t
-}
-
-func (c *fakeClock) Advance(d time.Duration) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.t = c.t.Add(d)
-}
-
-// fakeProcs is a controlled process table: machine m1, with the PIDs in
-// alive running.
-type fakeProcs struct {
-	mu    sync.Mutex
-	alive map[int]string
-}
-
-func (p *fakeProcs) Machine() string { return "m1" }
-
-func (p *fakeProcs) Alive(pid int, start string) (bool, error) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	s, ok := p.alive[pid]
-	return ok && s == start, nil
-}
-
-func (p *fakeProcs) kill(pid int) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	delete(p.alive, pid)
-}
-
-type fixture struct {
-	t     *testing.T
-	pool  *pgxpool.Pool
-	store *Store
-	clock *fakeClock
-	procs *fakeProcs
-	user  uuid.UUID
-}
-
-func newFixture(t *testing.T) *fixture {
-	t.Helper()
-	pool := dbtest.Pool(t)
-	ctx := context.Background()
-	for _, table := range []string{
-		"credprotect_verified_secrets", "credprotect_verification_requests", "credprotect_recoveries",
-		"credprotect_submissions", "credprotect_restrictions", "credprotect_credential_classes",
-		"credprotect_directory_bindings", "credprotect_directory_resolutions", "credprotect_identities",
-	} {
-		if _, err := pool.Exec(ctx, "TRUNCATE "+table+" CASCADE"); err != nil {
-			t.Fatalf("truncate %s: %v", table, err)
-		}
-	}
-	fixtureKeyring = newTestKeyring(t, pool)
-	f := &fixture{
-		t:     t,
-		pool:  pool,
-		clock: &fakeClock{t: time.Date(2026, 10, 14, 12, 0, 0, 0, time.UTC)},
-		procs: &fakeProcs{alive: map[int]string{4242: "100"}},
-	}
-	f.store = New(pool, WithClock(f.clock), WithProcesses(f.procs))
-	f.user = uuid.Must(uuid.NewV7())
-	if _, err := pool.Exec(ctx, `INSERT INTO users (id, username, email, password_hash) VALUES ($1, $2, $3, $4)`,
-		f.user, "cp-"+f.user.String(), f.user.String()+"@example.com", "argon2id$dummy"); err != nil { // pragma: allowlist secret
-		t.Fatalf("seed user: %v", err)
-	}
-	return f
-}
-
-func (f *fixture) host() uuid.UUID {
-	f.t.Helper()
-	id := uuid.Must(uuid.NewV7())
-	if _, err := f.pool.Exec(context.Background(),
-		`INSERT INTO hosts (id, hostname, ip_address, created_by) VALUES ($1, $2, '192.0.2.10'::inet, $3)`,
-		id, "host-"+id.String(), f.user); err != nil {
-		f.t.Fatalf("seed host: %v", err)
-	}
-	return id
-}
-
-// cred seeds a password credential for username. The stored ciphertext is
-// a placeholder: this package never decrypts.
+// cred creates a password credential through the encryption service.
 func (f *fixture) cred(username string) uuid.UUID {
 	f.t.Helper()
-	id := uuid.Must(uuid.NewV7())
-	if _, err := f.pool.Exec(context.Background(), `
-		INSERT INTO credentials (id, scope, scope_id, name, username, auth_method,
-		                         encrypted_password, is_default, is_active, created_by)
-		VALUES ($1, 'system', NULL, $2, $3, 'password', '\x01'::bytea, false, true, $4)`,
-		id, "cred-"+id.String(), username, f.user); err != nil {
-		f.t.Fatalf("seed credential: %v", err)
+	id, err := credential.NewService(f.pool).NewCredential(context.Background(), credential.NewParams{Scope: credential.ScopeSystem, Name: "fixture-" + uuid.NewString(), Username: username, AuthMethod: credential.AuthPassword, Password: "fixture-password-1", CreatedBy: f.user})
+	if err != nil {
+		f.t.Fatal(err)
 	}
 	return id
-}
-
-// pw is a password secret whose identifier is n repeated, under key k1.
-// fixtureKeyring is the real fingerprint keyring the current fixture
-// built: two keys, the first current, as after a fingerprint-key rotation.
-// The tests in this package do not run in parallel.
-var fixtureKeyring testKeyring
-
-type testKeyring struct {
-	keyring  fingerprint.Keyring
-	wrapper  *secretkey.Key
-	current  string // the current key's id
-	previous string // the other key's id
-}
-
-// builtKeyring is the keyring the first fixture built, and its rows, so
-// every later fixture can restore the identical keyring. Its snapshot then
-// stays the same, and a secret a test built before its fixture still names
-// the keyring that fixture holds.
-var builtKeyring *struct {
-	ring       testKeyring
-	rows       [][]any
-	generation int64
-}
-
-// newTestKeyring returns the fixture keyring: built through fingerprint.Load
-// on first use (one key, then a second added as a rotation would add it,
-// then loaded again so the snapshot covers both), and restored row for row
-// afterwards. Identifiers in the tests are arbitrary bytes under these real
-// key ids.
-func newTestKeyring(t *testing.T, pool *pgxpool.Pool) testKeyring {
-	t.Helper()
-	ctx := context.Background()
-	if builtKeyring != nil {
-		for _, q := range []string{`TRUNCATE credprotect_fingerprint_keys`, `DELETE FROM credprotect_keyring`} {
-			if _, err := pool.Exec(ctx, q); err != nil {
-				t.Fatalf("%s: %v", q, err)
-			}
-		}
-		for _, r := range builtKeyring.rows {
-			if _, err := pool.Exec(ctx, `INSERT INTO credprotect_fingerprint_keys (id, wrapped, is_current, created_at)
-				VALUES ($1, $2, $3, $4)`, r...); err != nil {
-				t.Fatal(err)
-			}
-		}
-		if _, err := pool.Exec(ctx, `INSERT INTO credprotect_keyring (singleton, initialized_at, generation)
-			VALUES (true, now(), $1)`, builtKeyring.generation); err != nil {
-			t.Fatal(err)
-		}
-		return builtKeyring.ring
-	}
-	for _, q := range []string{
-		`TRUNCATE credprotect_fingerprint_keys`,
-		`DELETE FROM credprotect_keyring`,
-		`INSERT INTO credprotect_keyring (singleton) VALUES (true)`,
-	} {
-		if _, err := pool.Exec(ctx, q); err != nil {
-			t.Fatalf("%s: %v", q, err)
-		}
-	}
-	raw := make([]byte, secretkey.KeySize)
-	if _, err := rand.Read(raw); err != nil {
-		t.Fatal(err)
-	}
-	path := filepath.Join(t.TempDir(), "credential.key")
-	if err := os.WriteFile(path, raw, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	w, err := secretkey.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	first, err := fingerprint.Load(ctx, pool, w, time.Now())
-	if err != nil {
-		t.Fatalf("load keyring: %v", err)
-	}
-	material := make([]byte, fingerprint.KeySize)
-	if _, err := rand.Read(material); err != nil {
-		t.Fatal(err)
-	}
-	wrapped, err := w.Encrypt(material)
-	if err != nil {
-		t.Fatal(err)
-	}
-	second := uuid.Must(uuid.NewV7())
-	if _, err := pool.Exec(ctx, `INSERT INTO credprotect_fingerprint_keys (id, wrapped, is_current, created_at)
-		VALUES ($1, $2, false, now())`, second, wrapped); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := pool.Exec(ctx, `UPDATE credprotect_keyring SET generation = generation + 1`); err != nil {
-		t.Fatal(err)
-	}
-	kr, err := fingerprint.Load(ctx, pool, w, time.Now())
-	if err != nil {
-		t.Fatalf("reload keyring: %v", err)
-	}
-	ring := testKeyring{keyring: kr, wrapper: w, current: first.KeyIDs()[0], previous: second.String()}
-	rows, err := pool.Query(ctx, `SELECT id, wrapped, is_current, created_at FROM credprotect_fingerprint_keys`)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer rows.Close()
-	built := &struct {
-		ring       testKeyring
-		rows       [][]any
-		generation int64
-	}{ring: ring, generation: kr.Generation}
-	for rows.Next() {
-		var id uuid.UUID
-		var wrappedKey []byte
-		var current bool
-		var created time.Time
-		if err := rows.Scan(&id, &wrappedKey, &current, &created); err != nil {
-			t.Fatal(err)
-		}
-		built.rows = append(built.rows, []any{id, wrappedKey, current, created})
-	}
-	if err := rows.Err(); err != nil {
-		t.Fatal(err)
-	}
-	builtKeyring = built
-	return ring
 }
 
 // pw is a password identified under the fixture keyring's current key,
 // with an arbitrary identifier n.
-func pw(n byte) Secret {
-	var a Alias
-	a.KeyID = fixtureKeyring.current
-	for i := range a.ID {
-		a.ID[i] = n
-	}
-	return Secret{Kind: SecretPassword, Keyring: fixtureKeyring.keyring.Snapshot(), Aliases: []Alias{a}}
-}
+func pw(n byte) Secret { return fixturePassword(n) }
 
-var owner = Owner{Machine: "m1", PID: 4242, Start: "100"}
-
-func (f *fixture) req(cred, host uuid.UUID, s Secret, kind Kind) Request {
-	return Request{CredentialID: cred, HostID: host, Secret: s, Kind: kind, Stage: "ssh", Owner: owner,
+func (f *fixture) req(cred, host uuid.UUID, s Secret, kind Kind) fixtureRequest {
+	return fixtureRequest{CredentialID: cred, HostID: host, Secret: s, Kind: kind, Stage: "ssh", Owner: owner,
 		TTL: 5 * time.Minute}
 }
 
@@ -407,4 +176,15 @@ func (f *fixture) block(cred, host uuid.UUID, s Secret) uuid.UUID {
 // fresh is a fence read that finds c.
 func fresh(c Current) func(context.Context, Reader) (Current, error) {
 	return func(context.Context, Reader) (Current, error) { return c, nil }
+}
+
+func (f *fixture) reserveSudo(c, h uuid.UUID, secret Secret, k Kind) Submission {
+	f.t.Helper()
+	r := f.req(c, h, secret, k)
+	r.Stage = "sudo"
+	sub, err := f.store.Reserve(context.Background(), r)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	return sub
 }

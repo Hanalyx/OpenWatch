@@ -19,6 +19,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"syscall"
 	"time"
 
@@ -28,9 +29,7 @@ import (
 	"github.com/Hanalyx/openwatch/internal/alerts"
 	"github.com/Hanalyx/openwatch/internal/audit"
 	"github.com/Hanalyx/openwatch/internal/config"
-	"github.com/Hanalyx/openwatch/internal/connprofile"
 	"github.com/Hanalyx/openwatch/internal/correlation"
-	"github.com/Hanalyx/openwatch/internal/credential"
 	"github.com/Hanalyx/openwatch/internal/cron"
 	"github.com/Hanalyx/openwatch/internal/envfile"
 	"github.com/Hanalyx/openwatch/internal/knownhosts"
@@ -46,26 +45,27 @@ import (
 	"github.com/Hanalyx/openwatch/internal/group"
 	"github.com/Hanalyx/openwatch/internal/identity"
 	"github.com/Hanalyx/openwatch/internal/intelligence/collector"
-	"github.com/Hanalyx/openwatch/internal/intelligence/discovery"
 	discoveryscheduler "github.com/Hanalyx/openwatch/internal/intelligence/discovery/scheduler"
 	"github.com/Hanalyx/openwatch/internal/intelligence/scheduler"
 	"github.com/Hanalyx/openwatch/internal/kensa"
+	"github.com/Hanalyx/openwatch/internal/kensastore"
 	"github.com/Hanalyx/openwatch/internal/license"
 	"github.com/Hanalyx/openwatch/internal/liveness"
 	openlog "github.com/Hanalyx/openwatch/internal/log"
 	"github.com/Hanalyx/openwatch/internal/notification"
 	"github.com/Hanalyx/openwatch/internal/notifyfeed"
 	"github.com/Hanalyx/openwatch/internal/posture"
+	"github.com/Hanalyx/openwatch/internal/protectedmutation"
 	"github.com/Hanalyx/openwatch/internal/remediation"
 	"github.com/Hanalyx/openwatch/internal/report"
 	"github.com/Hanalyx/openwatch/internal/reportschedule"
 	"github.com/Hanalyx/openwatch/internal/retention"
 	"github.com/Hanalyx/openwatch/internal/scanresult"
+	"github.com/Hanalyx/openwatch/internal/scanterminal"
 	compsched "github.com/Hanalyx/openwatch/internal/scheduler"
 	"github.com/Hanalyx/openwatch/internal/secretkey"
 	"github.com/Hanalyx/openwatch/internal/server"
 	owssh "github.com/Hanalyx/openwatch/internal/ssh"
-	"github.com/Hanalyx/openwatch/internal/sshprivilege"
 	"github.com/Hanalyx/openwatch/internal/systemconfig"
 	"github.com/Hanalyx/openwatch/internal/transactionlog"
 	"github.com/Hanalyx/openwatch/internal/users"
@@ -166,6 +166,8 @@ func run(args []string, stdout, stderr *os.File) int {
 		return cmdCredentialKey(cfg, rest, stdout, stderr)
 	case "evidence-key":
 		return cmdEvidenceKey(cfg, rest, stdout, stderr)
+	case "sudo-password-hosts":
+		return cmdSudoPasswordHosts(cfg, rest, stdout, stderr)
 	case "kensa-store-check":
 		return cmdKensaStoreCheck(rest, stdout, stderr)
 	default:
@@ -328,6 +330,18 @@ func cmdServe(cfg *config.Config, _ []string, stdout, stderr *os.File) int {
 	// Wire shutdown on SIGINT/SIGTERM; SIGHUP triggers license reload.
 	ctx, stop := signal.NotifyContext(bootCtx, syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
+	bus := eventbus.NewBus()
+	defer bus.Shutdown()
+	protection, protectionErr := startCredentialProtection(ctx, pool)
+	if protection == nil {
+		logProtectionStartup(ctx, false, protectionErr)
+		return 1
+	}
+	ctx = protection.ctx
+	defer protection.Close()
+	if protectionErr != nil {
+		logProtectionStartup(ctx, true, protectionErr)
+	}
 
 	// Keep the watermark near real time, not merely at last-boot time.
 	//
@@ -398,9 +412,6 @@ func cmdServe(cfg *config.Config, _ []string, stdout, stderr *os.File) int {
 	// further down (after credSvc + cfgStore are constructed).
 	// ---------------------------------------------------------------
 
-	bus := eventbus.NewBus()
-	defer bus.Shutdown()
-
 	router, err := alertrouter.NewRouter(bus, alertrouter.Config{})
 	if err != nil {
 		slog.ErrorContext(bootCtx, "alertrouter init failed", slog.String("error", err.Error()))
@@ -456,81 +467,12 @@ func cmdServe(cfg *config.Config, _ []string, stdout, stderr *os.File) int {
 		defer func() { _ = pinger.Close() }()
 	}
 
-	credSvc := credential.NewService(pool)
-
-	// Per-host SSH connection memory shared by every path that talks to
-	// a managed host: the liveness privilege probe, OS discovery, OS
-	// intelligence collection, and the compliance scan all lead the dial
-	// with this host's last known-good auth method and record what
-	// authenticated. Spec system-connection-profile.
-	connStore := connprofile.NewStore(pool)
-
-	// Spec system-ssh-connectivity v1.2.0 C-09 / AC-18: thread the
-	// SecurityConfig reader so the privilege probe can retry sudo -n
-	// failures via sudo -S -k with the credential password — same
-	// gating as the collector + discovery firewall probe. WithProfiles
-	// adds the per-host auth-method learning (system-connection-profile).
-	privProbe := sshprivilege.Probe(credSvc,
-		sshprivilege.WithPolicyLoader(cfgStore),
-		sshprivilege.WithProfiles(connStore),
-		// Dial through internal/ssh (same path as scans/discovery) and pin
-		// host keys via the shared TOFU registry instead of ignoring them.
-		sshprivilege.WithKnownHosts(knownhosts.NewStore(pool)))
-
-	liveSvc := liveness.NewService(pool, audit.Emit, bus).
-		WithConfigLoader(cfgStore.LoadConnectivity).
-		WithPinger(pinger).
-		WithPrivilegeProbe(privProbe).
-		WithMonitoringHistory(true)
-	go liveSvc.Run(ctx)
-
-	// OS Discovery service — fingerprints a host via one SSH session,
-	// upserts host_system_info + denormalized hosts.os_* columns, and
-	// publishes eventbus.HostDiscovered + audit.HostDiscoveryCompleted.
-	// Used by POST /hosts/{id}/discovery:run and by the in-process
-	// worker that drains host.discovery jobs. Spec system-host-discovery.
-	discoSvc := discovery.NewService(pool, audit.Emit, bus).
-		WithHostLookup(discovery.PoolHostLookup{Pool: pool}).
-		WithCredentialService(credSvc).
-		// Profile-aware transport: lead the dial with the host's learned
-		// SSH auth method + record what authenticated (system-connection-profile).
-		WithSSHTransport(discovery.NewSSHTransport(owssh.ModeTOFU, knownhosts.NewStore(pool)).
-			WithProfiles(connStore)).
-		// Spec system-ssh-connectivity v1.2.0 C-09 / AC-20: thread the
-		// SecurityConfig reader so the firewall probe can retry a
-		// sudo -n failure via sudo -S -k with the credential password
-		// — same gating as the collector + the privilege probe.
-		WithPolicyLoader(cfgStore).
-		// Sudo-mode learning for the firewall probe (system-connection-profile).
-		WithProfiles(connStore)
-
-	// OS Intelligence collector — runs one RunCycle per host: SSH
-	// session, snapshot.Collect (packages/services/users/network/etc.),
-	// diff against the prior snapshot, persist + emit events. Spec
-	// system-os-intelligence.
-	//
-	// Collector ships only an SSHTransport INTERFACE, no production
-	// implementation (the discovery package has the only one in-tree).
-	// Reuse the discovery prod transport via a thin adapter — both
-	// interfaces have identical method sets, the wrapper just bridges
-	// the package-boundary type mismatch on SSHSession.
-	collSvc := collector.NewService(pool, audit.Emit, bus).
-		WithCredentialService(credSvc).
-		WithHostLookup(collector.PoolHostLookup{Pool: pool}).
-		WithSSHTransport(collectorSSHAdapter{
-			inner: discovery.NewSSHTransport(owssh.ModeTOFU, knownhosts.NewStore(pool)).
-				WithProfiles(connStore),
-		}).
-		// Spec system-ssh-connectivity v1.1.0 C-09: load the
-		// allow_credential_sudo_password knob at cycle start. When the
-		// row is missing, LoadSecurity returns DefaultSecurity()
-		// (fallback OFF) so existing deployments keep v1.0.0 behavior.
-		WithSudoPolicyLoader(func(ctx context.Context) (owssh.SudoPolicy, error) {
-			cfg, err := cfgStore.LoadSecurity(ctx)
-			return owssh.SudoPolicy{AllowCredentialPassword: cfg.AllowCredentialSudoPassword}, err
-		}).
-		// Sudo-mode learning across the cycle's sudo commands (system-connection-profile).
-		WithProfiles(connStore)
+	inventory, inventoryErr := buildProtectedInventory(pool, protection.process, cfgStore, bus, pinger)
+	if inventoryErr != nil {
+		slog.ErrorContext(bootCtx, "protected inventory unavailable; authenticated reads refused")
+	}
+	liveSvc, discoSvc, collSvc := inventory.liveness, inventory.discovery, inventory.collector
+	protection.Go(liveSvc.Run)
 
 	// Intelligence scheduler — cron-like loop that picks "due" hosts
 	// from host_intelligence_state.next_intelligence_at and dispatches
@@ -539,7 +481,10 @@ func cmdServe(cfg *config.Config, _ []string, stdout, stderr *os.File) int {
 	// Spec system-intelligence-scheduler.
 	intelSched := scheduler.NewService(pool, intelRunner{collector: collSvc}).
 		WithConfigLoader(cfgStore.LoadIntelligence)
-	go func() { _ = intelSched.Run(ctx) }()
+	protection.Go(func(ctx context.Context) {
+		defer intelSched.Stop()
+		_ = intelSched.Run(ctx)
+	})
 
 	// Surface MaintenanceGlobal=true at startup. Without this, the
 	// scheduler silently skips every tick and the symptom is
@@ -559,7 +504,10 @@ func cmdServe(cfg *config.Config, _ []string, stdout, stderr *os.File) int {
 	// PUT /system/discovery/config. Spec system-discovery-scheduler.
 	discoSched := discoveryscheduler.NewService(pool).
 		WithConfigLoader(cfgStore.LoadDiscovery)
-	go func() { _ = discoSched.Run(ctx) }()
+	protection.Go(func(ctx context.Context) {
+		defer discoSched.Stop()
+		_ = discoSched.Run(ctx)
+	})
 
 	if cfg, err := cfgStore.LoadDiscovery(bootCtx); err == nil && cfg.MaintenanceGlobal {
 		slog.WarnContext(bootCtx, "discovery scheduler paused at startup",
@@ -629,28 +577,22 @@ func cmdServe(cfg *config.Config, _ []string, stdout, stderr *os.File) int {
 		varCatalog = nil
 	}
 
-	scanExecutor := kensa.NewExecutor(worker.NewCredentialBridge(credSvc), audit.Emit)
-	if scanFn, scanErr := kensa.NewProductionScanFunc(kensa.ScanFuncDeps{
-		Pool:        pool,
-		Credentials: credSvc,
-		RulesDir:    scanRulesDir,
-		HostKeyMode: owssh.ModeTOFU,
-		KnownHosts:  knownhosts.NewStore(pool),
-		Variables: func(ctx context.Context) (map[string]string, error) {
-			vars, err := cfgStore.LoadScanVars(ctx)
-			return vars, err
-		},
-		Profiles: connStore,
-		Policy: func(ctx context.Context) (bool, error) {
-			cfg, err := cfgStore.LoadSecurity(ctx)
-			return cfg.AllowCredentialSudoPassword, err
-		},
-	}); scanErr != nil {
-		slog.WarnContext(bootCtx, "kensa scan wiring unavailable — on-demand scans will fail until the kensa-rules package is installed (or OPENWATCH_KENSA_RULES_DIR set)",
-			slog.String("error", scanErr.Error()))
-	} else {
-		scanExecutor = scanExecutor.WithScanFunc(scanFn)
+	readDeps := kensa.ReadDependencies{Process: protection.process, Store: protection.process.Observations(), KnownHosts: knownhosts.NewStore(pool), HostKeyMode: owssh.ModeTOFU, Policy: cfgStore, RulesDir: scanRulesDir, Variables: func(ctx context.Context) (map[string]string, error) {
+		values, err := cfgStore.LoadScanVars(ctx)
+		return values, err
+	}}
+	readCoordinator, err := kensa.NewReadCoordinator(readDeps)
+	if err != nil {
+		slog.ErrorContext(bootCtx, "protected read composition unavailable")
+		return 1
 	}
+	scanFn, remediationPlanFn, err := kensa.NewProductionReadFuncs(readDeps)
+	if err != nil {
+		slog.ErrorContext(bootCtx, "protected Kensa composition unavailable")
+		return 1
+	}
+	scanExecutor := kensa.NewExecutor(nil, audit.Emit).WithScanFunc(scanFn)
+
 	// Adaptive compliance scheduler — v3.0.0 ladder from systemconfig
 	// (scan plan decision #4). Booted like its siblings (intelSched,
 	// discoSched): RunManaged refreshes the config before every 60s
@@ -709,58 +651,42 @@ func cmdServe(cfg *config.Config, _ []string, stdout, stderr *os.File) int {
 	remediationSvc := remediation.NewService(pool, audit.Emit)
 	remTxWriter := transactionlog.NewWriter(pool, audit.Emit)
 
-	// Remediation execution executor: shares the scan executor's per-host
-	// inFlight guard by chaining WithRemediateFunc onto it (so a host is never
-	// scanned + remediated at the same instant). The apply-enabled Kensa needs
-	// a durable SQLite store for rollback pre-state — derive a path from the
-	// kensa store env (dev default under the working dir).
-	remExecutor := scanExecutor
-	// Remediation is composed only with a checked evidence signing key
-	// (OW-106, system-kensa-evidence-key); otherwise apply and rollback fail
-	// with a stable reason before any host, while scans and the plan preview
-	// keep working.
-	remWiring := kensa.NewProductionRemediation(bootCtx, kensa.RemediateFuncDeps{
-		Pool:        pool,
-		Credentials: credSvc,
-		RulesDir:    scanRulesDir,
-		HostKeyMode: owssh.ModeTOFU,
-		KnownHosts:  knownhosts.NewStore(pool),
-		Variables: func(ctx context.Context) (map[string]string, error) {
-			vars, err := cfgStore.LoadScanVars(ctx)
-			return vars, err
-		},
-		Profiles: connStore,
-		Policy: func(ctx context.Context) (bool, error) {
-			cfg, err := cfgStore.LoadSecurity(ctx)
-			return cfg.AllowCredentialSudoPassword, err
-		},
-		StorePath: kensaStorePath(bootCtx),
-	}, cfg.Kensa.EvidenceSigningKeyFile, cfg.Kensa.EvidencePublicKeyDir)
-	remExecutor = applyRemediationWiring(bootCtx, remExecutor, remWiring)
-	remediationPlanFn := remWiring.Plan
-	remediationWorker := worker.NewRemediationWorker(worker.RemediationConfig{
-		Pool:       pool,
-		Executor:   remExecutor,
-		Service:    remediationSvc,
-		Writer:     remTxWriter,
-		QueueKey:   scanQueueKey,
-		Bus:        bus,
-		Emit:       audit.Emit,
-		Governance: govProjector,
-	})
+	// Mutations share the protected process and scan Executor. The reviewed
+	// production catalog and dependency gates stay closed at this source pin.
+	binding, _, err := protectedmutation.ProductionCatalog()
+	if err != nil {
+		slog.ErrorContext(bootCtx, "mutation source binding unavailable")
+		return 1
+	}
+	mutationStore, err := protectedmutation.New(protectedmutation.Dependencies{Pool: pool, QueueKey: scanQueueKey, Observations: protection.process.Observations(), Journal: remediationSvc, Current: remTxWriter, Feed: govProjector, Catalog: binding})
+	if err != nil {
+		slog.ErrorContext(bootCtx, "mutation terminal composition unavailable")
+		return 1
+	}
+	storePath := kensaStorePath(bootCtx)
+	mutationCoordinator, err := protectedmutation.NewCoordinator(bootCtx, protectedmutation.MutationDependencies{Signing: evidenceKeySigning(bootCtx, cfg), Store: mutationStore, Process: protection.process, KnownHosts: knownhosts.NewStore(pool), HostKeyMode: owssh.ModeTOFU, Policy: cfgStore, RulesDir: scanRulesDir, NativeStorePath: storePath, Variables: func(ctx context.Context) (map[string]string, error) { return cfgStore.LoadScanVars(ctx) }})
+	if err != nil {
+		slog.ErrorContext(bootCtx, "protected mutation composition unavailable")
+		return 1
+	}
+	defer func() { _ = mutationCoordinator.Close() }()
+	scanExecutor = scanExecutor.WithMutationCoordinator(mutationCoordinator)
+	remediationWorker, err := worker.NewProtectedRemediationWorker(worker.RemediationConfig{Pool: pool, Executor: scanExecutor, Service: remediationSvc, Writer: remTxWriter, QueueKey: scanQueueKey, Bus: bus, Emit: audit.Emit, Governance: govProjector}, mutationCoordinator, mutationStore)
+	if err != nil {
+		slog.ErrorContext(bootCtx, "protected mutation worker unavailable")
+		return 1
+	}
 
-	scanWorker := worker.NewScanWorker(worker.Config{
-		Pool:        pool,
-		Executor:    scanExecutor,
-		Writer:      remTxWriter,
-		ScanResults: scanresult.NewWriter(pool),
-		QueueKey:    scanQueueKey,
-		Emit:        audit.Emit,
-		Bus:         bus,
-		Sched:       complianceSched,
-		Regressions: notifyfeed.NewProjector(notifFeedStore),
-		Drift:       driftSvc,
-	})
+	terminalStore, err := scanterminal.New(scanterminal.Dependencies{Pool: pool, QueueKey: scanQueueKey, Observations: protection.process.Observations(), History: scanresult.NewWriter(pool), Current: remTxWriter, Schedule: complianceSched, Drift: driftSvc, Feed: notifyfeed.NewProjector(notifFeedStore)})
+	if err != nil {
+		slog.ErrorContext(bootCtx, "scan terminal composition unavailable")
+		return 1
+	}
+	scanWorker, err := worker.NewProtectedScanWorker(worker.Config{Pool: pool, Executor: scanExecutor, QueueKey: scanQueueKey, Emit: audit.Emit, Bus: bus}, readCoordinator, terminalStore)
+	if err != nil {
+		slog.ErrorContext(bootCtx, "protected scan worker unavailable")
+		return 1
+	}
 
 	// Report signing key. Optional: an empty path yields an ephemeral
 	// per-boot key (development) so reports still sign; production sets a
@@ -799,6 +725,7 @@ func cmdServe(cfg *config.Config, _ []string, stdout, stderr *os.File) int {
 	defer reportScheduleCron.Stop()
 
 	srv := server.New(cfg, pool).
+		WithProtectionProcess(protection.process).
 		WithConnectivityConfig(cfgStore, liveSvc).
 		WithDiscovery(discoSvc).
 		WithEventBus(bus).
@@ -818,9 +745,8 @@ func cmdServe(cfg *config.Config, _ []string, stdout, stderr *os.File) int {
 		WithVariableCatalog(varCatalog).
 		WithExceptions(exceptionSvc).
 		WithRemediation(remediationSvc).
-		WithRemediationPlan(remediationPlanFn).
-		WithRemediationPlanUnavailable(remWiring.PlanUnavailableCode).
-		WithRemediationUnavailable(remWiring.ServiceUnavailableCode()).
+		WithProtectedMutations(mutationStore).
+		WithProtectedRemediationPlan(readCoordinator, remediationPlanFn).
 		WithGroups(group.NewService(pool)).
 		WithReports(reportSvc).
 		WithReportSchedules(reportScheduleSvc).
@@ -828,7 +754,26 @@ func cmdServe(cfg *config.Config, _ []string, stdout, stderr *os.File) int {
 		WithScanResults(scanresult.NewReader(pool)).
 		WithNotifications(notifSvc).
 		WithNotifyFeed(notifFeedStore)
+	// Kensa's remediation store is checked once, in the background, so a
+	// large store never delays readiness; health reads healthy until the
+	// check finishes. Spec api-health AC-07.
+	storeChecked := make(chan struct{})
+	go func() {
+		defer close(storeChecked)
+		check := kensaStoreBootCheck{store: storePath, freeSpace: freeBytes, check: kensastore.Check,
+			retryAfter: storeCheckRetryAfter, now: time.Now,
+			degrade: func(code string) { srv.WithRemediationUnavailable(code) }}
+		check.run(ctx)
+	}()
 	runErr := srv.Run(ctx)
+	// The check stops when ctx is canceled; wait briefly so its scratch copy
+	// is removed before exit. A copy left behind is swept on a later boot.
+	select {
+	case <-storeChecked:
+	case <-time.After(5 * time.Second):
+	}
+	_ = mutationCoordinator.Close()
+	protection.Close()
 
 	// Shutdown order REVERSE of boot (C-02). liveness.Run + alertrouter
 	// observe ctx cancellation via the same ctx srv.Run watched.
@@ -864,23 +809,6 @@ func (r intelRunner) RunCycle(ctx context.Context, hostID uuid.UUID) ([]any, err
 	return nil, err
 }
 
-// collectorSSHAdapter bridges discovery.SSHTransport -> collector.SSHTransport.
-// The two packages declare structurally-identical SSHTransport + SSHSession
-// interfaces but in their own namespaces, so the same concrete session
-// satisfies both. The adapter does the type-narrowing at the
-// package boundary.
-type collectorSSHAdapter struct {
-	inner discovery.SSHTransport
-}
-
-func (a collectorSSHAdapter) Dial(ctx context.Context, host string, port int, cred *credential.Credential) (collector.SSHSession, error) {
-	sess, err := a.inner.Dial(ctx, host, port, cred)
-	if err != nil {
-		return nil, err
-	}
-	return sess, nil
-}
-
 // kensaStorePath resolves the durable SQLite path Kensa uses for remediation
 // rollback pre-state. Resolution order:
 //
@@ -892,13 +820,19 @@ func (a collectorSSHAdapter) Dial(ctx context.Context, host string, port int, cr
 // The pre-state log MUST survive restarts for rollback to work, so production
 // installs set the env to a persistent location.
 func kensaStorePath(ctx context.Context) string {
-	if p := os.Getenv("OPENWATCH_KENSA_STORE_PATH"); p != "" {
-		return p
+	path := os.Getenv("OPENWATCH_KENSA_STORE_PATH")
+	if path == "" {
+		path = filepath.Join(".kensa", "remediation.db")
+		slog.WarnContext(ctx, "OPENWATCH_KENSA_STORE_PATH unset; using working directory rollback store; production must set a durable path", slog.String("store_path", path))
 	}
-	def := filepath.Join(".kensa", "remediation.db")
-	slog.WarnContext(ctx, "OPENWATCH_KENSA_STORE_PATH unset — using working-dir default for kensa rollback pre-state; production must set a durable path",
-		slog.String("store_path", def))
-	return def
+	if path == ":memory:" || strings.ContainsAny(path, "?\x00") {
+		return ""
+	}
+	absolute, err := filepath.Abs(path)
+	if err != nil {
+		return ""
+	}
+	return absolute
 }
 
 // parseLogLevel maps the config string to a slog.Level. Unknown values
@@ -1146,6 +1080,9 @@ subcommands:
                   rewrap --previous-key-file <path>  re-wrap the fingerprint keys with the active key
                   verify                             check every fingerprint key reads with the active key
   evidence-key   show the Kensa evidence signing key paths (paths) or check the key (check)
+  sudo-password-hosts list hosts that used a sudo password, which this release does not send (read only)
+                  --timeout <d>      give up after this long (default 10s)
+                  --notice           print a warning only when such hosts exist
   kensa-store-check report whether this release would refuse the Kensa store
                   --db <path>        the remediation store
                   --work-dir <dir>   where the scratch copy is made

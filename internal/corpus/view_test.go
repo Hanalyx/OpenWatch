@@ -217,7 +217,17 @@ func TestIndex_ProbesPerHostWithoutASort(t *testing.T) {
 // explain returns the query plan as text.
 func explain(t *testing.T, pool *pgxpool.Pool, query string, args ...any) string {
 	t.Helper()
-	rows, err := pool.Query(context.Background(), "EXPLAIN "+query, args...)
+	ctx := context.Background()
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	// Pin only the test session, as AC-22 requires: this proves index usability.
+	if _, err = tx.Exec(ctx, "SET LOCAL enable_seqscan = off"); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := tx.Query(ctx, "EXPLAIN "+query, args...)
 	if err != nil {
 		t.Fatalf("explain: %v", err)
 	}

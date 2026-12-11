@@ -69,6 +69,8 @@ domains:
             - api-activity
             - system-host-inventory
             - system-ssh-connectivity
+            - system-sudo-hosts
+            - system-sudo-refusal-reason
             - system-connection-profile
             - api-auth
             - api-users

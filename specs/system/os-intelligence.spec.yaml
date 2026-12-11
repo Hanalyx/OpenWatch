@@ -1,7 +1,7 @@
 spec:
   id: system-os-intelligence
   title: Host OS Intelligence — recurring snapshot + diff-driven event log
-  version: "1.4.0"
+  version: "1.6.0"
   status: approved
   tier: 2
 
@@ -81,7 +81,7 @@ spec:
 
   constraints:
     - id: C-01
-      description: 'collector.Service.RunCycle MUST open EXACTLY ONE ssh.Dial per host per cycle. The probe batch (account, security, system) runs in one session. Multi-dial is forbidden — same rationale as system-host-discovery C-10 (sshd connection rate limits)'
+      description: "Collector.RunCycle owns one protected operation for the entire batch. Only the connector may use two eligible login legs under the same cap. No raw credential resolution, raw transport, nested sudo or per-command connection is permitted."
       type: performance
       enforcement: error
     - id: C-02
@@ -117,8 +117,18 @@ spec:
       type: technical
       enforcement: error
     - id: C-10
-      description: 'v1.4.0 — a "stale" freshness entry MUST also carry a reason ∈ {denied, failed, timeout} recording WHY the category was not re-observed this cycle, from the cycle Snapshot.Attempts map. Each probe records its non-observation via the shared probe.ClassifyOutcome classifier (positive-evidence-only "denied": only when the combined output shows a sudo-refusal signature). Note: several collector probes suppress stderr (2>/dev/null) or fall back to a non-sudo path, so a sudo signature is often not visible — those categories honestly classify as "failed" rather than a guessed "denied". A stale category whose cause was not recorded defaults to reason "failed", never "denied". An "ok" entry carries no reason. Attempts is transient (json:"-"), never stored in the snapshot.'
+      description: "A stale category retains its last observation time and the typed reason from the protected read. Cached direct nonzero is execution_not_established, not inferred denial or a normal negative fact. Complete malformed output is not observed. Historical denied/failed/timeout reasons remain readable. Evaluated categories have no refusal reason. No stderr signature grants observation or password authority."
       type: technical
+      enforcement: error
+
+    - id: C-11
+      description: "Collector persists policy epochs atomically with actual OLD/NEW source state, not stale Diff input. Preserve known/unknown freshness, map/set normalization and reboot invalidation. Fixed command changes obey the reviewed catalog and exact source-commit provenance rules."
+      type: technical
+      enforcement: error
+
+    - id: C-12
+      description: "Collector cycles use protected owned reads under a finite ten-minute ceiling. Track passwd/shadow, each fixed config path and reboot coverage separately. Origin and generation checked merges preserve unread facts; partial coverage cannot mark a whole policy category fresh."
+      type: security
       enforcement: error
 
   acceptance_criteria:
@@ -155,7 +165,7 @@ spec:
       priority: critical
       references_constraints: [C-04]
     - id: AC-09
-      description: 'Service.RunCycle MUST open EXACTLY ONE ssh.Dial per call. Verified with a stub SSH transport that counts dials — exactly 1 regardless of how many categories the probe runs'
+      description: "RunCycle opens one protected operation, uses the closed command set and retains the captured origin through its final save. Commands do not renew admission or open connections."
       priority: critical
       references_constraints: [C-01]
     - id: AC-10
@@ -202,3 +212,19 @@ spec:
       description: 'v1.4.0 reason (computeSnapFreshness): a stale category whose SnapCategory appears in the attempts map with "denied" / "timeout" carries that reason; a stale category absent from attempts defaults to reason "failed" (never a false "denied"); an observed category carries no reason. The attempts map is threaded from the cycle Snapshot.Attempts.'
       priority: high
       references_constraints: [C-10]
+    - id: AC-21
+      description: "Collector persists policy epochs atomically with actual OLD/NEW source state, not stale Diff input. Preserve known/unknown freshness, map/set normalization and reboot invalidation. Fixed command changes obey the reviewed catalog and exact source-commit provenance rules. Test real INSERT/conflict, changed/no-op, rollback and actual stored epoch/projection."
+      priority: critical
+      references_constraints: [C-11]
+    - id: AC-22
+      description: "Exercise real writer against admission, guard contention and cancellation. Refuse unguarded policy edits. No late guard upgrade or source-pin change. Discovery lost lease rolls back all effects; collector uses actual OLD despite stale Diff."
+      priority: critical
+      references_constraints: [C-11]
+    - id: AC-23
+      description: "RunCycle uses the real protected path and exact catalog. Split firewall reads remove nested sudo and suppressed denial. No protection failure or uncertain result becomes an observed zero."
+      priority: critical
+      references_constraints: [C-12]
+    - id: AC-24
+      description: "Atomic collector saves validate origin and per-field generation under parent-first locks. Missing or malformed shadow/config/reboot data preserves old values and ages. A partial shadow file cannot imply an unlocked password; a config hash must name its fixed path. Malformed structured command output is not an observed empty category, while a complete valid empty result can replace old values. Disjoint fields merge, older overlaps refuse, and stale outputs create no current event. Cancellation leaves bounded partial-save behavior."
+      priority: critical
+      references_constraints: [C-12]

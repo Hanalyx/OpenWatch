@@ -10,7 +10,7 @@ spec:
   # because it amends the transaction-log write path (itself tier 1) and
   # because one of the reads it corrects decides whether an operator is
   # offered a remediation that touches a host.
-  version: "1.0.1"
+  version: "2.2.0"
   status: approved
   tier: 1
 
@@ -88,30 +88,7 @@ spec:
 
   constraints:
     - id: C-01
-      description: >
-        A host's CURRENT CORPUS is the set of host_rule_state rows whose
-        last_scan_id equals the id of that host's most recent COMPLETED
-        scan_runs row. The definition MUST exist exactly once, as a
-        database view named host_rule_state_current, created by a
-        migration. No package may restate the predicate in its own SQL.
-        The join is exact rather than approximate: scan_worker.go passes
-        ScanID equal to the job id to the writer, and scanruns.MarkRunning
-        keys the scan_runs row on that same job id, so every row a scan
-        writes carries an id that names a real run.
-        The view MUST expose the same column set as host_rule_state, so
-        moving a read is a one-word change to the FROM clause and nothing
-        else. That also removes two hazards a SQL-fragment helper would
-        carry: report.computeExecutive numbers its placeholders
-        dynamically, and group.rollup reuses one join string across three
-        subselects, so a fragment taking a bind parameter would break
-        both. A view created with SELECT * expands its column list once,
-        at creation, so a later migration that adds a column to the table
-        MUST recreate the view. AC-01 asserts the column sets match, which
-        is what catches a migration that forgets.
-        The view MUST NOT filter soft-deleted hosts. Several callers
-        already join hosts for that and one of them would then filter
-        twice, and folding a second concern into the view is how a
-        one-line read starts carrying a policy nobody asked it to carry.
+      description: "corpus_current_scan is the single current selection function. No head uses legacy finished_at DESC NULLS LAST then id DESC. Head initialization freezes that legacy winner with published_seq zero; null means no data. A head always selects its retained last_published_scan_id. Protected publication requires a matching completed receipt/claim and increasing sequence, never timestamp order. A failed newer attempt preserves the pointer. Invalid pointers give integrity error, not legacy fallback. The corpus view, scan label, posture empty-result branch and new attestations use this selector. Multi-query current responses share one read-only repeatable-read snapshot. Existing frozen reports keep their bytes. The view exposes exactly the host_rule_state column set and does not filter soft-deleted hosts. The legacy branch retains null ordering and UUID tie breaking."
       type: technical
       enforcement: error
     - id: C-02
@@ -152,22 +129,7 @@ spec:
       type: technical
       enforcement: error
     - id: C-04
-      description: >
-        Any read invoked BETWEEN writer.Apply AND scanruns.MarkCompleted
-        MUST scope by explicit scan id, never by latest-completed. This
-        is a trap, not a preference, and the failure is silent.
-        The worker's sequence is writer.Apply, then scanResults.Persist,
-        then scanruns.MarkCompleted. Inside that window host_rule_state
-        already holds the NEW scan id on every rule the scan evaluated,
-        while the latest completed run is still the PREVIOUS one. So the
-        rows matching the latest-completed id are exactly the rules the
-        new scan did NOT evaluate. A read using the view there does not
-        get a slightly stale answer. It gets the retired set and nothing
-        else, and it reports it as the host's current state.
-        Nothing in the shape of the code announces this. The next person
-        wiring a post-scan hook will reach for the obvious helper and get
-        an answer that looks plausible, which is why the rule is written
-        here rather than left to the reviewer of that pull request.
+      description: "Within a terminal transaction, reads between applying rule state and advancing the publication pointer MUST scope by the explicit scan ID. External readers see the atomic completed publication; no current reader may repeat its own timestamp selector."
       type: technical
       enforcement: error
     - id: C-05
@@ -339,36 +301,11 @@ spec:
       type: technical
       enforcement: error
     - id: C-11
-      description: >
-        Only a COMPLETED run defines a corpus. A queued, running, or
-        failed run MUST NOT change any score. This gives two properties
-        worth stating. A scan in flight cannot make scores flicker: the
-        writer lands rows while the run is still running, and they become
-        current only when MarkCompleted lands. And a failed run's partial
-        rows never define the corpus, so a scan that died halfway cannot
-        shrink a host's score to whatever it managed to write.
-        The cost is stated rather than hidden. If writer.Apply succeeds
-        and MarkCompleted then fails, that scan's rows are persisted but
-        do not become current, and the host keeps the previous run's score
-        until the next scan completes. That is the correct trade: the
-        alternative admits partial and failed runs to the corpus.
+      description: "Only a completed valid publication changes the current pointer. Queued, running, failed, refused and superseded attempts preserve it. Current rows and pointer become visible together at commit."
       type: technical
       enforcement: error
     - id: C-12
-      description: >
-        There MUST be ONE ordering rule for "most recent completed run",
-        and the view MUST use it. scanruns.LatestCompletedForHost already
-        orders by finished_at DESC NULLS LAST, and api-hosts surfaces the
-        run it picks as latest_scan_id. The view MUST order by
-        finished_at DESC NULLS LAST, then id DESC for determinism.
-        Ordering by queued_at instead would be a second definition and
-        would be wrong in a real case. Two runs against one host can
-        finish out of queue order, and the rows in host_rule_state carry
-        the id of whichever wrote LAST. A view ordering by queued_at would
-        then name a run that matches no rows, and the host would show an
-        EMPTY corpus while holding a complete set of fresh results. That
-        is the characteristic OpenWatch defect: a declared surface
-        silently carrying nothing.
+      description: "corpus_current_scan is the single current selection function. No head uses legacy finished_at DESC NULLS LAST then id DESC. Head initialization freezes that legacy winner with published_seq zero; null means no data. A head always selects its retained last_published_scan_id. Protected publication requires a matching completed receipt/claim and increasing sequence, never timestamp order. A failed newer attempt preserves the pointer. Invalid pointers give integrity error, not legacy fallback. The corpus view, scan label, posture empty-result branch and new attestations use this selector. Multi-query current responses share one read-only repeatable-read snapshot. Existing frozen reports keep their bytes. The view exposes exactly the host_rule_state column set and does not filter soft-deleted hosts. The legacy branch retains null ordering and UUID tie breaking."
       type: technical
       enforcement: error
     - id: C-13
@@ -411,26 +348,7 @@ spec:
       type: technical
       enforcement: error
     - id: C-16
-      description: >
-        The scoping MUST NOT turn a per-host read into a fleet-wide scan.
-        The migration MUST create an index on scan_runs serving the
-        lookup, keyed (host_id, finished_at DESC NULLS LAST, id DESC) and
-        partial on status equal to completed, so the C-12 tiebreak is
-        part of the probe rather than a sort on top of it. The existing
-        scan_runs_host_recent index is keyed on queued_at and carries no
-        status, so it does not serve this predicate. scan_runs grows one
-        row per host per scan forever, so the lookup has to be an index
-        probe.
-        NULLS LAST is written out because Postgres does not default to
-        it. ASC implies NULLS LAST and DESC implies NULLS FIRST, so an
-        index declared (host_id, finished_at DESC, id DESC) does NOT
-        match the C-12 ordering, which is finished_at DESC NULLS LAST.
-        The planner then reads the index and adds a Sort on top, which is
-        the exact cost this constraint exists to remove. That was
-        verified by reading the plan both ways, not by reasoning about
-        it. An index whose ordering silently disagrees with the query it
-        was built for still looks correct in the catalog, so the clause
-        MUST NOT be dropped as noise.
+      description: "Legacy selection uses scan_runs_host_latest_completed on (host_id, finished_at DESC NULLS LAST, id DESC), partial on completed. Protected selection probes the host head, receipt/claim and run keys without sorting or scanning other hosts. Validate exact keys, null ordering and both inner query plans; a Function Scan alone is not index evidence."
       type: technical
       enforcement: error
     - id: C-17
@@ -488,6 +406,20 @@ spec:
       type: technical
       enforcement: error
 
+    - id: C-18
+      description: "An incomplete protected scan cannot replace current corpus membership, improve a score by omission or fabricate empty success. Partial/error outcomes preserve the prior publication."
+      type: technical
+      enforcement: error
+    - id: C-19
+      description: "corpus_current_scan is the single current selection function. No head uses legacy finished_at DESC NULLS LAST then id DESC. Head initialization freezes that legacy winner with published_seq zero; null means no data. A head always selects its retained last_published_scan_id. Protected publication requires a matching completed receipt/claim and increasing sequence, never timestamp order. A failed newer attempt preserves the pointer. Invalid pointers give integrity error, not legacy fallback. The corpus view, scan label, posture empty-result branch and new attestations use this selector. Multi-query current responses share one read-only repeatable-read snapshot. Existing frozen reports keep their bytes."
+      type: technical
+      enforcement: error
+
+    - id: C-20
+      description: "A valid one-rule apply changes that rule while preserving last real scan, corpus membership, severity, refs and denominator. Rollback, staged, partial, refusal and unknown do not invent a pass or new scan publication."
+      type: technical
+      enforcement: error
+
   acceptance_criteria:
     - id: AC-01
       description: >
@@ -502,18 +434,7 @@ spec:
       priority: critical
       references_constraints: [C-01]
     - id: AC-02
-      description: >
-        The view selects the most recent completed run, by the one
-        ordering rule. Seed a host with two completed runs, A finished
-        earlier and B finished later, and rows from each; only B's rows
-        appear. Then seed the out-of-order case that separates the two
-        candidate rules: run A queued FIRST and finished LAST, run B
-        queued second and finished first, with the host's rows carrying
-        A's id. The view MUST return A's rows, and
-        scanruns.LatestCompletedForHost MUST return A, asserted in the
-        same test so the two definitions cannot drift. An ordering on
-        queued_at returns B here, matches no rows, and shows an empty
-        corpus for a fully scanned host.
+      description: "The view and LatestCompletedForHost select the same run. Without a head, preserve legacy completion timestamp order, null ordering and ID ties, including reversed queue/finish order. Head creation freezes that winner. Protected sequence then wins over reversed or tied completion times; later failures and legacy rows cannot replace it. Assert rule IDs, score/denominator and scan label together without rewriting times."
       priority: critical
       references_constraints: [C-01, C-12]
     - id: AC-03
@@ -599,24 +520,7 @@ spec:
       priority: critical
       references_constraints: [C-04]
     - id: AC-10
-      description: >
-        The exception registry is well formed and pinned. Every entry has
-        a non-empty Package, File, Function and Reason, and a State of raw
-        or scan_scoped. No (File, Function) pair appears twice. The
-        registry's contents are then asserted as an exact SET, because
-        these are the only reads permitted to see retired rows and the
-        list must move under review. Four entries:
-        transactionlog.Writer.Apply and corpustest.SeedRules are raw, and
-        the two drift reads are scan_scoped. The number is not the
-        property being pinned. A FIFTH entry MUST fail this test until a
-        reviewer agrees to it, and that is what the exact set buys.
-        SeedRules belongs in the set rather than in an exclusion.
-        C-14 requires the seed helper to be a package, because a test
-        file is not importable, so the guard correctly sees it as
-        production source. And it INSERTs the very last_scan_id values
-        that decide corpus membership, so it cannot read through the view
-        that membership defines. It is a write, and the only one outside
-        the writer.
+      description: "The bare-table exception registry pins the exact reviewed set: transactionlog.Writer.Apply and Writer.ApplyWith plus corpustest.SeedRules are raw writers; drift.Service.readCurrentCounts and reconstructPriorCounts are scan-scoped. Compare the exact set, not only its count. Every entry needs a reason and both registry-to-source and source-to-registry checks. Any additional entry must fail until explicitly reviewed."
       priority: critical
       references_constraints: [C-05]
     - id: AC-11
@@ -774,45 +678,7 @@ spec:
       priority: high
       references_constraints: [C-15]
     - id: AC-22
-      description: >
-        The lookup is an index probe and the read stays per-host. The
-        migration creates the partial index on scan_runs keyed (host_id,
-        finished_at DESC NULLS LAST, id DESC) for completed runs,
-        asserted from the catalog INCLUDING its null ordering, since an
-        index carrying the default NULLS FIRST reads as correct in a
-        catalog check that only compares column names and directions.
-        For a single-host compliance summary over a seeded fleet, the
-        query plan for the corpus lookup uses that index, contains NO
-        Sort node above it, and does not scan scan_runs for other hosts.
-        The absent Sort is the load-bearing assertion, and the reason is
-        that it is the ONLY symptom present at every table size. The
-        observed plan varies with scale and both shapes are the same
-        fault. At production scale the planner keeps the mismatched index
-        and adds a Sort above it, which is what makes the fault
-        dangerous, because the plan looks healthy. At fixture scale it
-        abandons the index and sequential-scans scan_runs under the same
-        Sort. Neither is a second defect, and a plan that does not match
-        one of these two shapes is not evidence that this criterion is
-        wrong.
-        Because the planner's choice is cost-based, the index-USE half of
-        this criterion MUST be asserted with the sequential-scan
-        alternative disabled for the session. A tiny fixture table can
-        make the planner decline a perfectly correct index, so asserted
-        naively that half goes red on a correct implementation, and a
-        criterion that fails for the wrong reason gets muted. Pinning the
-        planner removes the cost choice and leaves both halves
-        deterministic at any size.
-        Be exact about what the pinned assertion then proves. It proves
-        the index is USABLE for this query, meaning its ordering matches
-        and the planner can satisfy the lookup from it. It does NOT prove
-        the planner will CHOOSE it at production scale, which is a cost
-        decision against real table statistics that no fixture can
-        exercise. A green AC-22 is therefore evidence that the index
-        fits the query, not a performance guarantee. Read as the latter
-        it promises something this criterion never measured.
-        The criterion is the plan shape, not a wall-clock number: a
-        timing threshold on a shared runner flakes, and a suite people
-        learn to ignore protects nothing.
+      description: "Assert the exact legacy partial index including NULLS LAST and its no-sort per-host plan with sequential scans disabled for determinism. Also assert protected head/receipt/claim/run primary or unique key probes with no protected-history sort or fleet scan. Inspect the inner plan if the shared selector is not inlined. These checks establish index usability, not measured performance."
       priority: high
       references_constraints: [C-16]
     - id: AC-23
@@ -844,3 +710,19 @@ spec:
         applying them twice.
       priority: critical
       references_constraints: [C-17]
+    - id: AC-24
+      description: "A prior failing rule cannot disappear when another rule passes but the operation lacks trustworthy coverage. Error-only and empty/unavailable results preserve current membership and denominator. Restated in 2.2.0 (OW-96): the protected worker's incomplete-check case is a check whose session ends with no exit status (failed-check); it replaces unsupported-check, an unreviewed check command, which a scan now runs (system-kensa-executor C-30). Current corpus is scan-only, so no preview or mutation path carries the old case."
+      priority: critical
+      references_constraints: [C-18]
+      inputs:
+        test: TestProtectedWorkerIncompleteKeepsCurrentCorpus
+        scan: "failed-check, a check session that ends with no exit status: the scan is incomplete and current membership and denominator are unchanged"
+        replaces: "2.1.0 unsupported-check case, an unreviewed check command, which a scan now runs"
+    - id: AC-25
+      description: "Sequence wins over reversed/tied timestamps for view, score, denominator, API label, posture and new attestation. Failed attempts preserve the pointer; legacy anchors, missing pointers, deletion refusal and one-snapshot API reads follow the contract."
+      priority: critical
+      references_constraints: [C-19]
+    - id: AC-26
+      description: "A valid one-rule apply changes that rule while preserving last real scan, corpus membership, severity, refs and denominator. Rollback, staged, partial, refusal and unknown do not invent a pass or new scan publication."
+      priority: critical
+      references_constraints: [C-20]

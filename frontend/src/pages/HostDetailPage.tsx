@@ -39,6 +39,8 @@ import { HostActionsMenu } from '@/components/hosts/HostActionsMenu';
 import { useAuthStore } from '@/store/useAuthStore';
 import { useBreadcrumbStore } from '@/store/useBreadcrumbStore';
 import { CardSystem, pickNumber, pickString } from '@/pages/host-detail/CardSystem';
+import { ObservationNotes, ObservationSummary } from '@/pages/host-detail/ObservationNotes';
+import type { components } from '@/api/schema';
 import { osDisplayLabel } from '@/utils/osLabel';
 import { formatUptime } from '@/utils/formatUptime';
 import { stripKernelDistroSuffix } from '@/utils/kernelVersion';
@@ -113,6 +115,8 @@ interface HostResponse {
 type MonitoringBand = 'online' | 'degraded' | 'critical' | 'down' | 'maintenance' | 'unknown';
 
 interface HostLiveness {
+  privilege_observation?: components['schemas']['ObservationStatus'];
+  observation_attempts?: components['schemas']['ObservationAttempts'];
   reachability_status: 'reachable' | 'unreachable' | 'unknown';
   monitoring_state?: MonitoringBand;
   last_probe_at?: string | null;
@@ -357,8 +361,7 @@ export function HostDetailPage() {
       });
       if (response.status === 404) return null;
       if (error) throw error;
-      const raw = data as unknown as { snapshot?: Record<string, unknown> } | null;
-      return raw?.snapshot ?? null;
+      return data ?? null;
     },
     enabled: !!hostId,
     retry: false,
@@ -443,19 +446,27 @@ export function HostDetailPage() {
           <PageHead
             host={detailQuery.data.host}
             liveness={detailQuery.data.liveness}
-            intelligenceSnapshot={intelligenceStateQuery.data ?? null}
+            intelligenceSnapshot={intelligenceStateQuery.data?.snapshot ?? null}
             scanState={detailQuery.data.scan_state ?? null}
           />
 
           {/* OFFLINE_BANNER */}
           <OfflineBanner liveness={detailQuery.data.liveness} />
+          <ObservationSummary
+            label="Privilege"
+            observation={detailQuery.data.liveness?.privilege_observation}
+          />
+          <ObservationNotes
+            label="Intelligence observations"
+            attempts={intelligenceStateQuery.data?.observation_attempts}
+          />
 
           {/* TABS_ROW */}
           <TabsRow
             active={activeTab}
             onChange={goToTab}
             complianceFailing={detailQuery.data.compliance_summary.failing}
-            inventory={(intelligenceStateQuery.data ?? null) as InventorySnapshot | null}
+            inventory={(intelligenceStateQuery.data?.snapshot ?? null) as InventorySnapshot | null}
           />
 
           {activeTab === 'overview' ? (
@@ -510,7 +521,7 @@ export function HostDetailPage() {
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 14, minWidth: 0 }}>
                   <CardSystem
                     host={detailQuery.data.host}
-                    intelligenceSnapshot={intelligenceStateQuery.data ?? null}
+                    intelligenceSnapshot={intelligenceStateQuery.data?.snapshot ?? null}
                     systemInfo={systemInfoQuery.data ?? null}
                   />
                   <CardRecentActivity
@@ -533,22 +544,22 @@ export function HostDetailPage() {
           ) : activeTab === 'packages' ? (
             <PackagesTab
               isLoading={intelligenceStateQuery.isLoading}
-              snapshot={(intelligenceStateQuery.data ?? null) as InventorySnapshot | null}
+              snapshot={(intelligenceStateQuery.data?.snapshot ?? null) as InventorySnapshot | null}
             />
           ) : activeTab === 'services' ? (
             <ServicesTab
               isLoading={intelligenceStateQuery.isLoading}
-              snapshot={(intelligenceStateQuery.data ?? null) as InventorySnapshot | null}
+              snapshot={(intelligenceStateQuery.data?.snapshot ?? null) as InventorySnapshot | null}
             />
           ) : activeTab === 'users' ? (
             <UsersTab
               isLoading={intelligenceStateQuery.isLoading}
-              snapshot={(intelligenceStateQuery.data ?? null) as InventorySnapshot | null}
+              snapshot={(intelligenceStateQuery.data?.snapshot ?? null) as InventorySnapshot | null}
             />
           ) : activeTab === 'network' ? (
             <NetworkTab
               isLoading={intelligenceStateQuery.isLoading}
-              snapshot={(intelligenceStateQuery.data ?? null) as InventorySnapshot | null}
+              snapshot={(intelligenceStateQuery.data?.snapshot ?? null) as InventorySnapshot | null}
               firewall={
                 systemInfoQuery.data
                   ? {
@@ -1525,14 +1536,14 @@ function RemediationExplainer() {
 //   failed           : "Failed" status (with review_note reason if any)
 //   rejected         : terminal, dash
 // Each mutation invalidates ['host', hostId, 'remediations'] on success.
-function RemediationRowAction({
+export function RemediationRowAction({
   request,
   hostId,
   canApprove,
   canExecute,
   canRollback,
 }: {
-  request: { id: string; status: string; review_note?: string };
+  request: { id: string; status: string; review_note?: string; rollback_available: boolean };
   hostId: string;
   canApprove: boolean;
   canExecute: boolean;
@@ -1752,7 +1763,19 @@ function RemediationRowAction({
           />
           {isStaged ? 'Staged, reboot required' : 'Fixed'}
         </span>
-        {canRollback && (
+        {/* Roll back only when the server holds a protected record of the
+            change. A change applied before protected remediation is still
+            Fixed, but OpenWatch cannot undo it; offering the button would
+            only earn a 409. */}
+        {canRollback && !request.rollback_available && (
+          <span
+            title="This change was applied before protected remediation. OpenWatch holds no record it can roll it back from."
+            style={{ color: 'var(--ow-fg-2)', fontSize: 11 }}
+          >
+            Rollback unavailable
+          </span>
+        )}
+        {canRollback && request.rollback_available && (
           <button
             type="button"
             disabled={act.isPending}

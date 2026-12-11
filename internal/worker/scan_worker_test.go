@@ -42,15 +42,13 @@ import (
 
 func freshPool(t *testing.T) *pgxpool.Pool {
 	t.Helper()
-	pool := dbtest.Pool(t)
+	pool := dbtest.FreshPool(t)
 	ctx := context.Background()
 	for _, stmt := range []string{
 		"TRUNCATE TABLE transactions CASCADE",
 		"TRUNCATE TABLE host_rule_state CASCADE",
 		"TRUNCATE TABLE host_backoff_state CASCADE",
 		"TRUNCATE TABLE job_queue CASCADE",
-		"TRUNCATE TABLE hosts CASCADE",
-		"TRUNCATE TABLE users CASCADE",
 	} {
 		if _, err := pool.Exec(ctx, stmt); err != nil {
 			t.Logf("truncate (ok if benign): %v", err)
@@ -325,7 +323,7 @@ func TestScanWorker_HMACMismatch_DeadLettered_NoExecutorCall(t *testing.T) {
 		rec := &emitRecorder{}
 		var scanCalls atomic.Int32
 		bridge := stubBridge{plain: []byte("dummy-key")}
-		exec := kensa.NewExecutor(bridge, rec.executorEmit()).WithScanFunc(
+		exec := kensa.NewExecutor(bridge, rec.executorEmit()).WithLegacyScanFunc(
 			func(ctx context.Context, _ uuid.UUID, _ string, _ []byte) (*kensa.Result, kensa.FailureReason, error) {
 				scanCalls.Add(1)
 				return &kensa.Result{}, "", nil
@@ -395,7 +393,7 @@ func TestScanWorker_Success_OneApplyOneComplete(t *testing.T) {
 		}
 		scanResult := &kensa.Result{HostID: hostID, Outcomes: outcomes}
 
-		exec := kensa.NewExecutor(bridge, rec.executorEmit()).WithScanFunc(
+		exec := kensa.NewExecutor(bridge, rec.executorEmit()).WithLegacyScanFunc(
 			func(ctx context.Context, _ uuid.UUID, _ string, _ []byte) (*kensa.Result, kensa.FailureReason, error) {
 				return scanResult, "", nil
 			})
@@ -457,7 +455,7 @@ func TestScanWorker_TransientHostBusy_BackoffUpsert(t *testing.T) {
 
 		rec := &emitRecorder{}
 		bridge := stubBridge{plain: []byte("dummy-key")}
-		exec := kensa.NewExecutor(bridge, rec.executorEmit()).WithScanFunc(
+		exec := kensa.NewExecutor(bridge, rec.executorEmit()).WithLegacyScanFunc(
 			func(ctx context.Context, _ uuid.UUID, _ string, _ []byte) (*kensa.Result, kensa.FailureReason, error) {
 				return nil, kensa.ReasonHostBusy, kensa.ErrHostBusy
 			})
@@ -577,7 +575,7 @@ func TestScanWorker_SIGTERMDuringScan_DrainsBeforeReturn(t *testing.T) {
 				{RuleID: "rA", Status: kensa.StatusPass, Severity: "high", Evidence: []byte(`{}`)},
 			},
 		}
-		exec := kensa.NewExecutor(bridge, rec.executorEmit()).WithScanFunc(
+		exec := kensa.NewExecutor(bridge, rec.executorEmit()).WithLegacyScanFunc(
 			func(ctx context.Context, _ uuid.UUID, _ string, _ []byte) (*kensa.Result, kensa.FailureReason, error) {
 				close(entered)
 				<-release
@@ -664,7 +662,7 @@ func TestScanWorker_ConcurrentSameHost_AdvisoryLockSerializes(t *testing.T) {
 
 		rec := &emitRecorder{}
 		bridge := stubBridge{plain: []byte("dummy-key")}
-		exec := kensa.NewExecutor(bridge, rec.executorEmit()).WithScanFunc(
+		exec := kensa.NewExecutor(bridge, rec.executorEmit()).WithLegacyScanFunc(
 			func(ctx context.Context, _ uuid.UUID, _ string, _ []byte) (*kensa.Result, kensa.FailureReason, error) {
 				n := concurrentActive.Add(1)
 				defer concurrentActive.Add(-1)

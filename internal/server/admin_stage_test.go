@@ -97,7 +97,7 @@ func TestAdminMutations_ClassifiedByTransactionStage(t *testing.T) {
 			// A deliberately small pool for the account transactions, with
 			// its only connection held. The binder and the audit writer use
 			// the server's own pool, so the request reaches the handler.
-			small := poolWithMaxConns(t, 1)
+			small := poolWithMaxConns(t, 1, pool)
 			held, err := small.Acquire(ctx)
 			if err != nil {
 				t.Fatalf("hold the small pool's connection: %v", err)

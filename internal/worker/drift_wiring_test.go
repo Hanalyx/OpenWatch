@@ -198,7 +198,7 @@ func TestScanWorker_DriftDetectedAfterCompletedScans(t *testing.T) {
 		rec := &emitRecorder{}
 		bridge := stubBridge{plain: []byte("dummy-key")}
 		var current atomic.Pointer[[]kensa.RuleOutcome]
-		exec := kensa.NewExecutor(bridge, rec.executorEmit()).WithScanFunc(
+		exec := kensa.NewExecutor(bridge, rec.executorEmit()).WithLegacyScanFunc(
 			func(ctx context.Context, _ uuid.UUID, _ string, _ []byte) (*kensa.Result, kensa.FailureReason, error) {
 				return &kensa.Result{HostID: hostID, Outcomes: *current.Load()}, "", nil
 			})
@@ -316,7 +316,7 @@ func TestScanWorker_DriftDetectorFailureIsNonFatal(t *testing.T) {
 		rec := &emitRecorder{}
 		bridge := stubBridge{plain: []byte("dummy-key")}
 		var current atomic.Pointer[[]kensa.RuleOutcome]
-		exec := kensa.NewExecutor(bridge, rec.executorEmit()).WithScanFunc(
+		exec := kensa.NewExecutor(bridge, rec.executorEmit()).WithLegacyScanFunc(
 			func(ctx context.Context, _ uuid.UUID, _ string, _ []byte) (*kensa.Result, kensa.FailureReason, error) {
 				return &kensa.Result{HostID: hostID, Outcomes: *current.Load()}, "", nil
 			})
@@ -371,7 +371,7 @@ func TestScanWorker_DedicatedWorkerRecordsDriftWithoutAlerting(t *testing.T) {
 		rec := &emitRecorder{}
 		bridge := stubBridge{plain: []byte("dummy-key")}
 		var current atomic.Pointer[[]kensa.RuleOutcome]
-		exec := kensa.NewExecutor(bridge, rec.executorEmit()).WithScanFunc(
+		exec := kensa.NewExecutor(bridge, rec.executorEmit()).WithLegacyScanFunc(
 			func(ctx context.Context, _ uuid.UUID, _ string, _ []byte) (*kensa.Result, kensa.FailureReason, error) {
 				return &kensa.Result{HostID: hostID, Outcomes: *current.Load()}, "", nil
 			})

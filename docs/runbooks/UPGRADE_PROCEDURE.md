@@ -1,6 +1,6 @@
 # Upgrade procedure
 
-**Last updated:** 2026-07-30 · **Applies to:** OpenWatch v0.8.6 (Eyrie)
+**Last updated:** 2026-10-19 · **Applies to:** OpenWatch v0.8.6 (Eyrie)
 
 This guide covers upgrading an OpenWatch deployment to a newer version. OpenWatch
 ships as a single Go binary (`/usr/bin/openwatch`) that serves both the REST API
@@ -22,6 +22,242 @@ migration mechanics, see the [database migrations guide](DATABASE_MIGRATIONS.md)
 > Always back up before upgrading; the upgrade path runs database migrations
 > automatically. Check the version you are on with `openwatch --version` before
 > you start, and again afterwards.
+
+## Process and version boundary
+
+Both upgrade paths and every rollback below require a full stop. Stop every
+OpenWatch process that uses the database before installing packages or applying
+migrations. This includes every `openwatch serve`, standalone `openwatch worker`,
+and manually started instance, on every host. Use each process's service manager
+to stop it and prevent the old version from restarting. Verify that all
+processes have exited before the first process of the target version starts.
+
+The native package runs one `openwatch serve` per host. Its upgrade helper stops
+and starts only the local `openwatch.service`; it does not stop other processes
+or coordinate hosts. Package installation can start the first new process before
+the package command returns, so all old processes must already be stopped.
+
+Mixed versions against one database are unsupported. Do not use a rolling
+upgrade. Keep each remaining instance stopped until its packages match the target
+version. Start additional processes only on that same version. Apply this rule
+when downgrading too; see [Rollback](#rollback) for the protection limits.
+
+### Account snapshots and restore
+
+Auth revisions protect edits to a continuing host or credential row. They
+cannot detect identical row replacement with the same UUID and revision.
+UUID reuse while any OpenWatch process remains alive is unsupported.
+
+For a database restore or maintenance that reuses UUIDs, stop every OpenWatch
+process first. End the processes to discard all prepared values, connections
+and in-memory settlement queues. Complete the restore and schema work before
+starting fresh processes. Do not carry process memory or prepared values across
+a restore. New preparations use the restored rows. Evidence absent from the
+backup does not return through this procedure.
+
+Legacy attempts without full account binding cannot transmit. Their outcomes,
+expiry and accepted owner proofs remain recordable. Legacy or mismatched
+classification account bindings are unconfirmed. No migration infers the old
+account or revisions from current rows. Classification history and its retained
+head survive ordinary class removal and credential deletion.
+
+An older binary does not enforce account snapshots or these revision checks.
+A schema rollback can remove binding and classification history. Reinstalling
+an older package or applying a schema again does not restore that evidence.
+Keep the [rollback limits](#rollback) and the full-stop requirement in force.
+
+### Durable sudo profile migration
+
+Migration 0075 adds retained sudo challenges, evidence, profiles, submission
+bindings and revocation history. It does not turn existing observations or
+legacy connection hints into trusted evidence. The first validation challenge
+or guarded source writer captures current stored observations at policy epoch
+1. That baseline grants no permission. Production issuance stays disabled until
+a validator passes its own review. Consumer wiring and rollout evidence remain
+separate work.
+
+Stop every OpenWatch process before applying this migration or its rollback.
+Mixed versions are unsupported. Unbound legacy sudo attempts cannot transmit;
+their settlement, expiry and accepted proofs remain recordable. The new records
+are retained without a time limit. Do not delete, truncate or reset them to
+clear a refusal. Direct policy edits must follow the guarded maintenance
+protocol; replacing policy tables during live operation is unsupported.
+
+Rolling back 0075 drops these records and their binding and revocation checks.
+Archive the evidence before an approved rollback. A restore cannot recover
+records absent from its backup. Keep the full-stop, process-memory discard and
+UUID-reuse limits above. This migration supplies no release approval.
+
+### Observation ordering migration
+
+Migration 0076 retains a generation head for each observed host and stores
+account and endpoint provenance with current facts, attempts and monitoring
+history. Stop every OpenWatch process before upgrading, including standalone
+workers. Mixed versions against the database remain unsupported.
+
+Existing facts start with unknown provenance. They do not become fresh or
+trusted through migration. Later reads must establish their own account and
+endpoint attribution. The per-host generation head has no TTL and must not be
+deleted, truncated or reset. Removing monitoring history must preserve the
+head and all current observation watermarks. This migration does not change
+the existing monitoring-history retention policy.
+
+A populated downgrade refuses when it would discard a retained head or live
+observation provenance. An empty-schema rollback test does not authorize a
+production downgrade. Follow the backup and restore procedure below and the
+prior account, owner and sudo-profile downgrade limits. Older binaries cannot
+preserve the new observation-ordering safety claim.
+
+Protected inventory reads use fixed command catalogs. A source pin, descriptor
+or profile digest change requires new trusted evidence for the exact command,
+account and mode. An upgrade does not migrate trust or re-sign old evidence.
+Until reviewed issuance is available, password sudo reads without a live exact
+profile refuse that mode. Cached attempts can still fail or stay unknown; they
+do not validate a password. Keep those availability limits visible during rollout.
+
+Hosts whose sudo asks for a password stop scanning and remediating after the
+upgrade, with the reason `sudo_password_required` or `sudo_refused`. The
+upgrade prints the hosts that last used a sudo password. Before upgrading,
+list them and change each one as described in
+[Privileged access without a sudo password](PRIVILEGED_ACCESS.md).
+
+Login tries the key first when both methods are configured. A learned
+password-first hint does not change that order. Password fallback requires the
+accepted no-submission or local-decryption case and ACTIVE account status.
+Scheduled privilege checks use cached sudo only. They do not bootstrap profiles.
+
+Catalog release preparation uses a reviewed source commit followed by a lock
+and catalog commit naming those exact source bytes. Both the committed blobs
+and final working-tree inputs must match. A source-only commit is not complete
+validation evidence. These steps do not authorize a release or a rollout.
+
+### Native owner recovery limits
+
+Native owner recovery reads the kernel's `/proc` on the same machine, boot and
+PID namespace as the registered process. It supports the native service running
+as `openwatch` in the host PID namespace, with `/proc` visible. A stopped process
+(SIGSTOP), or a frozen cgroup, remains present and cannot be released by a
+termination proof. A missed heartbeat, lost database session or network outage
+is not proof that a process ended.
+
+A hidden or inaccessible process is not proof of termination. A missing
+`/proc/PID/stat` entry alone cannot release an owner. The native check must
+confirm absence with the kernel; uncertainty keeps the attempt unresolved.
+This requires no extra service capabilities.
+
+Do not checkpoint, restore or copy the memory state of OpenWatch processes. This
+includes process checkpoints and VM memory snapshots that could resume an old
+process. These operations are unsupported. The native proof guarantee holds only
+without checkpoint, restore or memory clones.
+
+A reboot or machine loss alone cannot prove that an owner that passed its fence
+has ended. Such an attempt stays unresolved unless an accepted proof applies.
+Legacy owner records with no boot ID or PID namespace cannot gain those fields
+from the current host. Conflicting boot registrations for one machine ID refuse
+native proof. Registrations and proofs do not expire by age. Do not delete them
+to clear an unresolved attempt. Optional container and platform proof sources
+require a separate reviewed design; they are not available here.
+
+### Scan publication migration
+
+Migration 0077 freezes each existing host's current completed scan as a legacy
+anchor. Its existing timestamp and UUID ordering decides that one anchor. New
+protected scans use retained per-host ticket sequences. Completion timestamps
+remain historical facts and cannot replace the published sequence. Legacy NULL
+read diagnostics stay unknown; the migration invents no execution evidence.
+
+Stop every OpenWatch process before this migration. Do not run an older worker
+against the new schema or mix versions. An older writer cannot maintain the new
+atomic queue, run, history, receipt and publication contract.
+
+Scan heads are retained permanently. Scan history, queue rows, claims and
+receipts have no approved sweep policy, TTL or grace period. Do not prune them
+or reset a publication pointer to retry a scan. A failed or uncertain attempt
+cannot be resolved by repeating its remote commands. Recovery reads its retained
+receipt or retires the stale claim without SSH work.
+
+Downgrade refuses when any scan head, claim, receipt or protected diagnostic
+exists. Legacy anchors alone can prevent it. Do not remove retention guards to
+force rollback. Use the full-stop backup restore procedure for an approved
+rollback, accepting that evidence written after the backup is absent. Applying
+the migration again does not recover lost history or grant rollout approval.
+
+### Mutation ownership migration
+
+Migration 0078 retains mutation actions, authenticated claims, entry records,
+terminal receipts, protection links and per-host holds. Stop every OpenWatch
+process before migration. Mixed versions are unsupported. Legacy mutation jobs
+cannot transmit, while their original settlement and proof paths remain usable.
+The migration grants no execution authority to old requests or journal rows.
+
+A known entry commit grants one local execution permit. Process death, uncertain
+entry or missing completion never authorizes another execution. Recovery only
+records retained uncertainty. Partial results remain historical evidence and do
+not establish success. An unresolved remote mutation keeps its host hold. Local
+native process termination cannot prove that a remote mutation ended. Do not
+clear a hold by deleting rows, resetting revisions or repeating the operation.
+
+Use persistent native Kensa storage. PostgreSQL and native SQLite writes are not
+one atomic transaction. Keep both stores and their original provenance when
+investigating a mismatch. External writers or another engine using that SQLite
+file are unsupported. A database restore cannot recreate missing native evidence
+or restore a lost local execution permit. Discard all process memory on restore.
+
+These records and linked journal evidence have no approved TTL or grace period.
+Retention sweeps must preserve them, including the observation heads they name.
+Downgrade refuses any populated new state or protected request pointer. An empty
+schema rollback is a test control, not permission to erase evidence. Follow the
+full-stop backup restore procedure for an approved downgrade, retaining these
+limits and accepting evidence loss after the backup.
+
+The production mutation catalog currently admits zero variants. The Kensa
+partial-result dependency change also requires separate review. Neither fixture
+results nor migration completion establishes command coverage, release readiness
+or rollout approval. Unsupported commands remain unavailable.
+
+### Changes applied before the upgrade
+
+From v0.9.0, OpenWatch rolls back only a change that a protected apply
+recorded. A remediation that an earlier version applied has no such record,
+so OpenWatch cannot roll it back:
+
+- The host page still shows it as Fixed (or Staged), with "Rollback
+  unavailable" in place of the Roll back button.
+- The API reports `rollback_available: false` for it, and a rollback answers
+  409 `remediation.rollback_unavailable`. Retrying does not change this.
+- A rollback that was queued before the upgrade and had not run is not run.
+  The request stays executed, and its review note gains a line saying the
+  rollback did not run and naming the change's Kensa transaction ID.
+
+The earlier version kept the pre-change state in Kensa's own store, at
+`OPENWATCH_KENSA_STORE_PATH` (`/var/lib/openwatch/kensa/remediation.db` on a
+packaged install). Keep that file, and include it in the pre-upgrade backup:
+it is the only copy of the state these changes would roll back to.
+
+To undo one of these changes by hand, run Kensa's rollback against that store
+with the transaction ID from the request's journal or review note, as the
+`openwatch` user, with SSH access to the host:
+
+<!-- TODO(OW-98): verify this command against the Kensa v0.14.0 CLI that
+v0.9.0 ships before release. It is written to the v0.12.0 CLI. -->
+
+```sh
+sudo -u openwatch kensa rollback --txn <kensa-transaction-id> \
+  -H <host> -u <ssh-user> --sudo \
+  --db /var/lib/openwatch/kensa/remediation.db
+```
+
+If kensa refuses, its message names the flag and value to re-run with; read it
+before accepting, since each one confirms a risk.
+
+<!-- TODO(OW-98): verify against the v0.14.0 CLI and CHANGELOG. Kensa's lead
+reports v0.14 can refuse where v0.13 did not, naming --accept-target <token>
+(host identity differs from the recorded one), --accept-unrestorable <ids>
+(newer transactions hold changes no rollback restores) or
+--accept-kept-outputs <id> (agentless, after an audit-output-only partial). -->
+
+OpenWatch does not learn of a manual rollback: the request stays executed.
+Scan the host afterwards so its compliance results show the host as it is.
 
 ## Quick upgrade (automatic, recommended)
 
@@ -168,6 +404,9 @@ Run through this checklist on the running host:
       the upgrade stops on a store holding an interrupted transaction, and
       going back to this release afterwards has a cost.
 - [ ] Schedule a maintenance window and notify users.
+- [ ] Plan how to stop every OpenWatch process on every host and prevent restarts
+      until its version is ready. Follow the
+      [process and version boundary](#process-and-version-boundary) before installation.
 
 ### Record the migration version
 
@@ -254,11 +493,12 @@ sudo systemctl stop openwatch
 sudo -u openwatch sh -c 'set -a; . /etc/openwatch/secrets.env; set +a; openwatch migrate --status'
 ```
 
-Stopping the service quiesces the API, the embedded worker loops, and the
-PostgreSQL-native job queue. The scriptlet stops it again anyway; doing it
-here means the last writes happen before your Step 1 backup is taken, not
-after. Write down the migration version `migrate --status` prints: it is the
-number that decides which rollback applies later.
+Stopping this service stops its API and embedded worker loops. It does not stop
+standalone workers or processes on other hosts. Stop those too, as required by
+the [process and version boundary](#process-and-version-boundary), before Step 3.
+The scriptlet stops the local service again during installation. Write down the
+migration version `migrate --status` prints: it decides which rollback applies
+later.
 
 ### Step 3: Install the new package
 
@@ -439,6 +679,18 @@ What this step does and does not establish:
   does: every `*.yml` file under `/usr/share/kensa/rules`, by its `id`.
 
 ## Rollback
+
+Before either rollback, stop every OpenWatch process on every host, including
+standalone workers, and prevent restarts. Follow the same
+[process and version boundary](#process-and-version-boundary): all processes of
+the newer version must have exited before the first older process starts.
+Mixed versions against one database are unsupported during a downgrade too.
+
+An older binary does not follow the credential fence protocol. It ignores the
+fence-tracking columns; where those columns remain, new submissions from that
+binary are `untracked`. Such rows do not prove that no fence passed. The
+credential-protection guarantees of fence tracking do not hold under an older
+binary. Reinstalling an older package does not preserve those guarantees.
 
 Because migrations are forward-only, rolling back a release that changed the
 schema means restoring the pre-upgrade database backup and reinstalling the

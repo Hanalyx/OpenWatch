@@ -859,27 +859,5 @@ func TestRemediationWorker_FailureNotificationCarriesReason(t *testing.T) {
 		if got, want := jobLastError(t, pool, rbJobID), "rollback did not restore: failed: "+restoreDetail; got != want {
 			t.Errorf("rollback: job last_error = %q, want %q", got, want)
 		}
-
-		// Rollback refused because remediation is unavailable on the
-		// process: the text the job fails with.
-		rec2, reqID2, pool2 := runExecute(t, "committed", actor)
-		hostID2, ruleID2 := requestHostAndRule(t, pool2, reqID2)
-		key2 := remediationKey(t)
-		ngov := &govRecorder{}
-		rw2 := NewRemediationWorker(RemediationConfig{
-			Pool: pool2, Service: recordingSvc(pool2, rec2), QueueKey: key2, Emit: rec2.Emit(), Governance: ngov,
-			Executor: kensa.NewExecutor(stubBridge{plain: []byte("x")}, rec2.executorEmit()).
-				WithRemediationUnavailable(kensa.RuleCorpusUnavailable, kensa.RuleCorpusUnavailableMessage),
-			Writer: transactionlog.NewWriter(pool2, rec2.writerEmit()),
-		})
-		rbJob := enqueueRollbackJob(t, pool2, key2, reqID2, hostID2, ruleID2)
-		processOne(t, pool2, rw2)
-		wantNotStarted := "rollback did not start: " + kensa.RuleCorpusUnavailableMessage
-		if len(ngov.reasons) != 1 || ngov.reasons[0] != wantNotStarted {
-			t.Errorf("rollback not started: notification reasons = %q, want [%q]", ngov.reasons, wantNotStarted)
-		}
-		if got := jobLastError(t, pool2, rbJob); len(ngov.reasons) == 1 && got != ngov.reasons[0] {
-			t.Errorf("rollback not started: job error %q differs from the notification reason %q", got, ngov.reasons[0])
-		}
 	})
 }

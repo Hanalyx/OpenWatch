@@ -38,6 +38,7 @@ import (
 	"github.com/Hanalyx/openwatch/internal/audit"
 	"github.com/Hanalyx/openwatch/internal/eventbus"
 	"github.com/Hanalyx/openwatch/internal/kensa"
+	"github.com/Hanalyx/openwatch/internal/protectedmutation"
 	"github.com/Hanalyx/openwatch/internal/queue"
 	"github.com/Hanalyx/openwatch/internal/remediation"
 	"github.com/Hanalyx/openwatch/internal/transactionlog"
@@ -49,15 +50,17 @@ import (
 // in-process Worker.process and the dedicated ScanWorker.ProcessJob (each
 // routes by JobType so one worker drains the queue).
 type RemediationWorker struct {
-	pool     *pgxpool.Pool
-	executor *kensa.Executor
-	svc      *remediation.Service
-	writer   *transactionlog.Writer
-	queueKey []byte
-	bus      *eventbus.Bus      // nil = no remediation.completed publication (dedicated worker)
-	gov      GovernanceNotifier // nil = no in-app remediation-failure notification
-	emit     EmitFunc
-	clock    func() time.Time
+	mutationStore       *protectedmutation.Store
+	mutationCoordinator *protectedmutation.Coordinator
+	pool                *pgxpool.Pool
+	executor            *kensa.Executor
+	svc                 *remediation.Service
+	writer              *transactionlog.Writer
+	queueKey            []byte
+	bus                 *eventbus.Bus      // nil = no remediation.completed publication (dedicated worker)
+	gov                 GovernanceNotifier // nil = no in-app remediation-failure notification
+	emit                EmitFunc
+	clock               func() time.Time
 }
 
 // GovernanceNotifier receives terminal remediation-failure signals for the
@@ -123,19 +126,13 @@ const (
 )
 
 // executeNotice is the notification reason for an execute that ended in
-// final. A refused execute (refusedCode set) gets the review note's form
-// with the code's fixed notice in place of the message, which can name the
-// server's key path (system-kensa-evidence-key C-05 keeps the full message
-// on the review note).
-func executeNotice(final remediation.Request, refusedCode string) string {
-	switch {
-	case refusedCode != "":
-		return "Remediation did not start: " + kensa.UnavailableNotice(refusedCode) + ". No host change was made."
-	case final.Status == remediation.StatusPartiallyApplied:
+// final. This worker's execute never refuses before host contact: on the
+// protected path a refusal answers the API call and queues nothing.
+func executeNotice(final remediation.Request) string {
+	if final.Status == remediation.StatusPartiallyApplied {
 		return executePartialNotice
-	default:
-		return executeFailedNotice
 	}
+	return executeFailedNotice
 }
 
 // rollbackNotice is the notification reason for a rollback that did not
@@ -167,6 +164,16 @@ func (w *RemediationWorker) notifyRemediationFailed(ctx context.Context, hostID 
 // ProcessJob runs the full remediation pipeline for one job. Recovers from
 // panics so a rogue remediation does not take down the worker.
 func (w *RemediationWorker) ProcessJob(ctx context.Context, j *queue.Job) {
+	if w.UsesProtectedMutation() {
+		// A production caller must register with the shared supervisor first.
+		// An unregistered delegate can refuse a job but cannot start an engine.
+		record, cancel := context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+		if j != nil {
+			_ = w.mutationStore.RejectJob(record, j, protectedmutation.ErrInvalid)
+		}
+		return
+	}
 	defer func() {
 		if r := recover(); r != nil {
 			slog.ErrorContext(ctx, "worker panic during remediation",
@@ -259,27 +266,12 @@ func (w *RemediationWorker) processExecute(ctx context.Context, j *queue.Job, p 
 			w.requeueBusy(ctx, j, p)
 			return
 		}
-		// Remediation is not available on this process (for example its
-		// evidence signing key is unusable, OW-106). No host was contacted;
-		// fail the request with the stable reason so the operator sees it.
-		var unavailable *kensa.RemediationUnavailableError
-		if errors.As(remErr, &unavailable) {
-			message := unavailable.Message
-			if message == "" {
-				message = kensa.EngineUnavailableMessage
-			}
-			w.finishExecuteWith(ctx, j, rq, p, false, unavailable.Code, func() (remediation.Request, error) {
-				return w.svc.RecordUnavailable(ctx, p.RequestID, p.RuleID, message)
-			})
-			slog.ErrorContext(ctx, "remediation did not start: remediation is unavailable on this process",
-				slog.String("request_id", p.RequestID.String()),
-				slog.String("host_id", p.HostID.String()),
-				slog.String("code", unavailable.Code),
-				slog.String("error", remErr.Error()))
-			return
+		// Partial evidence survives failure; it never grants successful projection.
+		var partial []remediation.ExecTxn
+		if result != nil {
+			partial = mapExecTxns(result.Transactions)
 		}
-		// Real host-side failure: record an empty journal + transition to failed.
-		w.finishExecute(ctx, j, rq, p, nil, false)
+		w.finishExecuteResult(ctx, j, rq, p, partial, false, true)
 		slog.WarnContext(ctx, "remediation execute failed on host",
 			slog.String("request_id", p.RequestID.String()),
 			slog.String("host_id", p.HostID.String()),
@@ -313,19 +305,17 @@ func (w *RemediationWorker) requeueBusy(ctx context.Context, j *queue.Job, p Rem
 // rule to pass on a committed execute, publishes + audits, completes the job.
 func (w *RemediationWorker) finishExecute(ctx context.Context, j *queue.Job,
 	rq remediation.Request, p RemediationPayload, txns []remediation.ExecTxn, committed bool) {
-	w.finishExecuteWith(ctx, j, rq, p, committed, "", func() (remediation.Request, error) {
-		return w.svc.RecordExecution(ctx, p.RequestID, p.RuleID, txns)
-	})
+
+	w.finishExecuteResult(ctx, j, rq, p, txns, committed, false)
 }
-
-// finishExecuteWith is finishExecute with the recording step supplied, so a
-// request failed because remediation is unavailable gets the same audit,
-// event, alert and job completion as any other failed execute.
-func (w *RemediationWorker) finishExecuteWith(ctx context.Context, j *queue.Job,
-	rq remediation.Request, p RemediationPayload, committed bool, refusedCode string,
-	record func() (remediation.Request, error)) {
-
-	final, err := record()
+func (w *RemediationWorker) finishExecuteResult(ctx context.Context, j *queue.Job, rq remediation.Request, p RemediationPayload, txns []remediation.ExecTxn, committed, failed bool) {
+	var final remediation.Request
+	var err error
+	if failed {
+		final, err = w.svc.RecordExecutionFailure(ctx, p.RequestID, p.RuleID, txns)
+	} else {
+		final, err = w.svc.RecordExecution(ctx, p.RequestID, p.RuleID, txns)
+	}
 	if err != nil {
 		slog.WarnContext(ctx, "remediation RecordExecution failed",
 			slog.String("request_id", p.RequestID.String()),
@@ -349,11 +339,7 @@ func (w *RemediationWorker) finishExecuteWith(ctx context.Context, j *queue.Job,
 		}
 	}
 
-	if refusedCode != "" {
-		w.svc.EmitExecutedRefused(ctx, final, payloadActor(p), refusedCode)
-	} else {
-		w.svc.EmitExecuted(ctx, final, payloadActor(p))
-	}
+	w.svc.EmitExecuted(ctx, final, payloadActor(p))
 	w.publishCompleted(ctx, eventbus.RemediationCompleted{
 		RequestID:   final.ID,
 		HostID:      final.HostID,
@@ -370,7 +356,7 @@ func (w *RemediationWorker) finishExecuteWith(ctx context.Context, j *queue.Job,
 	// not an alert either: it succeeded, it just needs a reboot.
 	// api-remediation AC-10.
 	if final.Status == remediation.StatusFailed || final.Status == remediation.StatusPartiallyApplied {
-		w.notifyRemediationFailed(ctx, final.HostID, final.RuleID, RemediationActionExecute, executeNotice(final, refusedCode))
+		w.notifyRemediationFailed(ctx, final.HostID, final.RuleID, RemediationActionExecute, executeNotice(final))
 	}
 
 	if err := queue.Complete(ctx, w.pool, j.ID); err != nil {
@@ -425,29 +411,6 @@ func (w *RemediationWorker) processRollback(ctx context.Context, j *queue.Job, p
 	// than recording a failed rollback (the request stays 'executed').
 	if errors.Is(rbErr, kensa.ErrHostBusy) {
 		w.requeueBusy(ctx, j, p)
-		return
-	}
-	// Remediation is unavailable on this process: the rollback never reached
-	// the host. Leave the request, its journal and its recovery handle as they
-	// are so the operator can retry once the cause is fixed
-	// (system-kensa-evidence-key C-06).
-	var unavailable *kensa.RemediationUnavailableError
-	if errors.As(rbErr, &unavailable) {
-		message := unavailable.Message
-		if message == "" {
-			message = kensa.EngineUnavailableMessage
-		}
-		w.svc.EmitRollbackNotStarted(ctx, rq, payloadActor(p), unavailable.Code)
-		// The job keeps the full message; the notification gets the code's
-		// fixed notice, without a server path (api-remediation AC-27).
-		reason := "rollback did not start: " + message
-		_ = queue.Fail(ctx, w.pool, j.ID, reason)
-		w.notifyRemediationFailed(ctx, p.HostID, p.RuleID, RemediationActionRollback,
-			"rollback did not start: "+kensa.UnavailableNotice(unavailable.Code))
-		slog.ErrorContext(ctx, "rollback did not start: remediation is unavailable on this process",
-			slog.String("request_id", p.RequestID.String()),
-			slog.String("code", unavailable.Code),
-			slog.String("error", rbErr.Error()))
 		return
 	}
 	status := "failed"

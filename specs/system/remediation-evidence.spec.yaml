@@ -20,7 +20,15 @@ spec:
   # outcome, with refusals in AC-17 and AC-18. 1.4.0, after review of
   # 89f4348c: the stored journal id gets the same spelling check (C-06,
   # AC-20, AC-21), and the installed column comment matches C-02 (AC-03).
-  version: "1.4.0"
+  # 1.5.0 (OW-96): the credential-protection migrations land as 0070 to 0078,
+  # and a database already at 0069 upgrades through them with its envelope
+  # bytes intact (C-05, AC-22). 1.6.0 (OW-96): the protected journal writer
+  # (RecordMutationWith) follows C-01 and C-06 too; the sealed mutation
+  # input carries the envelope bytes base64-encoded so a JSONB parse of it
+  # keeps them (AC-23), a foreign envelope stops the whole terminal write
+  # (AC-24) and is not retried by the recording loop, and the bytes count
+  # against the 16 MiB sealed-input budget (AC-25).
+  version: "1.6.0"
   status: draft
   tier: 1
 
@@ -82,7 +90,12 @@ spec:
         in evidence_envelope_raw and stores their JSONB parse as the evidence
         projection, in the same INSERT; any separate projection input is
         ignored. Without envelope bytes it stores the projection it is given
-        and evidence_envelope_raw is NULL, the path older writers use.
+        and evidence_envelope_raw is NULL, the path older writers use. The
+        protected journal writer (RecordMutationWith) does the same for each
+        apply transaction. The protected native path serializes the engine's
+        envelope once and passes those bytes as both the projection input and
+        the envelope bytes, and the sealed mutation input carries the bytes as
+        a base64 string (envelope_raw), never as embedded JSON.
       type: technical
       enforcement: error
     - id: C-02
@@ -156,8 +169,16 @@ spec:
         zero-byte check does; nil means the writer supplied no original. RecordExecution refuses the
         whole write, storing nothing, when any transaction's envelope bytes
         fail it, and names the same problem the reader reports for those
-        bytes. The writer checks only this; other damage is stored and the
-        reader reports it as invalid.
+        bytes. RecordMutationWith applies the same check to every apply
+        transaction before it writes, and a refusal fails the whole terminal
+        write: no journal row, receipt or request change is committed. The
+        refusal is deterministic, so the recording loop does not retry it: it
+        reports the recording as unknown at once and keeps ErrEvidenceMismatch
+        in the error chain, and the worker's warning names the reason
+        evidence_mismatch without logging error text. Reconciliation then
+        records the terminal as it does any unknown recording. The
+        writer checks only this; other damage is stored and the reader
+        reports it as invalid.
       type: technical
       enforcement: error
 
@@ -608,3 +629,89 @@ spec:
         form: signed_original
         bytes_equal_input: true
         verification: {schema_version: v2, valid: true}
+    - id: AC-22
+      description: >
+        A database at migration 0069 holding a journal row with signed v2
+        envelope bytes upgrades through the credential-protection migrations
+        0070 to 0078. Each of those versions is recorded applied once, the
+        column keeps its type and comment, and the reader returns the stored
+        bytes, which verify.
+      priority: critical
+      references_constraints: [C-01, C-05]
+      inputs:
+        database: fresh database migrated to version 69
+        request_insert: executing request written with the 0037 columns only
+        row_insert: the 0069-era journal INSERT, evidence and evidence_envelope_raw both the vector bytes
+        fixture_file: internal/remediation/evidencecheck/testdata/numeric-vectors.json
+        vector: v2/number-exponent
+        kensa_txn_id: "11111111-2222-3333-4444-555555555555"
+        then_migrate_to: 78
+      expected_output:
+        goose_version: 78
+        versions_recorded_applied_once: [70, 71, 72, 73, 74, 75, 76, 77, 78]
+        column: {name: evidence_envelope_raw, data_type: bytea, comment: unchanged from 0069}
+        row: {evidence_envelope_raw: the vector bytes}
+        form: signed_original
+        bytes_equal_input: true
+        verification: {schema_version: v2, valid: true}
+    - id: AC-23
+      description: >
+        A protected apply whose engine returns a signed envelope stores, through
+        RecordMutationWith, the bytes the native path serialized from it, for a
+        v2 envelope spelling a number 1e20 and a v1 envelope signed over -0.
+        The journal column, the verification reader, the receipt's sealed input
+        decoded in Go, and the sealed input parsed to JSONB by the mutation
+        triggers' own function all return those bytes, and each verifies.
+      priority: critical
+      references_constraints: [C-01, C-02]
+      inputs:
+        path: protected apply through networkMutation, engine result converted by nativeApplyTransaction, then Store.Finalize
+        fixture_file: internal/remediation/evidencecheck/testdata/numeric-vectors.json and v1-negative-zero-vector.json
+        vectors: [v2/number-exponent, v1 negative zero]
+        engine_envelope: the vector decoded with evidencecheck.Decode
+        transaction_id: the envelope's transaction_id
+      expected_output:
+        journal_evidence_envelope_raw: json.Marshal of the engine envelope, byte for byte, number spelled 1e20 or -0
+        reader: {records: 1, form: signed_original, bytes: the same bytes}
+        receipt_input_envelope_raw: the same bytes
+        sealed_input_jsonb_envelope_raw: a base64 string decoding to the same bytes
+        verification: {schema_version: v2 or v1 as the vector, valid: true, at every place}
+    - id: AC-24
+      description: >
+        A protected apply whose envelope is signed for a different transaction
+        than the engine reports makes Finalize fail with ErrEvidenceMismatch
+        and leaves no journal row, receipt or other terminal effect.
+        RecordFrozen does not retry it: it returns recording unknown carrying
+        ErrEvidenceMismatch well before its deadline and writes nothing. The
+        worker's warning for that outcome carries reason=evidence_mismatch and
+        no error text.
+      priority: critical
+      references_constraints: [C-06]
+      inputs:
+        path: protected apply through networkMutation, then Store.Finalize, then Store.RecordFrozen with a deadline of 5 s or the bounds end, whichever is sooner (at least 1 s)
+        worker_log: mutationRecordingUnknown given the joined error, and given an unrelated error carrying fixture text
+        vector: v2/number-exponent
+        engine_transaction_id: a new random UUID, not the envelope's transaction_id
+      expected_output:
+        finalize_error: wraps remediation.ErrEvidenceMismatch
+        terminal_snapshot: unchanged (request, queue, host head, journal, receipts, links, current state, audit, feed)
+        journal_rows_for_request: 0
+        receipts_for_action: 0
+        record_frozen_error: wraps ErrRecordingUnknown and remediation.ErrEvidenceMismatch
+        record_frozen_duration: under a quarter of the recording window
+        worker_log: {mismatch: reason=evidence_mismatch and the job id, other: no reason, error_text_logged: false}
+    - id: AC-25
+      description: >
+        The envelope bytes count against the 16 MiB sealed mutation input. An
+        envelope whose sealed input stays under 16 MiB is stored unchanged; one
+        whose sealed input would exceed it is refused by FreezeTerminal with
+        ErrEvidenceUnavailable and no envelope bytes are stored.
+      priority: high
+      references_constraints: [C-01]
+      inputs:
+        path: protected apply through networkMutation with an unsigned envelope padded by a pre-state string
+        under: envelope of 2,662,893 bytes (sealed input 15,685,334 of 16,777,216 bytes in the fixture)
+        over: envelope of 2,970,093 bytes
+      expected_output:
+        under: {finalize: ok, evidence_envelope_raw: the serialized envelope bytes}
+        over: {freeze_error: wraps ErrEvidenceUnavailable, rows_with_envelope_bytes: 0}

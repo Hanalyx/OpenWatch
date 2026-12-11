@@ -29,12 +29,10 @@ import (
 
 func freshPool(t *testing.T) *pgxpool.Pool {
 	t.Helper()
-	pool := dbtest.Pool(t)
+	pool := dbtest.FreshPool(t)
 	ctx := context.Background()
 	for _, stmt := range []string{
 		"TRUNCATE TABLE host_liveness CASCADE",
-		"TRUNCATE TABLE hosts CASCADE",
-		"TRUNCATE TABLE users CASCADE",
 	} {
 		if _, err := pool.Exec(ctx, stmt); err != nil {
 			t.Logf("truncate (ok if benign): %v", err)
@@ -413,8 +411,7 @@ func TestMigration_HostLivenessTableExists(t *testing.T) {
 		}
 
 		// DELETE the host — liveness row should cascade.
-		if _, err := pool.Exec(context.Background(),
-			`DELETE FROM hosts WHERE id = $1`, hostID); err != nil {
+		if _, err := dbtest.PolicyExec(context.Background(), pool, hostID, `DELETE FROM hosts WHERE id = $1`, hostID); err != nil {
 			t.Fatalf("delete host: %v", err)
 		}
 

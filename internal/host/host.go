@@ -14,6 +14,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Hanalyx/openwatch/internal/credprotect"
+
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -30,19 +32,21 @@ var (
 
 // Host is the safe shape returned by every read API.
 type Host struct {
-	ID          uuid.UUID
-	Hostname    string
-	IPAddress   string
-	Port        int
-	DisplayName string
-	Description string
-	Environment string
-	Tags        []string
-	GroupID     *uuid.UUID
-	Username    string // per-host override; empty = fall back to system default
-	CreatedBy   uuid.UUID
-	CreatedAt   time.Time
-	UpdatedAt   time.Time
+	AuthRevision int64 // Internal binding for separately loaded observation views.
+	Observations map[string]credprotect.ObservedFieldView
+	ID           uuid.UUID
+	Hostname     string
+	IPAddress    string
+	Port         int
+	DisplayName  string
+	Description  string
+	Environment  string
+	Tags         []string
+	GroupID      *uuid.UUID
+	Username     string // per-host override; empty = fall back to system default
+	CreatedBy    uuid.UUID
+	CreatedAt    time.Time
+	UpdatedAt    time.Time
 
 	// v1.3.0 — multi-layer adaptive health-check fields. Default to
 	// false / 3 on rows that pre-date migration 0016.
@@ -193,6 +197,16 @@ func (s *Service) CreateHost(ctx context.Context, p CreateParams) (Host, error) 
 //
 // Spec AC-07.
 func (s *Service) GetByID(ctx context.Context, id uuid.UUID) (Host, error) {
+	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return Host{}, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	return s.GetByIDWith(ctx, tx, id)
+}
+
+// GetByIDWith loads inventory and observation masks in the caller's snapshot.
+func (s *Service) GetByIDWith(ctx context.Context, tx credprotect.ObservationReader, id uuid.UUID) (Host, error) {
 	const stmt = `
 		SELECT id, hostname, host(ip_address), port,
 		       COALESCE(display_name, ''), COALESCE(description, ''),
@@ -200,17 +214,18 @@ func (s *Service) GetByID(ctx context.Context, id uuid.UUID) (Host, error) {
 		       created_by, created_at, updated_at,
 		       maintenance_mode, check_priority,
 		       os_family, os_version, architecture, platform_identifier, os_discovered_at,
-		       target_framework
+		       target_framework, (SELECT observation_state FROM host_system_info i WHERE i.host_id=hosts.id), auth_revision
 		FROM hosts WHERE id = $1 AND deleted_at IS NULL`
 	var h Host
-	err := s.pool.QueryRow(ctx, stmt, id).Scan(
+	var observationRaw []byte
+	err := tx.QueryRow(ctx, stmt, id).Scan(
 		&h.ID, &h.Hostname, &h.IPAddress, &h.Port,
 		&h.DisplayName, &h.Description,
 		&h.Environment, &h.Tags, &h.GroupID, &h.Username,
 		&h.CreatedBy, &h.CreatedAt, &h.UpdatedAt,
 		&h.MaintenanceMode, &h.CheckPriority,
 		&h.OSFamily, &h.OSVersion, &h.Architecture, &h.PlatformIdentifier, &h.OSDiscoveredAt,
-		&h.TargetFramework,
+		&h.TargetFramework, &observationRaw, &h.AuthRevision,
 	)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -218,7 +233,11 @@ func (s *Service) GetByID(ctx context.Context, id uuid.UUID) (Host, error) {
 		}
 		return Host{}, fmt.Errorf("host: query: %w", err)
 	}
-	return h, nil
+	values := []Host{h}
+	if err = applyObservationViews(ctx, tx, values, [][]byte{observationRaw}); err != nil {
+		return Host{}, err
+	}
+	return values[0], nil
 }
 
 // SetTarget sets (or clears, when family is "") the host's own compliance
@@ -262,7 +281,7 @@ func (s *Service) SetTarget(ctx context.Context, id uuid.UUID, family string) (H
 		}
 		return Host{}, fmt.Errorf("host: set target: %w", err)
 	}
-	return h, nil
+	return s.GetByID(ctx, h.ID)
 }
 
 // validTargetFramework bounds a compliance-target family token: empty (clear)
@@ -365,7 +384,7 @@ func (s *Service) UpdateHost(ctx context.Context, id uuid.UUID, p UpdateParams) 
 		}
 		return Host{}, fmt.Errorf("host: update: %w", err)
 	}
-	return h, nil
+	return s.GetByID(ctx, h.ID)
 }
 
 // SoftDelete sets deleted_at; subsequent lookups return ErrHostNotFound.
@@ -390,6 +409,11 @@ func (s *Service) SoftDelete(ctx context.Context, id uuid.UUID) error {
 //
 // Spec AC-09, AC-10, AC-11.
 func (s *Service) List(ctx context.Context, p ListParams) ([]Host, error) {
+	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
 	clauses := []string{"deleted_at IS NULL"}
 	args := []any{}
 	if p.Environment != "" {
@@ -406,28 +430,39 @@ func (s *Service) List(ctx context.Context, p ListParams) ([]Host, error) {
 		       environment, tags, group_id, COALESCE(username, ''),
 		       created_by, created_at, updated_at,
 		       maintenance_mode, check_priority,
-		       os_family, os_version, architecture, platform_identifier, os_discovered_at
+		       os_family, os_version, architecture, platform_identifier, os_discovered_at,
+         (SELECT observation_state FROM host_system_info i WHERE i.host_id=hosts.id), auth_revision
 		FROM hosts WHERE %s ORDER BY created_at DESC`, strings.Join(clauses, " AND "))
 
-	rows, err := s.pool.Query(ctx, stmt, args...)
+	rows, err := tx.Query(ctx, stmt, args...)
 	if err != nil {
 		return nil, fmt.Errorf("host: list: %w", err)
 	}
 	defer rows.Close()
 	out := []Host{}
+	observations := [][]byte{}
 	for rows.Next() {
 		var h Host
+		var raw []byte
 		if err := rows.Scan(
 			&h.ID, &h.Hostname, &h.IPAddress, &h.Port,
 			&h.DisplayName, &h.Description,
 			&h.Environment, &h.Tags, &h.GroupID, &h.Username,
 			&h.CreatedBy, &h.CreatedAt, &h.UpdatedAt,
 			&h.MaintenanceMode, &h.CheckPriority,
-			&h.OSFamily, &h.OSVersion, &h.Architecture, &h.PlatformIdentifier, &h.OSDiscoveredAt,
+			&h.OSFamily, &h.OSVersion, &h.Architecture, &h.PlatformIdentifier, &h.OSDiscoveredAt, &raw, &h.AuthRevision,
 		); err != nil {
 			return nil, fmt.Errorf("host: scan: %w", err)
 		}
 		out = append(out, h)
+		observations = append(observations, raw)
+	}
+	rows.Close()
+	if err = rows.Err(); err != nil {
+		return nil, err
+	}
+	if err = applyObservationViews(ctx, tx, out, observations); err != nil {
+		return nil, err
 	}
 	return out, nil
 }

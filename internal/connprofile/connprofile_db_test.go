@@ -36,7 +36,7 @@ func seedHost(t *testing.T, pool *pgxpool.Pool) uuid.UUID {
 
 func freshStore(t *testing.T) (*Store, *pgxpool.Pool) {
 	t.Helper()
-	pool := dbtest.Pool(t)
+	pool := dbtest.FreshPool(t)
 	return NewStore(pool), pool
 }
 

@@ -1,7 +1,7 @@
 spec:
   id: system-worker-subcommand
   title: openwatch worker — scan job claimer and dispatcher
-  version: "1.3.0"
+  version: "1.7.0"
   status: approved
   tier: 1
 
@@ -107,31 +107,31 @@ spec:
       type: security
       enforcement: error
     - id: C-03
-      description: Worker.Run MUST call executor.Run with the signature Run(ctx, hostID, policyVersion) — NO framework parameter. Source-inspection enforces (AC-12)
+      description: "The production worker calls Executor.RunRead with the owned ReadOperation. Host and policy identity come from the verified signed claim, not plaintext credentials or a caller-selected framework. Legacy test adapters are not production execution paths. After a retained run is marked running, emit the existing scan.started invalidation before the engine. Receipt replay and missing legacy runs emit no new start."
       type: technical
       enforcement: error
     - id: C-04
-      description: A successful executor.Run MUST apply results via transactionlog.Writer.Apply in a single ApplyBatch — never per-rule individual inserts. Apply is atomic; partial failure rolls back the whole batch
+      description: "A complete protected result publishes through scanterminal.Finalize using one supplied transaction for history, current state, score/schedule, backoff, drift, feed, run, queue, audit and receipt. No pooled per-writer commits or partial publication are allowed."
       type: technical
       enforcement: error
     - id: C-05
-      description: A transient executor error (ErrHostBusy, transport timeout, ssh disconnected — any error NOT classified as permanent by C-06) MUST cause queue.Fail on the current job AND UPSERT host_backoff_state for (host_id, probe_type='scan') with suppress_until = now() + backoff(consecutive_failures), where backoff = 1m, 2m, 4m, 8m, 16m for failures 1..5 and 24h for failures >= 5. The UPSERT and both UPDATEs MUST name probe_type='scan', so the intelligence ladder for the same host is never read or written by this path. The scheduler dispatcher honors suppress_until and will not enqueue a new job for that host until it passes; system-scheduler C-17 owns that read and AC-23 proves it
+      description: "Only an ordered genuine host transport or engine failure with retained origin and attempted work may increment the scan backoff ladder: 1m, 2m, 4m, 8m, 16m and then 24h. Scope every backoff read and write to probe_type scan. Contention, admission refusal, cancellation, incomplete command authority and recording uncertainty do not punish the host. Never repeat Kensa within the job."
       type: technical
       enforcement: error
     - id: C-06
-      description: A permanent executor error (ErrCredentialDecryption, ErrEvidenceOversize, ErrKensaInternal returned by reportKensaError, ErrHostKeyUnknown returned by reportHostKeyUnknown) MUST cause queue.Fail on the current job. The executor has already emitted scan.failed with the typed reason — the worker does NOT emit a second scan.failed. The worker does NOT touch host_backoff_state for permanent errors (host's identity / credentials / known_hosts is the problem, not transient connectivity)
+      description: "Account, credential, profile, host-key and policy refusals fail the owned job/run without changing compliance, cadence or backoff. Terminal finalization owns one durable scan.failed event. The protected executor does not emit a separate terminal event."
       type: technical
       enforcement: error
     - id: C-07
-      description: SIGTERM or ctx cancellation during the worker loop MUST stop new Dequeue calls immediately, allow the in-flight executor.Run to complete (or hit its own per-scan timeout — see system-kensa-executor C-04), apply its result (queue.Complete + transactionlog.Apply on success; queue.Fail + host_backoff_state on transient failure; queue.Fail on permanent failure), then return from Worker.Run. The process exit code reflects whether the loop returned normally (0) or via a fatal error (1)
+      description: "SIGTERM or runner stop cancels new claims immediately. One fixed 30-second drain cutoff cancels remaining detached scan work. Join owned transport and original-budget recording before runner return and before protection or pool close. Process exit is zero for normal loop shutdown and one for a fatal runner error."
       type: technical
       enforcement: error
     - id: C-08
-      description: Worker.Run MUST emit worker.loop.tick at intervals of 55-65 seconds (60s nominal with jitter) with idle_count, claimed_count, in_flight_count, completed_since_last_tick in the audit detail. Per-job spans use the existing scan.started / scan.completed / scan.failed already emitted by the executor — the worker does NOT emit per-job events
+      description: "Worker.Run emits worker.loop.tick at intervals of 55 to 65 seconds with idle_count, claimed_count, in_flight_count and completed_since_last_tick. Protected terminal counters advance only after a new known receipt, never on replay or unknown commit. Durable per-job terminal audit is written in Finalize; no second emission occurs afterward."
       type: technical
       enforcement: error
     - id: C-09
-      description: Worker.Run MUST acquire a PostgreSQL transaction-scoped advisory lock keyed on the host_id BEFORE calling executor.Run, and release it via transaction commit/rollback. The lock key is derived deterministically from the host's uuid.UUID via the FNV-1a 64-bit hash of the 16 raw bytes — interpreted as int64 (two's complement). Two workers MUST NOT both execute scans against the same host_id at the same instant
+      description: "Before protected network execution, acquire the existing host PostgreSQL transaction advisory guard using the FNV-1a 64-bit hash of the 16 raw UUID bytes interpreted as int64. Hold its connection through joined work and terminal recording. Guard loss cancels work and cannot reconnect. Same-host operations cannot execute concurrently."
       type: technical
       enforcement: error
     - id: C-10
@@ -170,29 +170,47 @@ spec:
       type: technical
       enforcement: error
 
+    - id: C-14
+      description: "Protected scans finalize in one transaction with exact queue lease ownership, immutable receipt, run transition, all historical evidence, current state, score/schedule, backoff, drift, feed, audit and publication head. Every writer uses the supplied transaction; zero required rows abort. A permitted missing run is inserted after parent/origin locks and before history. Typed refusal, cancellation and superseded work cannot change compliance or host backoff. Only complete valid publication resets backoff; genuine ordered host failure increments it. Orphaned processing scans older than the maximum 600-second scan ceiling are retired one at a time under their original lease and host guard. Recheck age and lease in the terminal transaction; commit unknown/failed receipt, run and queue together. Active guards, fresh or replaced leases are preserved. Retirement starts no new read budget or network operation."
+      type: technical
+      enforcement: error
+    - id: C-15
+      description: "Both ScanWorker.Run and serve Worker.Start register per-job cancellation after real detached dequeue. Preserve only job correlation. One supervisor closes claim admission, starts one 30-second drain, then cancels active scopes and joins transport, recording and timers before runner exit. A stop/dequeue race creates a canceled record-only scope. Original deadlines and remaining recording allowance cannot renew."
+      type: technical
+      enforcement: error
+
+    - id: C-16
+      description: "Actual dedicated Run/Dequeue and serve Start/drain register mutation jobs before detached setup. Stop/claim races, TCP, handshake, command wait and recording cancellation join before service/process/database close."
+      type: technical
+      enforcement: error
+    - id: C-17
+      description: "Expired allowance, process death and native-store/DB disagreement remain unknown. Maintenance takes try guard and original lease/claim; it has no network authority. Delayed conflicting success cannot replace a committed unknown."
+      type: technical
+      enforcement: error
+
   acceptance_criteria:
     - id: AC-01
       description: Two concurrent Worker.Run goroutines against 10 pending jobs (10 distinct host_ids, one job each) claim disjoint subsets — no double-claim observed. queue.Dequeue's SELECT FOR UPDATE SKIP LOCKED is the only mechanism in play.
       priority: critical
       references_constraints: [C-01]
     - id: AC-02
-      description: A claimed job with a forged HMAC tag fails scheduler.Verify; the worker calls queue.Fail with errMsg containing "hmac_rejected"; emits scheduler.job.hmac_rejected; executor.Run is NOT invoked; no credential is resolved; no advisory lock is acquired.
+      description: "An invalid signed payload atomically fails only its current queue lease and any retained nonterminal run, with one scheduler.job.hmac_rejected audit. No credential resolution, advisory guard or host publication record is allowed from its untrusted host identity."
       priority: critical
       references_constraints: [C-02]
     - id: AC-03
-      description: A successful executor.Run produces exactly one transactionlog.Writer.Apply call carrying every RuleOutcome from the executor's *Result, plus exactly one queue.Complete call. No second scan.failed audit emitted by the worker.
+      description: "A complete valid protected result has one atomic terminal receipt and one set of historical/current effects. An unchanged complete scan still records a receipt. Identical retry repeats no writes or terminal counters. A failed required writer rolls back the whole bundle."
       priority: critical
       references_constraints: [C-04]
     - id: AC-04
-      description: A transient ErrHostBusy from executor.Run causes queue.Fail on the current job AND a host_backoff_state UPSERT for (host_id, probe_type='scan') with consecutive_failures += 1 and suppress_until = now() + 1m on the first failure (verified against a controllable clock). No retry-in-place attempt.
+      description: "Contention, including an exhausted slot_busy refusal, fails the own job/run without host backoff or immediate scan replay. A genuine attempted host failure increments only the scan ladder in the same terminal transaction. Preserve any independent intelligence backoff row."
       priority: critical
       references_constraints: [C-05]
     - id: AC-05
-      description: A permanent error from executor.Run (e.g., ErrCredentialDecryption) causes queue.Fail with the typed reason in errMsg; host_backoff_state is NOT modified by the worker. The executor's own scan.failed audit event is the only scan.failed for this attempt — the worker does not emit a second one.
+      description: "Account, credential and host-key refusal produce one failed terminal receipt and safe failure reason without backoff or duplicate scan.failed audit. Recording remains usable when admission is unavailable."
       priority: critical
       references_constraints: [C-06]
     - id: AC-06
-      description: "SIGTERM during an active executor.Run cancels Dequeue's parent context (no new claims); the in-flight executor.Run completes or hits its own timeout; its result is applied via the appropriate queue call (Complete or Fail) and host_backoff_state UPSERT if applicable; then Worker.Run RETURNS. The PROCESS exits with code 0 from main once cmdWorker returns. Distinct from the function-return contract — AC-06 asserts the function returns; the process exit code is asserted via a separate end-to-end test or visual log inspection."
+      description: "Cancel the actual runner with an active detached scan. New dequeue stops immediately; the original budget or fixed drain cutoff cancels remaining work. Join recording before Run returns. Function return and process exit evidence remain distinct."
       priority: critical
       references_constraints: [C-07]
     - id: AC-07
@@ -204,11 +222,11 @@ spec:
       priority: high
       references_constraints: [C-08]
     - id: AC-09
-      description: Source-inspection of internal/worker/worker.go (the new file that lives alongside the existing diagnostics-job worker at internal/worker/worker.go OR at internal/worker/scan_worker.go — TBD by implementation) — the call to executor.Run has signature (ctx, hostID, policyVersion) with exactly 3 arguments. Source-inspection finds no "framework" in the executor.Run call site.
+      description: "Production call sites pass the owned ReadOperation to Executor.RunRead. Neither production entry point binds the legacy credential-bearing scan closure, and no framework selector is passed to execution."
       priority: critical
       references_constraints: [C-03]
     - id: AC-10
-      description: The ladder is exhaustive — after 6+ consecutive transient failures the host_backoff_state row has consecutive_failures >= 6 and suppress_until = now() + 24h (the ceiling). The ladder values for failures 1..5 are 1m, 2m, 4m, 8m, 16m respectively; the 24h ceiling kicks in at failure 6. Subsequent dispatcher ticks (verified by reading the row via SQL) reflect this state.
+      description: "Exercise safe refusal and genuine host-failure classifications under the protected path. Unknown commit is database-only recovery, not a transient host failure or a reason to restart Kensa."
       priority: critical
       references_constraints: [C-05]
     - id: AC-11
@@ -269,3 +287,68 @@ spec:
         and passes whether or not serve scans.
       priority: critical
       references_constraints: [C-13]
+    - id: AC-20
+      description: "Real signed scan job reaches a protection refusal. Job/run are failed with its safe reason, no host-backoff increment, no success event and no immediate replay. Genuine network failure and host guard controls retain their own behavior."
+      priority: critical
+      references_constraints: [C-14]
+    - id: AC-21
+      description: "Run the full supplied-transaction callback. Inject failure in each writer and affected-row check. Assert complete rollback, receipt equality, current lease ownership and one set of effects. Execute retained-receipt restart, lease replacement, unknown acknowledgment and stale-claim retirement. Retirement keeps the old token, uses the same host guard and lock order, and atomically records unknown/failed without host backoff or Kensa replay."
+      priority: critical
+      references_constraints: [C-14]
+    - id: AC-22
+      description: "Seed prior passing/failing corpus state and a score. Swallowed detection failure and pass-plus-refusal cannot change membership, freshness, score, drift or notifications. Completed genuine negative scan updates normally."
+      priority: critical
+      references_constraints: [C-14]
+    - id: AC-23
+      description: "Use actual Run/Dequeue and serve Worker.Start/drainOnce. Begin with detached job contexts; end the drain period and prove supervisor cancellation and join before retry/DB close. Exercise the shutdown matrix below."
+      priority: critical
+      references_constraints: [C-15]
+    - id: AC-24
+      description: "Actual dedicated Run/Dequeue and serve Start/drain register mutation jobs before detached setup. Stop/claim races, TCP, handshake, command wait and recording cancellation join before service/process/database close."
+      priority: critical
+      references_constraints: [C-16]
+    - id: AC-25
+      description: "Expired allowance, process death and native-store/DB disagreement remain unknown. Maintenance takes try guard and original lease/claim; it has no network authority. Delayed conflicting success cannot replace a committed unknown."
+      priority: critical
+      references_constraints: [C-17]
+    - id: AC-26
+      description: >-
+        1.6.0 (OW-96). A protected scan whose terminal is newly recorded with
+        a refused decision writes one WARN, "protected scan refused", naming
+        the scan ID, the host ID, the rule ID when the read named one, the
+        stable code the receipt recorded, a fixed class of what was refused,
+        and the refused and total command counts. It never carries a
+        command's bytes, its hash, or a variable's value. A replay of the
+        retained claim writes none, and a decision other than refused writes
+        none. The integration test reaches the credential-protection class;
+        the command-outside-the-catalog class is tested through the
+        classifier only. Its end-to-end observation is the lab scan of
+        2026-12-11 (02:12-02:20Z) at 99b5080b: a full scan of a real host
+        refused with policy_refused after 41 SSH commands and recorded no
+        results, while main completed 779 rules on the same host. That build
+        logged nothing about the refusal, which is what this criterion
+        changes. Restated in 1.7.0 (OW-96): a policy refusal before any
+        command because a Kensa input is not the reviewed one, the corpus or
+        the variable snapshot, has its own class, and the warning names that
+        input in refused_input. Found in the evidence key lab, where such a
+        refusal was recorded as protection_unavailable (system-credential-protection
+        AC-118).
+      priority: high
+      references_constraints: [C-14]
+      inputs:
+        integration: "the AC-20 fixture: a signed scan job refused by protection, processed twice"
+        classes:
+          policy_refused_with_unsupported_command: command outside the reviewed catalog
+          policy_refused_with_refused_input: Kensa inputs outside the reviewed catalog
+          policy_refused: read policy
+          replaces: '1.6.0 classes, where a policy_refused with no unsupported command was always read policy, and the warning had no refused_input'
+          "host_key_refused, method_not_offered, unsupported_profile, invalid_key, weak_key": connection policy
+          "protection_unavailable, blocked, paused, verifying, not_verifying, recovery_required, no_profile, no_credential, account_changed": credential protection
+          other: other refusal
+        refused_input_test: {test: TestScanRefusalNamesRefusedInput, diagnostics: [refused_input corpus, refused_input variables, unsupported 1, neither], reason: policy_refused}
+      expected_output:
+        first: {level: WARN, msg: protected scan refused, scan_id: "<job id>", host_id: "<host id>", reason: "<scan_runs.failure_reason>", class: "<class of the reason>", refused_commands: "<diagnostics.unsupported>", commands: "<diagnostics.commands>"}
+        refused_input: {present: "only for policy_refused with no unsupported command and diagnostics.refused_input set", values: [corpus, variables]}
+        replay: {warnings: 0}
+        not_refused: {warnings: 0}
+        excludes: [command bytes, input_sha256, variable values]

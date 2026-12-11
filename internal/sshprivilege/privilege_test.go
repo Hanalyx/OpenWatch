@@ -1,432 +1,99 @@
-// @spec system-ssh-connectivity
-//
-// AC traceability (this file):
-//
-//   AC-18  TestPrivilegeProbe_PasswordFallback_SuccessAndPolicyOff
-//   AC-19  TestPrivilegeProbe_PasswordFallback_NoPassword_NoSecondCall
-//   AC-21  TestPrivilegeProbe_NoFallbackOnSudoNSuccess
-//
-// The tests substitute a stub SSH executor so the wiring can be
-// exercised without standing up a real SSH server (gliderlabs/ssh has
-// its own coverage at internal/ssh).
-
 package sshprivilege
 
 import (
 	"context"
-	"crypto/ed25519"
-	"crypto/rand"
-	"crypto/x509"
-	"encoding/pem"
-	"errors"
 	"io"
-	"sync"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/Hanalyx/openwatch/internal/connprofile"
-	"github.com/Hanalyx/openwatch/internal/credential"
-	"github.com/Hanalyx/openwatch/internal/liveness"
-	"github.com/Hanalyx/openwatch/internal/systemconfig"
-	"github.com/google/uuid"
+	"github.com/Hanalyx/openwatch/internal/credprotect"
+	"github.com/Hanalyx/openwatch/internal/protectedread/readfixture"
+	gossh "github.com/gliderlabs/ssh"
 )
 
-// testEd25519PEM returns a freshly-generated PKCS#8 Ed25519 private
-// key encoded as PEM. The shape is what credential.AuthSSHKey expects
-// in cred.PrivateKey.
-func testEd25519PEM(t *testing.T) string {
-	t.Helper()
-	_, priv, err := ed25519.GenerateKey(rand.Reader)
-	if err != nil {
-		t.Fatalf("ed25519: %v", err)
-	}
-	der, err := x509.MarshalPKCS8PrivateKey(priv)
-	if err != nil {
-		t.Fatalf("marshal: %v", err)
-	}
-	return string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der}))
-}
-
-// stubExec records every command sent through Run / RunWithStdin and
-// can be programmed to return a specific exit code per command prefix.
-// A nil reader on RunWithStdin asserts the test forgot to send a
-// password.
-type stubExec struct {
-	mu sync.Mutex
-	// programmed outcomes keyed by exact command string. Default is
-	// exit 0 with no output unless a key matches.
-	outcomes map[string]execResult
-	// recorded calls in chronological order.
-	calls []recordedCall
-}
-
-type execResult struct {
-	out  []byte
-	code int
-	err  error
-}
-
-type recordedCall struct {
-	cmd      string
-	hadStdin bool
-}
-
-func (s *stubExec) Run(_ context.Context, cmd string) ([]byte, int, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.calls = append(s.calls, recordedCall{cmd: cmd, hadStdin: false})
-	if r, ok := s.outcomes[cmd]; ok {
-		return r.out, r.code, r.err
-	}
-	return nil, 0, nil
-}
-
-func (s *stubExec) RunWithStdin(_ context.Context, cmd string, stdin io.Reader) ([]byte, int, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.calls = append(s.calls, recordedCall{cmd: cmd, hadStdin: stdin != nil})
-	if r, ok := s.outcomes[cmd]; ok {
-		return r.out, r.code, r.err
-	}
-	return nil, 0, nil
-}
-
-func (s *stubExec) Close() error { return nil }
-
-func (s *stubExec) callCount() int {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return len(s.calls)
-}
-
-// stubResolver returns a fixed credential.
-type stubResolver struct {
-	cred *credential.Credential
-	err  error
-}
-
-func (r stubResolver) Resolve(_ context.Context, _ uuid.UUID) (*credential.Credential, error) {
-	if r.err != nil {
-		return nil, r.err
-	}
-	return r.cred, nil
-}
-
-// stubPolicy returns a fixed SecurityConfig.
-type stubPolicy struct {
-	cfg systemconfig.SecurityConfig
-	err error
-}
-
-func (p stubPolicy) LoadSecurity(_ context.Context) (systemconfig.SecurityConfig, error) {
-	return p.cfg, p.err
-}
-
-// stubDialer returns a programmed stubExec without touching real SSH.
-// gotPrefer records the auth-method hint the probe passed, so tests can
-// assert the learning lead-with behavior; observed is the method the
-// stub reports as having authenticated.
-type stubDialer struct {
-	exec      *stubExec
-	dialErr   error
-	observed  connprofile.SSHAuthMethod
-	gotPrefer connprofile.SSHAuthMethod
-}
-
-func (d *stubDialer) Dial(_ context.Context, _ *credential.Credential, _ string, _ time.Duration, prefer connprofile.SSHAuthMethod) (SessionExecutor, connprofile.SSHAuthMethod, error) {
-	d.gotPrefer = prefer
-	if d.dialErr != nil {
-		return nil, "", d.dialErr
-	}
-	return d.exec, d.observed, nil
-}
-
-func validCred() *credential.Credential {
-	return &credential.Credential{
-		Username:   "owadmin",
-		AuthMethod: credential.AuthBoth,
-		Password:   "secret-pw",
-	}
-}
-
+// @spec system-ssh-connectivity
 // @ac AC-18
-// AC-18 (positive): sudo -n fails → policy on + cred has password →
-// sudo -S -k -p ” succeeds → probe returns ok=true.
-// AC-18 (negative): same stub responses but policy off → probe returns
-// ok=false and issues NO sudo -S call.
-func TestPrivilegeProbe_PasswordFallback_SuccessAndPolicyOff(t *testing.T) {
-	t.Run("system-ssh-connectivity/AC-18", func(t *testing.T) {
-		hostID := liveness.HostID(uuid.Must(uuid.NewV7()).String())
-
-		// Programming: sudo -n exit 1; sudo -S -k exit 0.
-		mkExec := func() *stubExec {
-			return &stubExec{
-				outcomes: map[string]execResult{
-					"sudo -n true":          {code: 1, err: errors.New("exit 1")},
-					"sudo -S -k -p '' true": {code: 0},
-				},
+// @ac AC-19
+// @ac AC-21
+func TestPrivilegeProbeCachedOnlyRegardlessOfPolicyAndHint(t *testing.T) {
+	scenario := func(t *testing.T) {
+		for _, code := range []int{0, 1} {
+			for _, allow := range []bool{false, true} {
+				t.Run(strings.Join([]string{string(rune('0' + code)), map[bool]string{false: "off", true: "on"}[allow]}, "-"), func(t *testing.T) {
+					f := readfixture.New(t, func(s gossh.Session) { _ = s.Exit(code) })
+					f.Policy.Allow = allow
+					ctx := context.Background()
+					if err := connprofile.NewStore(f.Pool).RecordSudoMode(ctx, f.Host, connprofile.SudoPassword); err != nil {
+						t.Fatal(err)
+					}
+					origin, err := f.Process.Observations().CaptureObservation(ctx, credprotect.ObservationSelection{HostID: f.Host, Consumer: credprotect.ObservationScheduled})
+					if err != nil {
+						t.Fatal(err)
+					}
+					budget, err := credprotect.NewReadBudget(ctx, time.Minute)
+					if err != nil {
+						t.Fatal(err)
+					}
+					defer budget.Close()
+					result := ProtectedProbe(f.Reads)(ctx, origin, budget, 3*time.Second)
+					if code == 0 {
+						if result.Err != nil || !result.OK || result.Evaluation != credprotect.ObservationEvaluated {
+							t.Fatal(result)
+						}
+					} else if result.Evaluation != credprotect.ObservationNotEvaluated || result.OK || result.Reason == "" {
+						t.Fatal("denial presented as observation", result)
+					}
+					if f.Policy.Calls.Load() != 0 || f.Execs.Load() != 1 || f.StdinBytes.Load() != 0 || f.Authentications.Load() != 1 {
+						t.Fatal("probe performed verification, replay or password sudo")
+					}
+					command := <-f.Commands
+					if strings.Contains(command, "-S") || !strings.Contains(command, "-n") || !strings.Contains(command, "/usr/bin/true") {
+						t.Fatal("wrong command", command)
+					}
+					if code == 0 && (result.Hints.SSHAuthMethod != connprofile.AuthPassword || result.Hints.SudoMode != connprofile.SudoNopasswd) {
+						t.Fatal("successful hints lost", result.Hints)
+					}
+					// The probe returns hints; it does not write them before the coordinator saves.
+					hint, err := connprofile.NewStore(f.Pool).Get(ctx, f.Host)
+					if err != nil || hint.SudoMode != connprofile.SudoPassword {
+						t.Fatal("probe saved hints outside origin transaction", err)
+					}
+				})
 			}
 		}
-
-		// Policy ON, password present → fallback engages, probe ok.
-		exec := mkExec()
-		probe := Probe(
-			stubResolver{cred: validCred()},
-			WithPolicyLoader(stubPolicy{cfg: systemconfig.SecurityConfig{AllowCredentialSudoPassword: true}}),
-			WithDialer(&stubDialer{exec: exec}),
-		)
-		attempted, ok, err := probe(context.Background(), hostID, "192.0.2.1:22", 2*time.Second)
-		if !attempted {
-			t.Errorf("attempted: want true, got false")
-		}
-		if !ok {
-			t.Errorf("ok: want true (fallback succeeded), got false; err=%v", err)
-		}
-		if exec.callCount() != 2 {
-			t.Errorf("call count: want 2 (sudo -n + sudo -S -k), got %d", exec.callCount())
-		}
-		// Fallback call MUST carry stdin (the password).
-		if !exec.calls[1].hadStdin {
-			t.Errorf("fallback call missing stdin (password not fed)")
-		}
-		// Fallback cmd MUST carry -k.
-		if exec.calls[1].cmd != "sudo -S -k -p '' true" {
-			t.Errorf("fallback cmd = %q, want %q", exec.calls[1].cmd, "sudo -S -k -p '' true")
-		}
-
-		// Policy OFF → no fallback issued.
-		exec2 := mkExec()
-		probe2 := Probe(
-			stubResolver{cred: validCred()},
-			WithPolicyLoader(stubPolicy{cfg: systemconfig.SecurityConfig{AllowCredentialSudoPassword: false}}),
-			WithDialer(&stubDialer{exec: exec2}),
-		)
-		_, ok2, _ := probe2(context.Background(), hostID, "192.0.2.1:22", 2*time.Second)
-		if ok2 {
-			t.Errorf("policy off: want ok=false, got true")
-		}
-		if exec2.callCount() != 1 {
-			t.Errorf("policy off: want exactly 1 call (sudo -n), got %d", exec2.callCount())
-		}
-	})
-}
-
-// @ac AC-19
-// AC-19: credential cannot supply a password (ssh_key only OR empty
-// Password). Policy on but no password to feed → probe MUST NOT issue
-// sudo -S; sudo -n exit 1 surfaces as ok=false.
-func TestPrivilegeProbe_PasswordFallback_NoPassword_NoSecondCall(t *testing.T) {
-	t.Run("system-ssh-connectivity/AC-19", func(t *testing.T) {
-		hostID := liveness.HostID(uuid.Must(uuid.NewV7()).String())
-
-		// AuthMethod ssh_key with empty Password.
-		keyOnly := &credential.Credential{
-			Username:   "owadmin",
-			AuthMethod: credential.AuthSSHKey,
-			PrivateKey: testEd25519PEM(t),
-		}
-
-		exec := &stubExec{
-			outcomes: map[string]execResult{
-				"sudo -n true": {code: 1, err: errors.New("exit 1")},
-			},
-		}
-		probe := Probe(
-			stubResolver{cred: keyOnly},
-			WithPolicyLoader(stubPolicy{cfg: systemconfig.SecurityConfig{AllowCredentialSudoPassword: true}}),
-			WithDialer(&stubDialer{exec: exec}),
-		)
-		_, ok, _ := probe(context.Background(), hostID, "192.0.2.1:22", 2*time.Second)
-		if ok {
-			t.Errorf("ok: want false (no password to fall back with), got true")
-		}
-		if exec.callCount() != 1 {
-			t.Errorf("call count: want 1 (sudo -n only), got %d", exec.callCount())
-		}
-
-		// And AuthMethod=password with EMPTY Password is the same shape.
-		emptyPw := &credential.Credential{
-			Username:   "owadmin",
-			AuthMethod: credential.AuthPassword,
-			Password:   "",
-		}
-		exec2 := &stubExec{
-			outcomes: map[string]execResult{
-				"sudo -n true": {code: 1, err: errors.New("exit 1")},
-			},
-		}
-		probe2 := Probe(
-			stubResolver{cred: emptyPw},
-			WithPolicyLoader(stubPolicy{cfg: systemconfig.SecurityConfig{AllowCredentialSudoPassword: true}}),
-			WithDialer(&stubDialer{exec: exec2}),
-		)
-		_, ok2, _ := probe2(context.Background(), hostID, "192.0.2.1:22", 2*time.Second)
-		if ok2 {
-			t.Errorf("empty password: want ok=false, got true")
-		}
-		if exec2.callCount() != 1 {
-			t.Errorf("empty password: want 1 call, got %d", exec2.callCount())
-		}
-	})
-}
-
-// Auth-method construction (key + password + PAM keyboard-interactive, and the
-// prefer ordering) now lives in internal/ssh.orderedAuthMethods, which the
-// probe shares via internal/ssh.Dial — see TestProbe_HardenedHost_StaysOnline
-// (end-to-end against a hardened server) and internal/ssh's authorder tests.
-
-// @ac AC-21
-// AC-21 (sshprivilege half): sudo -n succeeds → fallback path MUST NOT
-// execute even with policy + password available. Negative invariant.
-func TestPrivilegeProbe_NoFallbackOnSudoNSuccess(t *testing.T) {
-	t.Run("system-ssh-connectivity/AC-21", func(t *testing.T) {
-		hostID := liveness.HostID(uuid.Must(uuid.NewV7()).String())
-
-		exec := &stubExec{
-			outcomes: map[string]execResult{
-				"sudo -n true": {code: 0}, // NOPASSWD host
-			},
-		}
-		probe := Probe(
-			stubResolver{cred: validCred()},
-			WithPolicyLoader(stubPolicy{cfg: systemconfig.SecurityConfig{AllowCredentialSudoPassword: true}}),
-			WithDialer(&stubDialer{exec: exec}),
-		)
-		_, ok, err := probe(context.Background(), hostID, "192.0.2.1:22", 2*time.Second)
-		if !ok {
-			t.Errorf("ok: want true (sudo -n succeeded), got false; err=%v", err)
-		}
-		if exec.callCount() != 1 {
-			t.Errorf("call count: want 1 (sudo -n succeeded; no fallback), got %d", exec.callCount())
-		}
-	})
-}
-
-// stubProfiles is an in-memory connprofile store for the learning tests.
-type stubProfiles struct {
-	mu           sync.Mutex
-	prefer       connprofile.SSHAuthMethod
-	preferSudo   connprofile.SudoMode
-	recorded     connprofile.SSHAuthMethod
-	recordedSudo connprofile.SudoMode
-	getErr       error
-}
-
-func (s *stubProfiles) Get(_ context.Context, _ uuid.UUID) (connprofile.Profile, error) {
-	if s.getErr != nil {
-		return connprofile.Profile{}, s.getErr
 	}
-	return connprofile.Profile{SSHAuthMethod: s.prefer, SudoMode: s.preferSudo}, nil
-}
-
-func (s *stubProfiles) RecordSSHAuth(_ context.Context, _ uuid.UUID, m connprofile.SSHAuthMethod) error {
-	s.mu.Lock()
-	s.recorded = m
-	s.mu.Unlock()
-	return nil
-}
-
-func (s *stubProfiles) RecordSudoMode(_ context.Context, _ uuid.UUID, m connprofile.SudoMode) error {
-	s.mu.Lock()
-	s.recordedSudo = m
-	s.mu.Unlock()
-	return nil
+	t.Run("system-ssh-connectivity/AC-18", scenario)
+	t.Run("system-ssh-connectivity/AC-19", scenario)
+	t.Run("system-ssh-connectivity/AC-21", scenario)
 }
 
 // @spec system-connection-profile
 // @ac AC-09
-// AC-09 (liveness half): when a profile store is wired, the probe leads
-// the dial with the host's recorded auth method and records the method
-// that authenticated. Without a store, no learning occurs.
-func TestPrivilegeProbe_AuthLearning(t *testing.T) {
-	t.Run("system-connection-profile/AC-09", func(t *testing.T) {
-		hostID := liveness.HostID(uuid.Must(uuid.NewV7()).String())
-		exec := &stubExec{outcomes: map[string]execResult{"sudo -n true": {code: 0}}}
-
-		profiles := &stubProfiles{prefer: connprofile.AuthPassword}
-		dialer := &stubDialer{exec: exec, observed: connprofile.AuthPassword}
-
-		probe := Probe(
-			stubResolver{cred: validCred()},
-			WithDialer(dialer),
-			WithProfiles(profiles),
-		)
-		if _, ok, err := probe(context.Background(), hostID, "192.0.2.1:22", 2*time.Second); !ok {
-			t.Fatalf("ok: want true, got false; err=%v", err)
-		}
-		if dialer.gotPrefer != connprofile.AuthPassword {
-			t.Errorf("lead-with: want dial prefer=password, got %q", dialer.gotPrefer)
-		}
-		if profiles.recorded != connprofile.AuthPassword {
-			t.Errorf("record: want recorded=password, got %q", profiles.recorded)
-		}
-	})
-
-	t.Run("no store: no learning", func(t *testing.T) {
-		hostID := liveness.HostID(uuid.Must(uuid.NewV7()).String())
-		exec := &stubExec{outcomes: map[string]execResult{"sudo -n true": {code: 0}}}
-		dialer := &stubDialer{exec: exec, observed: connprofile.AuthKey}
-
-		probe := Probe(stubResolver{cred: validCred()}, WithDialer(dialer))
-		if _, ok, _ := probe(context.Background(), hostID, "192.0.2.1:22", 2*time.Second); !ok {
-			t.Fatalf("ok: want true")
-		}
-		if dialer.gotPrefer != "" {
-			t.Errorf("no-store: want empty prefer, got %q", dialer.gotPrefer)
-		}
-	})
-}
-
-// @spec system-connection-profile
 // @ac AC-12
-// AC-12 (liveness sudo): the probe records the sudo mode it confirms via
-// the `true` sentinel, and on a host known to need a password it leads
-// with sudo -S, skipping the doomed sudo -n.
-func TestPrivilegeProbe_SudoModeLearning(t *testing.T) {
-	t.Run("system-connection-profile/AC-12", func(t *testing.T) {
-		hostID := liveness.HostID(uuid.Must(uuid.NewV7()).String())
-		// NOPASSWD host: sudo -n true succeeds → record nopasswd.
-		exec := &stubExec{outcomes: map[string]execResult{"sudo -n true": {code: 0}}}
-		profiles := &stubProfiles{}
-
-		probe := Probe(
-			stubResolver{cred: validCred()},
-			WithPolicyLoader(stubPolicy{cfg: systemconfig.SecurityConfig{AllowCredentialSudoPassword: true}}),
-			WithDialer(&stubDialer{exec: exec}),
-			WithProfiles(profiles),
-		)
-		if _, ok, err := probe(context.Background(), hostID, "192.0.2.1:22", 2*time.Second); !ok {
-			t.Fatalf("ok: want true, got false; err=%v", err)
+func TestPrivilegeProbeReturnsHintsForAtomicSave(t *testing.T) {
+	scenario := func(t *testing.T) {
+		f := readfixture.New(t, func(s gossh.Session) { _, _ = io.WriteString(s, ""); _ = s.Exit(0) })
+		ctx := context.Background()
+		origin, err := f.Process.Observations().CaptureObservation(ctx, credprotect.ObservationSelection{HostID: f.Host, Consumer: credprotect.ObservationScheduled})
+		if err != nil {
+			t.Fatal(err)
 		}
-		if profiles.recordedSudo != connprofile.SudoNopasswd {
-			t.Errorf("record: want sudo mode=nopasswd, got %q", profiles.recordedSudo)
+		budget, err := credprotect.NewReadBudget(ctx, time.Minute)
+		if err != nil {
+			t.Fatal(err)
 		}
-	})
-
-	t.Run("known password host leads with sudo -S", func(t *testing.T) {
-		hostID := liveness.HostID(uuid.Must(uuid.NewV7()).String())
-		// Only sudo -S succeeds; sudo -n is NOT seeded (would be exit 1).
-		exec := &stubExec{outcomes: map[string]execResult{"sudo -S -k -p '' true": {code: 0}}}
-		profiles := &stubProfiles{preferSudo: connprofile.SudoPassword}
-
-		probe := Probe(
-			stubResolver{cred: validCred()},
-			WithPolicyLoader(stubPolicy{cfg: systemconfig.SecurityConfig{AllowCredentialSudoPassword: true}}),
-			WithDialer(&stubDialer{exec: exec}),
-			WithProfiles(profiles),
-		)
-		if _, ok, err := probe(context.Background(), hostID, "192.0.2.1:22", 2*time.Second); !ok {
-			t.Fatalf("ok: want true, got false; err=%v", err)
+		defer budget.Close()
+		got := ProtectedProbe(f.Reads)(ctx, origin, budget, time.Second)
+		if got.Err != nil || got.Hints.SSHAuthMethod != connprofile.AuthPassword || got.Hints.SudoMode != connprofile.SudoNopasswd {
+			t.Fatal(got)
 		}
-		// Led with sudo -S: no sudo -n call recorded, and mode stays
-		// password (already known, no re-record needed).
-		for _, c := range exec.calls {
-			if c.cmd == "sudo -n true" {
-				t.Errorf("led with sudo -n on a known password host: %+v", exec.calls)
-			}
+		var count int
+		if err = f.Pool.QueryRow(ctx, `SELECT count(*) FROM host_connection_profile WHERE host_id=$1`, f.Host).Scan(&count); err != nil || count != 0 {
+			t.Fatal("probe wrote uncoordinated hint", count, err)
 		}
-		if profiles.recordedSudo != "" {
-			t.Errorf("re-record: want none (mode unchanged), got %q", profiles.recordedSudo)
-		}
-	})
+	}
+	t.Run("system-connection-profile/AC-09", scenario)
+	t.Run("system-connection-profile/AC-12", scenario)
 }

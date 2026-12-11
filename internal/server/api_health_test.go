@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/Hanalyx/openwatch/internal/kensa"
+	"github.com/Hanalyx/openwatch/internal/mutationresult"
 	"github.com/Hanalyx/openwatch/internal/perftest"
 )
 
@@ -158,8 +159,8 @@ func TestAPI_Health_NoAuditEmission(t *testing.T) {
 }
 
 // @ac AC-07
-// api-health/AC-07: when Kensa's remediation service did not start at boot,
-// health reports degraded readiness: still 200 (scans, reads and the UI
+// api-health/AC-07: when a code is recorded (serve's boot store check
+// records kensa_store_unavailable), health reports degraded readiness: still 200 (scans, reads and the UI
 // work), status "degraded", db_connected true. The anonymous body carries
 // no cause: not Kensa's text, not the store path, not even the code. With
 // nothing recorded the status stays healthy.
@@ -209,6 +210,48 @@ func TestAPI_Health_RemediationUnavailableIsDegraded(t *testing.T) {
 		srv.WithRemediationUnavailable("")
 		if st, _ := get(); st != "healthy" {
 			t.Errorf("cleared: status = %q, want healthy", st)
+		}
+	})
+}
+
+// @ac AC-07
+// api-health/AC-07, set while serving: serve's boot store check runs in the
+// background after the server is up, so the code is recorded while GetHealth
+// reads it. Under -race the write and the reads must not race, and once the
+// code is recorded every later answer is degraded.
+func TestAPI_Health_RemediationUnavailableSetWhileServing(t *testing.T) {
+	t.Run("api-health/AC-07", func(t *testing.T) {
+		url, _, srv := freshAPIServerWithHandles(t)
+		status := func() string {
+			t.Helper()
+			resp := doGet(t, url+"/api/v1/health")
+			defer resp.Body.Close()
+			var got struct {
+				Status string `json:"status"`
+			}
+			if err := json.NewDecoder(resp.Body).Decode(&got); err != nil {
+				t.Fatalf("decode: %v", err)
+			}
+			return got.Status
+		}
+		recorded := make(chan struct{})
+		go func() {
+			defer close(recorded)
+			for i := 0; i < 50; i++ {
+				srv.WithRemediationUnavailable("")
+			}
+			srv.WithRemediationUnavailable(mutationresult.RefusalKensaStoreUnavailable)
+		}()
+		for i := 0; i < 20; i++ {
+			if st := status(); st != "healthy" && st != "degraded" {
+				t.Fatalf("status = %q while the code was being recorded", st)
+			}
+		}
+		<-recorded
+		for i := 0; i < 3; i++ {
+			if st := status(); st != "degraded" {
+				t.Fatalf("status = %q after the code was recorded, want degraded", st)
+			}
 		}
 	})
 }

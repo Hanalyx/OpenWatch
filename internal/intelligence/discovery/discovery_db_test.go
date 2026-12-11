@@ -46,14 +46,12 @@ func claimCtx() context.Context {
 // SSH credential, and returns the host id + a usable credential.Service.
 func freshDBHost(t *testing.T) (*pgxpool.Pool, uuid.UUID, *credential.Service) {
 	t.Helper()
-	pool := dbtest.Pool(t)
+	pool := dbtest.FreshPool(t)
 	ctx := context.Background()
 	if err := secretkey.SetEphemeral(); err != nil {
 		t.Fatalf("SetEphemeral: %v", err)
 	}
-	// CASCADE — see scheduler/service_db_test.go for the rationale.
-	_, _ = pool.Exec(ctx, "TRUNCATE TABLE hosts CASCADE")
-	_, _ = pool.Exec(ctx, "TRUNCATE TABLE users CASCADE")
+	// FreshPool drops its owned clone instead of truncating retained state.
 
 	createdBy, _ := uuid.NewV7()
 	hash, _ := identity.HashPassword("seed-pw-12345-aa")
@@ -96,17 +94,10 @@ func freshDBHost(t *testing.T) (*pgxpool.Pool, uuid.UUID, *credential.Service) {
 // production.
 func TestDiscover_HappyPath_PersistsAndPublishes(t *testing.T) {
 	t.Run("system-host-discovery/AC-08", func(t *testing.T) {
-		pool, hostID, credSvc := freshDBHost(t)
-
-		stub := newStubSSHTransport()
-		stub.SeedAll()
-
-		emits := newAuditRecorder()
 		bus := newStubBus()
-		svc := NewService(pool, emits.Emit, bus).
-			WithHostLookup(PoolHostLookup{Pool: pool}).
-			WithCredentialService(credSvc).
-			WithSSHTransport(stub)
+		emits := newAuditRecorder()
+		fixture, svc, _ := discoveryFixture(t, emits.Emit, bus)
+		pool, hostID := fixture.Pool, fixture.Host
 
 		facts, err := svc.Discover(context.Background(), hostID, claimLease(t, pool, hostID))
 		if err != nil {

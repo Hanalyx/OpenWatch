@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -167,6 +168,67 @@ func TestComposeWithEvidenceKey_SignerIsTheReportedKey(t *testing.T) {
 					}
 				}
 			})
+		}
+	})
+}
+
+// @ac AC-05
+// KENSA_SIGNING_KEY is process-wide, so compositions never overlap: while one
+// runs, the variable holds what that composition set, and no other
+// composition is inside its compose function.
+func TestComposeHelpersDoNotOverlap(t *testing.T) {
+	t.Run("system-kensa-evidence-key/AC-05", func(t *testing.T) {
+		t.Setenv(KensaSigningKeyEnv, "")
+		dir := t.TempDir()
+		pubDir := filepath.Join(dir, "public")
+		k := newTestKey(t, dir, "active.key")
+		k.keep(t, pubDir)
+		var mu sync.Mutex
+		inside, overlap, drift := 0, 0, 0
+		hold := func(want func(string) bool) func() error {
+			return func() error {
+				mu.Lock()
+				inside++
+				if inside > 1 {
+					overlap++
+				}
+				mu.Unlock()
+				for range 50 {
+					if !want(os.Getenv(KensaSigningKeyEnv)) {
+						mu.Lock()
+						drift++
+						mu.Unlock()
+					}
+					runtime.Gosched()
+				}
+				mu.Lock()
+				inside--
+				mu.Unlock()
+				return nil
+			}
+		}
+		var wg sync.WaitGroup
+		for i := range 16 {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				if i%2 == 0 {
+					if e := ComposeWithoutSigningKey(hold(func(v string) bool { return v == "" })); e != nil {
+						t.Error(e)
+					}
+					return
+				}
+				if _, e := ComposeWithEvidenceKey(k.path, pubDir, hold(func(v string) bool { return v != "" })); e != nil {
+					t.Error(e)
+				}
+			}()
+		}
+		wg.Wait()
+		if overlap != 0 || drift != 0 {
+			t.Fatalf("compositions overlapped %d times and saw another's KENSA_SIGNING_KEY %d times", overlap, drift)
+		}
+		if got := os.Getenv(KensaSigningKeyEnv); got != "" {
+			t.Fatalf("KENSA_SIGNING_KEY = %q afterwards, want the earlier empty value", got)
 		}
 	})
 }

@@ -1,7 +1,7 @@
 spec:
   id: api-scans
   title: Scans API — durable scan history, evidence, and OSCAL export
-  version: "1.1.0"
+  version: "1.2.0"
   status: approved
   tier: 2
 
@@ -75,6 +75,11 @@ spec:
       type: technical
       enforcement: error
 
+    - id: C-08
+      description: "Scan detail may expose safe protected_read diagnostics with coverage and typed refusal. NULL is legacy unknown. Failed or unavailable is distinct from completed; no new raw command, credential or private owner details are exposed. Preserve RBAC and existing response fields."
+      type: technical
+      enforcement: error
+
   acceptance_criteria:
     - id: AC-01
       description: An anonymous request to a /api/v1/scans endpoint returns 401/403; a viewer session (which holds scan:read) returns 200.
@@ -108,3 +113,7 @@ spec:
       description: 'v1.1.0 — GET /scans/{id} for a scan whose host has a registered hostname returns ScanSummary.hostname = that hostname and ip_address = the host IP; for a host with an empty hostname, hostname is empty/absent and ip_address is still populated. The values are resolved from the hosts table (not the scan_runs row).'
       priority: high
       references_constraints: [C-07]
+    - id: AC-09
+      description: "Real scan detail shows failed/unavailable separately from completion and exposes only the safe summary. Legacy absence is unknown. RBAC and unchanged existing response fields are asserted."
+      priority: critical
+      references_constraints: [C-08]

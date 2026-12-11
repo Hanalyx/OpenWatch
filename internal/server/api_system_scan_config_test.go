@@ -21,6 +21,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Hanalyx/openwatch/internal/db/dbtest"
+
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -306,8 +308,7 @@ func TestAPI_FleetComplianceStates_LadderOrderAndCounts(t *testing.T) {
 		// Soft-deleted host with a schedule row: counts nowhere.
 		ghost := seedHostForIntel(t, pool)
 		seedScheduleRow(t, pool, ghost, "compliant", now.Add(time.Hour), false)
-		if _, err := pool.Exec(context.Background(),
-			`UPDATE hosts SET deleted_at = now() WHERE id = $1`, ghost); err != nil {
+		if _, err := dbtest.PolicyExec(context.Background(), pool, ghost, `UPDATE hosts SET deleted_at = now() WHERE id = $1`, ghost); err != nil {
 			t.Fatalf("soft-delete: %v", err)
 		}
 
@@ -375,8 +376,7 @@ func TestAPI_ScanSchedulePreview_ProjectionFigures(t *testing.T) {
 		// honors via the host_effective_maintenance view — not the dead
 		// host_compliance_schedule.maintenance_mode column. Due at +10m, so if
 		// it were NOT excluded it would win next_scan_at and fill bucket[0].
-		if _, err := pool.Exec(context.Background(),
-			`UPDATE hosts SET maintenance_mode = true WHERE id = $1`, maint); err != nil {
+		if _, err := dbtest.PolicyExec(context.Background(), pool, maint, `UPDATE hosts SET maintenance_mode = true WHERE id = $1`, maint); err != nil {
 			t.Fatalf("set host maintenance: %v", err)
 		}
 

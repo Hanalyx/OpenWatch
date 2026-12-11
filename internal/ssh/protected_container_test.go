@@ -196,7 +196,7 @@ func TestProtectedDial_ContainerFaillockTally(t *testing.T) {
 
 				// The operator enters P2: a new secret, verified once.
 				p2 := activePassword("ops", "P2")
-				cl, res, err := ProtectedDial(context.Background(), "127.0.0.1", c.port, p2, f.opts(p2, credprotect.KindVerification))
+				cl, res, err := fixtureProtectedDial(t, context.Background(), "127.0.0.1", c.port, p2, f.opts(p2, credprotect.KindVerification))
 				if err != nil {
 					t.Fatalf("verification of P2: %v (outcome %s)", err, res.Outcome)
 				}

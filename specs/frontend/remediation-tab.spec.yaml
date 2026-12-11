@@ -1,7 +1,7 @@
 spec:
   id: frontend-remediation-tab
   title: Host detail Remediation tab + per-rule request/apply affordance
-  version: "1.5.0"
+  version: "1.6.0"
   status: approved
   tier: 2
 
@@ -160,5 +160,15 @@ spec:
         is elided by construction and is explicitly not a secret scanner. A
         non-capturable step still renders its distinction, so "cannot capture"
         never reads as "nothing found".
+      priority: critical
+      references_constraints: [C-04]
+    - id: AC-12
+      description: >
+        An executed or staged row offers Roll back only when the server says
+        OpenWatch holds a protected record it can roll the change back from
+        (rollback_available). A change applied before protected remediation
+        still reads as Fixed, but in place of the button the row says
+        rollback is unavailable, so the operator is not offered an undo that
+        can only be refused.
       priority: critical
       references_constraints: [C-04]

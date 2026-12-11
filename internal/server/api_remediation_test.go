@@ -197,30 +197,15 @@ func TestAPI_Remediation_ExecuteFreeCore(t *testing.T) {
 			t.Fatalf("execute-before-approve status = %d, want 409", pre.StatusCode)
 		}
 
-		// The free-core request is already approved (auto). Execute it directly
-		// -> 202 Accepted, a remediation job enqueued.
+		// Grants remain free core. Production has no admitted mutation variant;
+		// the tagged positive test preserves enqueue/actor/duplicate assertions.
 		ex := doReq(t, asRole(t, "POST", execURL, auth.RoleSecurityAdmin, map[string]any{}))
-		var acc struct {
-			RequestID string `json:"request_id"`
-			JobID     string `json:"job_id"`
-			Status    string `json:"status"`
-		}
-		_ = json.NewDecoder(ex.Body).Decode(&acc)
 		ex.Body.Close()
-		if ex.StatusCode != http.StatusAccepted {
-			t.Fatalf("execute status = %d, want 202", ex.StatusCode)
+		if ex.StatusCode != http.StatusServiceUnavailable {
+			t.Fatalf("unavailable execute = %d, want 503", ex.StatusCode)
 		}
-		if acc.Status != "queued" || acc.JobID == "" {
-			t.Errorf("execute body = %+v, want queued + job_id", acc)
-		}
-		if n := countRemediationJobs(t, pool); n != 1 {
-			t.Errorf("enqueued remediation jobs = %d, want 1", n)
-		}
-		// api-remediation/AC-17: the job carries the caller, signed, so the
-		// worker's terminal audit event names the same user as the intent.
-		if got := queuedRemediationActor(t, pool); got != roleUserIDs[auth.RoleSecurityAdmin].String() {
-			t.Errorf("queued job actor_id = %q, want the executing user %s",
-				got, roleUserIDs[auth.RoleSecurityAdmin])
+		if n := countRemediationJobs(t, pool); n != 0 {
+			t.Errorf("unsupported mutation enqueued %d jobs", n)
 		}
 
 		// rollback on a not-executed request -> 409 (still approved/executing).
@@ -248,35 +233,40 @@ func TestAPI_Remediation_ExecuteFreeCore(t *testing.T) {
 // Found by running the release verification against a real immutable-audit host
 // (auditctl `enabled 2`), where the Roll back button the UI offers on a staged
 // remediation failed and stranded the change on the host.
+//
+// Restated for the rollback floor (AC-38): a staged request that no protected
+// apply recorded passes the precondition and is then refused with the
+// permanent 409 remediation.rollback_unavailable, so this test tells the two
+// apart by code. A literal executed comparison answers remediation.wrong_state
+// instead. The protected staged request that reaches the support gate (503
+// unbound, 202 bound) is TestAPIRollbackStagedReachesGate, which needs the
+// protected apply fixture.
 func TestAPI_Remediation_RollbackAcceptsStaged(t *testing.T) {
 	t.Run("api-remediation/AC-09", func(t *testing.T) {
 		url, pool := freshAPIServer(t)
 		hostID := seedHostForIntel(t, pool)
-		base := url + "/api/v1/remediation/requests"
 
-		// A staged request: the persist layer is written and the host HAS
-		// changed, so the change is reversible and rollback must be reachable.
-		stagedID := seedRemediationInStatus(t, pool, hostID,
-			roleUserIDs[auth.RoleOpsLead], "rule-staged", "staged")
-		rb := doReq(t, asRole(t, "POST", base+"/"+stagedID.String()+":rollback",
-			auth.RoleSecurityAdmin, map[string]any{}))
-		rb.Body.Close()
-		if rb.StatusCode != http.StatusAccepted {
-			t.Errorf("rollback of a staged request = %d, want 202; the handler "+
-				"must use Status.RollbackEligible, not a literal StatusExecuted "+
-				"comparison", rb.StatusCode)
+		// Staged, with no protected record: past the precondition, then the
+		// floor. Before the floor this answered the 503 support gate.
+		for _, seed := range []struct {
+			name string
+			id   uuid.UUID
+		}{
+			{"staged with no journal row", seedRemediationInStatus(t, pool, hostID, roleUserIDs[auth.RoleOpsLead], "rule-staged", "staged")},
+			{"staged with a pre-protection journal row", seedPreProtectionRemediation(t, pool, hostID, "rule-staged-pre", "staged")},
+		} {
+			code, env := postRollbackError(t, url, seed.id)
+			wantRollbackUnavailable(t, seed.name, code, env)
 		}
 
 		// The negative direction still holds: an outcome that mutated nothing
-		// has nothing to reverse.
+		// has nothing to reverse, and says so with its own code.
 		for _, st := range []string{"not_applied", "reverted", "failed"} {
 			id := seedRemediationInStatus(t, pool, hostID,
 				roleUserIDs[auth.RoleOpsLead], "rule-"+st, st)
-			r := doReq(t, asRole(t, "POST", base+"/"+id.String()+":rollback",
-				auth.RoleSecurityAdmin, map[string]any{}))
-			r.Body.Close()
-			if r.StatusCode != http.StatusConflict {
-				t.Errorf("rollback of a %s request = %d, want 409", st, r.StatusCode)
+			code, env := postRollbackError(t, url, id)
+			if code != http.StatusConflict || env["code"] != "remediation.wrong_state" {
+				t.Errorf("rollback of a %s request = %d %v, want 409 remediation.wrong_state", st, code, env["code"])
 			}
 		}
 	})
@@ -311,18 +301,6 @@ func seedPendingRemediation(t *testing.T, pool *pgxpool.Pool, hostID, requestedB
 		t.Fatalf("seed pending remediation: %v", err)
 	}
 	return id
-}
-
-// queuedRemediationActor reads actor_id from the newest remediation job body.
-func queuedRemediationActor(t *testing.T, pool *pgxpool.Pool) string {
-	t.Helper()
-	var actor string
-	if err := pool.QueryRow(context.Background(),
-		`SELECT coalesce(payload->>'actor_id', '') FROM job_queue
-		  WHERE job_type = 'remediation' ORDER BY created_at DESC LIMIT 1`).Scan(&actor); err != nil {
-		t.Fatalf("read remediation job actor: %v", err)
-	}
-	return actor
 }
 
 // countRemediationJobs counts pending remediation jobs on the queue.

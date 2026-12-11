@@ -1,3 +1,5 @@
+//go:build openwatch_adapter_fixture
+
 // @spec system-credential-protection
 
 package credprotect
@@ -39,7 +41,7 @@ func TestFence_ReadsTheCredentialUnderItsLock(t *testing.T) {
 				}
 				return Current{Active: true, Secret: pw(1)}, nil
 			}
-			if err := f.store.Fence(ctx, sub.ID, read); err != nil {
+			if err := f.store.Fence(ctx, sub.ID, FenceSSHPassword, read); err != nil {
 				t.Fatalf("fence: %v", err)
 			}
 			select {
@@ -60,7 +62,7 @@ func TestFence_ReadsTheCredentialUnderItsLock(t *testing.T) {
 			if _, err := f.pool.Exec(ctx, `UPDATE credentials SET is_active = false WHERE id = $1`, c); err != nil {
 				t.Fatal(err)
 			}
-			f.wantRefused(f.store.Fence(ctx, sub.ID, fresh(Current{Active: true, Secret: pw(1)})), ErrFenceRefused)
+			f.wantRefused(f.store.Fence(ctx, sub.ID, FenceSSHPassword, fresh(Current{Active: true, Secret: pw(1)})), ErrFenceRefused)
 		})
 
 		t.Run("a read that fails refuses", func(t *testing.T) {
@@ -70,7 +72,7 @@ func TestFence_ReadsTheCredentialUnderItsLock(t *testing.T) {
 			sub := f.reserve(c, h, pw(1), KindOrdinary)
 			down := errors.New("store down")
 			read := func(context.Context, Reader) (Current, error) { return Current{}, down }
-			err := f.store.Fence(ctx, sub.ID, read)
+			err := f.store.Fence(ctx, sub.ID, FenceSSHPassword, read)
 			f.wantRefused(err, ErrFenceRefused)
 			if !errors.Is(err, down) {
 				t.Fatalf("the refusal does not carry the read's error: %v", err)
@@ -97,7 +99,7 @@ func TestFence_TakesNoSecondConnection(t *testing.T) {
 					t.Fatal(err)
 				}
 				defer pool.Close()
-				store := New(pool, WithClock(f.clock), WithProcesses(f.procs))
+				store := fixtureView(New(pool, WithClock(f.clock), WithProcesses(f.procs)), f)
 				creds := make([]uuid.UUID, n)
 				subs := make([]Submission, n)
 				for i := range n {
@@ -113,7 +115,7 @@ func TestFence_TakesNoSecondConnection(t *testing.T) {
 				results := make(chan error, n)
 				for i := range n {
 					go func() {
-						results <- store.Fence(ctx, subs[i].ID, func(ctx context.Context, db Reader) (Current, error) {
+						results <- store.Fence(ctx, subs[i].ID, FenceSSHPassword, func(ctx context.Context, db Reader) (Current, error) {
 							entered <- struct{}{}
 							select {
 							case <-release:

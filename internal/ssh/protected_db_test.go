@@ -27,25 +27,25 @@ import (
 	"github.com/Hanalyx/openwatch/internal/secretkey"
 )
 
-// protectedFixture is a store, a loaded keyring, and one credential and
-// host seeded for them. The stored ciphertext is a placeholder: the dial
-// takes the credential from the caller, and Current from the test.
+// protectedFixture holds a store, a loaded keyring and encrypted credentials.
+// Test adapters prepare values through the store before transport.
 type protectedFixture struct {
-	pool    *pgxpool.Pool
-	store   *credprotect.Store
-	keyring fingerprint.Keyring
-	credID  uuid.UUID
-	hostID  uuid.UUID
+	pool     *pgxpool.Pool
+	mu       sync.Mutex
+	prepared map[string]credprotect.PreparedAuthentication
+	userID   uuid.UUID
+	store    *credprotect.Store
+	keyring  fingerprint.Keyring
+	credID   uuid.UUID
+	hostID   uuid.UUID
+	owner    credprotect.Owner
 }
 
 func newProtectedFixture(t *testing.T, username string) *protectedFixture {
 	t.Helper()
-	pool := dbtest.Pool(t)
+	pool := dbtest.FreshPool(t)
 	ctx := context.Background()
 	for _, q := range []string{
-		`TRUNCATE credprotect_verified_secrets, credprotect_verification_requests, credprotect_recoveries,
-		          credprotect_submissions, credprotect_restrictions, credprotect_credential_classes,
-		          credprotect_directory_bindings, credprotect_directory_resolutions, credprotect_identities CASCADE`,
 		`TRUNCATE credprotect_fingerprint_keys`,
 		`DELETE FROM credprotect_keyring`,
 		`INSERT INTO credprotect_keyring (singleton) VALUES (true)`,
@@ -62,6 +62,9 @@ func newProtectedFixture(t *testing.T, username string) *protectedFixture {
 	if err := os.WriteFile(path, raw, 0o600); err != nil {
 		t.Fatal(err)
 	}
+	if err := secretkey.LoadFromFile(path); err != nil {
+		t.Fatal(err)
+	}
 	dek, err := secretkey.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
@@ -72,7 +75,17 @@ func newProtectedFixture(t *testing.T, username string) *protectedFixture {
 	}
 	f := &protectedFixture{pool: pool, store: credprotect.New(pool), keyring: kr,
 		credID: uuid.Must(uuid.NewV7()), hostID: uuid.Must(uuid.NewV7())}
+	f.owner, err = f.store.RegisterOwner(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
 	user := uuid.Must(uuid.NewV7())
+	f.userID = user
+	f.prepared = make(map[string]credprotect.PreparedAuthentication)
+	enc, err := dek.Encrypt([]byte("P1"))
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, q := range []struct {
 		sql  string
 		args []any
@@ -83,8 +96,8 @@ func newProtectedFixture(t *testing.T, username string) *protectedFixture {
 			[]any{f.hostID, "host-" + f.hostID.String(), user}},
 		{`INSERT INTO credentials (id, scope, scope_id, name, username, auth_method,
 		                           encrypted_password, is_default, is_active, created_by)
-		  VALUES ($1, 'system', NULL, $2, $3, 'password', '\x01'::bytea, false, true, $4)`,
-			[]any{f.credID, "cred-" + f.credID.String(), username, user}},
+		  VALUES ($1, 'system', NULL, $2, $3, 'password', $5, false, true, $4)`,
+			[]any{f.credID, "cred-" + f.credID.String(), username, user, enc}},
 	} {
 		if _, err := pool.Exec(ctx, q.sql, q.args...); err != nil {
 			t.Fatalf("seed: %v", err)
@@ -93,11 +106,11 @@ func newProtectedFixture(t *testing.T, username string) *protectedFixture {
 	return f
 }
 
-func (f *protectedFixture) opts(stored *credential.Credential, kind credprotect.Kind) ProtectedOptions {
-	return ProtectedOptions{
+func (f *protectedFixture) opts(stored *credential.Credential, kind credprotect.Kind) fixtureProtectedOptions {
+	return fixtureProtectedOptions{
 		Mode: ModeTOFU, Timeout: 5 * time.Second,
-		Protection: f.store, CredentialID: f.credID, HostID: f.hostID,
-		Secret: SecretKindPassword, Keyring: f.keyring, Kind: kind,
+		Protection: legacySudoProtocolProtection{f.store}, Fixture: f, CredentialID: f.credID, HostID: f.hostID,
+		Secret: SecretKindPassword, Keyring: f.keyring, Kind: kind, Owner: f.owner,
 		Current: func(context.Context, credprotect.Reader) (*credential.Credential, error) {
 			c := *stored
 			return &c, nil
@@ -107,8 +120,20 @@ func (f *protectedFixture) opts(stored *credential.Credential, kind credprotect.
 
 func (f *protectedFixture) mode(t *testing.T, pw string) credprotect.Mode {
 	t.Helper()
-	st, err := f.store.Status(context.Background(), f.credID, f.hostID,
-		credprotect.PasswordSecret(f.keyring, "ops", pw))
+	ctx := context.Background()
+	id, err := credential.NewService(f.pool).NewCredential(ctx, credential.NewParams{Scope: credential.ScopeSystem, Name: "observer-" + uuid.NewString(), Username: "ops", AuthMethod: credential.AuthPassword, Password: pw, CreatedBy: f.userID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, err := f.store.PrepareAccount(ctx, f.hostID, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := f.store.PrepareAuthentication(ctx, a, credprotect.SecretPassword, &f.keyring)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := f.store.Status(ctx, p)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -190,34 +215,37 @@ func TestProtectedDial_BoundsWhatTheHostReceives(t *testing.T) {
 		})
 
 		t.Run("a fence refusal sends nothing and changes nothing", func(t *testing.T) {
-			f := newProtectedFixture(t, "ops")
-			p1 := activePassword("ops", "P1")
-			host, port, got := startCountingServer(t, countingServer{password: "P1", offerPassword: true})
-			if _, err := protectedDial(t, host, port, p1, f.opts(p1, credprotect.KindVerification)); err != nil {
-				t.Fatalf("verification: %v", err)
-			}
-			for name, stored := range map[string]*credential.Credential{
-				"deactivated":           {Username: "ops", Password: "P1"},
-				"edited to a new value": activePassword("ops", "P2"),
-			} {
-				before := got.secretBearing()
-				_, err := protectedDial(t, host, port, p1, f.opts(stored, credprotect.KindOrdinary))
-				if !errors.Is(err, credprotect.ErrFenceRefused) {
-					t.Fatalf("%s: %v, want ErrFenceRefused", name, err)
-				}
-				if n := got.secretBearing() - before; n != 0 {
-					t.Fatalf("%s: the host received %d secret-bearing requests", name, n)
-				}
-				if m := f.mode(t, "P1"); m != credprotect.ModeActive {
-					t.Fatalf("%s: mode %s after a refusal, want ACTIVE unchanged", name, m)
-				}
-			}
-			var open int
-			if err := f.pool.QueryRow(ctx, `SELECT count(*) FROM credprotect_submissions WHERE slot_held`).Scan(&open); err != nil {
-				t.Fatal(err)
-			}
-			if open != 0 {
-				t.Fatalf("%d submissions still hold a slot", open)
+			for _, which := range []string{"deactivated", "edited to a new value"} {
+				t.Run(which, func(t *testing.T) {
+					f := newProtectedFixture(t, "ops")
+					p1 := activePassword("ops", "P1")
+					host, port, got := startCountingServer(t, countingServer{password: "P1", offerPassword: true})
+					if _, err := protectedDial(t, host, port, p1, f.opts(p1, credprotect.KindVerification)); err != nil {
+						t.Fatal(err)
+					}
+					before := got.secretBearing()
+					opts := f.opts(p1, credprotect.KindOrdinary)
+					opts.Protection = &editBeforeFence{Store: f.store, edit: func(ctx context.Context) error {
+						svc := credential.NewService(f.pool)
+						if which == "deactivated" {
+							return svc.SoftDelete(ctx, f.credID)
+						}
+						password := "P2"
+						_, err := svc.Update(ctx, credential.UpdateParams{ID: f.credID, Password: &password})
+						return err
+					}}
+					_, err := protectedDial(t, host, port, p1, opts)
+					if !errors.Is(err, credprotect.ErrFenceRefused) {
+						t.Fatalf("%s: %v", which, err)
+					}
+					if got.secretBearing() != before || f.mode(t, "P1") != credprotect.ModeActive {
+						t.Fatal("fence refusal sent a secret or changed protection")
+					}
+					var open int
+					if err := f.pool.QueryRow(ctx, `SELECT count(*) FROM credprotect_submissions WHERE slot_held`).Scan(&open); err != nil || open != 0 {
+						t.Fatalf("open slots=%d: %v", open, err)
+					}
+				})
 			}
 		})
 	})
@@ -232,12 +260,13 @@ type editBeforeFence struct {
 	edited bool
 }
 
-func (p *editBeforeFence) Fence(ctx context.Context, id uuid.UUID, read func(context.Context, credprotect.Reader) (credprotect.Current, error)) error {
+func (p *editBeforeFence) Fence(ctx context.Context, id uuid.UUID, stage credprotect.FenceStage,
+	auth credprotect.PreparedAuthentication) error {
 	if err := p.edit(ctx); err != nil {
 		return err
 	}
 	p.edited = true
-	return p.Store.Fence(ctx, id, read)
+	return p.Store.Fence(ctx, id, stage, auth)
 }
 
 // @ac AC-33

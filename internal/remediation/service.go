@@ -30,10 +30,14 @@ func NewService(pool *pgxpool.Pool, emit EmitFunc) *Service {
 	return &Service{pool: pool, emit: emit}
 }
 
-const selectCols = `id, host_id, rule_id, status, requested_by, reviewed_by,
+const baseCols = `id, host_id, rule_id, status, requested_by, reviewed_by,
 	COALESCE(review_note, ''), scan_run_id, COALESCE(mechanism, ''),
 	reboot_required, transactional, projected_cis, projected_stig, projected_nist,
 	requested_at, reviewed_at`
+
+// selectCols is read with scanRequest after an INSERT or UPDATE of
+// remediation_requests, whose RETURNING names the table itself.
+var selectCols = baseCols + ", protected_mutation, " + RollbackAvailableSQL("remediation_requests")
 
 // listCols adds the joined hostname for the list query. Aliased "e." since the
 // list query joins hosts as h.
@@ -46,30 +50,36 @@ const listCols = `e.id, e.host_id, COALESCE(h.hostname, ''), e.rule_id, e.status
 func scanRequest(row pgx.Row) (Request, error) {
 	var rq Request
 	var status string
+	var summary []byte
 	if err := row.Scan(&rq.ID, &rq.HostID, &rq.RuleID, &status, &rq.RequestedBy,
 		&rq.ReviewedBy, &rq.ReviewNote, &rq.ScanRunID, &rq.Mechanism,
 		&rq.RebootRequired, &rq.Transactional,
 		&rq.Projected.CIS, &rq.Projected.STIG, &rq.Projected.NIST,
-		&rq.RequestedAt, &rq.ReviewedAt); err != nil {
+		&rq.RequestedAt, &rq.ReviewedAt, &summary, &rq.RollbackAvailable); err != nil {
 		return Request{}, err
 	}
 	rq.Status = Status(status)
-	return rq, nil
+	var err error
+	rq.ProtectedMutation, err = parseMutationSummary(summary)
+	return rq, err
 }
 
 // scanListRequest scans a list row (listCols), including hostname.
 func scanListRequest(row pgx.Row) (Request, error) {
 	var rq Request
 	var status string
+	var summary []byte
 	if err := row.Scan(&rq.ID, &rq.HostID, &rq.HostName, &rq.RuleID, &status,
 		&rq.RequestedBy, &rq.ReviewedBy, &rq.ReviewNote, &rq.ScanRunID, &rq.Mechanism,
 		&rq.RebootRequired, &rq.Transactional,
 		&rq.Projected.CIS, &rq.Projected.STIG, &rq.Projected.NIST,
-		&rq.RequestedAt, &rq.ReviewedAt); err != nil {
+		&rq.RequestedAt, &rq.ReviewedAt, &summary, &rq.RollbackAvailable); err != nil {
 		return Request{}, err
 	}
 	rq.Status = Status(status)
-	return rq, nil
+	var err error
+	rq.ProtectedMutation, err = parseMutationSummary(summary)
+	return rq, err
 }
 
 // Request submits a new remediation request (status 'pending_approval'),
@@ -206,7 +216,7 @@ func (s *Service) review(ctx context.Context, id, reviewedBy uuid.UUID, note str
 
 // Get returns a single remediation request by id, or ErrNotFound.
 func (s *Service) Get(ctx context.Context, id uuid.UUID) (Request, error) {
-	row := s.pool.QueryRow(ctx, `SELECT `+selectCols+`
+	row := s.pool.QueryRow(ctx, `SELECT `+baseCols+","+mutationSummarySQL("remediation_requests")+","+RollbackAvailableSQL("remediation_requests")+`
 		FROM remediation_requests WHERE id = $1`, id)
 	rq, err := scanRequest(row)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -233,7 +243,7 @@ func (s *Service) ListRequests(ctx context.Context, f ListFilter) ([]Request, er
 	if limit <= 0 || limit > 500 {
 		limit = 200
 	}
-	q := `SELECT ` + listCols + ` FROM remediation_requests e
+	q := `SELECT ` + listCols + "," + mutationSummarySQL("e") + "," + RollbackAvailableSQL("e") + ` FROM remediation_requests e
 		JOIN hosts h ON h.id = e.host_id AND h.deleted_at IS NULL WHERE 1 = 1`
 	args := []any{}
 	if f.Status != "" {

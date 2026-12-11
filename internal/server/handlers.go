@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/Hanalyx/openwatch/internal/activity"
@@ -16,6 +17,7 @@ import (
 	"github.com/Hanalyx/openwatch/internal/authpolicy"
 	"github.com/Hanalyx/openwatch/internal/correlation"
 	"github.com/Hanalyx/openwatch/internal/credential"
+	"github.com/Hanalyx/openwatch/internal/credprotect"
 	"github.com/Hanalyx/openwatch/internal/eventbus"
 	"github.com/Hanalyx/openwatch/internal/exception"
 	"github.com/Hanalyx/openwatch/internal/fleetrollup"
@@ -29,6 +31,7 @@ import (
 	"github.com/Hanalyx/openwatch/internal/notification"
 	"github.com/Hanalyx/openwatch/internal/notifyfeed"
 	"github.com/Hanalyx/openwatch/internal/policy"
+	"github.com/Hanalyx/openwatch/internal/protectedmutation"
 	"github.com/Hanalyx/openwatch/internal/queue"
 	"github.com/Hanalyx/openwatch/internal/remediation"
 	"github.com/Hanalyx/openwatch/internal/report"
@@ -52,6 +55,7 @@ import (
 // packages (audit). The handler's job is request/response shaping and
 // orchestration, nothing more.
 type handlers struct {
+	protection *credprotect.Process
 	// serializer is the transaction source for the interactive credential
 	// paths. nil means "use pool", which is what production does. Tests
 	// substitute it to reach C-37's unknown-commit branch, which no SQL
@@ -111,19 +115,17 @@ type handlers struct {
 	// projected lift). Set via (*Server).WithRemediation; nil makes the
 	// remediation endpoints 503. Spec api-remediation.
 	remediationSvc *remediation.Service
+	mutationStore  *protectedmutation.Store
 	// remediationPlan previews what a fix would do, without changing the host.
 	// Nil when the Kensa rule corpus is unavailable, which makes the plan
 	// endpoint 503 rather than pretending the preview is empty. Spec
 	// api-remediation.
 	remediationPlan kensa.PlanFunc
-	// remediationPlanUnavailable is the stable code for why remediationPlan
-	// is nil (system-kensa-evidence-key C-04), or "" when nothing was
-	// recorded.
-	remediationPlanUnavailable string
-	// remediationUnavailable is the stable code for why Kensa's remediation
-	// service did not start at boot, or "". Set once before serving; read by
-	// GetHealth. Spec api-health AC-07.
-	remediationUnavailable string
+	readCoordinator *kensa.ReadCoordinator
+	// remediationUnavailable holds the stable code for why Kensa's
+	// remediation cannot run, or "". serve's boot store check sets it in the
+	// background while GetHealth reads it. Spec api-health AC-07.
+	remediationUnavailable atomic.Pointer[string]
 
 	// Host group service (sites + OS categories). Set via
 	// (*Server).WithGroups; nil makes the group endpoints 503.
@@ -212,13 +214,18 @@ func (h *handlers) GetHealth(w http.ResponseWriter, r *http.Request) {
 			"database is not reachable", true)
 		return
 	}
+	if h.protection == nil || !h.protection.Status().Available {
+		writeError(w, http.StatusServiceUnavailable, "server.unavailable", "server",
+			"credential protection is unavailable", true)
+		return
+	}
 
 	// Degraded, not 503: scans, reads and the UI still work, so the service
 	// stays in rotation, but a probe can see that remediation cannot run. The
 	// cause stays in the boot log; this body is anonymous. Spec api-health
 	// AC-07.
 	status := api.HealthResponseStatusHealthy
-	if h.remediationUnavailable != "" {
+	if code := h.remediationUnavailable.Load(); code != nil && *code != "" {
 		status = api.HealthResponseStatusDegraded
 	}
 	writeJSON(w, http.StatusOK, api.HealthResponse{

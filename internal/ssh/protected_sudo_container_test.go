@@ -34,9 +34,9 @@ func sudoContainerClient(t *testing.T, c *sshdContainer) *cryptossh.Client {
 	t.Cleanup(func() { _ = client.Close() })
 	return client
 }
-func sudoRealOptions(f *protectedFixture, cred *credential.Credential, command string, mode ProtectedSudoMode) ProtectedSudoOptions {
+func sudoRealOptions(f *protectedFixture, cred *credential.Credential, command string, mode ProtectedSudoMode) fixtureProtectedSudoOptions {
 	auth := f.opts(cred, credprotect.KindOrdinary)
-	return ProtectedSudoOptions{Mode: mode, Auth: auth, Timeout: 15 * time.Second,
+	return fixtureProtectedSudoOptions{Mode: mode, Auth: auth, Timeout: 15 * time.Second,
 		Profile: &ValidatedSudoProfile{HostID: f.hostID, Username: cred.Username, Command: command,
 			EvidenceID: "rocky9-sudo-single-try-fixture", ExpiresAt: time.Now().Add(time.Hour), PasswordTries: 1, MaxPAMFailures: 1, InvokingUser: true}}
 }
@@ -54,7 +54,7 @@ func TestProtectedSudo_ContainerPAMAndRecovery(t *testing.T) {
 		for i := range n {
 			clients[i] = sudoContainerClient(t, c)
 		}
-		res, err := ProtectedSudo(context.Background(), clients[0], p1, "", sudoRealOptions(f, p1, "", SudoVerifyPassword))
+		res, err := fixtureProtectedSudo(t, context.Background(), clients[0], p1, "", sudoRealOptions(f, p1, "", SudoVerifyPassword))
 		if err != nil || res.Attempt.Outcome != credprotect.OutcomeVerified {
 			t.Fatalf("verify: outcome=%s err=%v", res.Attempt.Outcome, err)
 		}
@@ -71,7 +71,7 @@ func TestProtectedSudo_ContainerPAMAndRecovery(t *testing.T) {
 			go func() {
 				defer wg.Done()
 				<-start
-				results[i], errs[i] = ProtectedSudo(context.Background(), clients[i], p1, "true", sudoRealOptions(f, p1, "true", SudoPasswordOnly))
+				results[i], errs[i] = fixtureProtectedSudo(t, context.Background(), clients[i], p1, "true", sudoRealOptions(f, p1, "true", SudoPasswordOnly))
 			}()
 		}
 		close(start)
@@ -92,7 +92,7 @@ func TestProtectedSudo_ContainerPAMAndRecovery(t *testing.T) {
 			t.Fatalf("submissions=%d failures=%d mode=%s", submitted, c.failures(), f.mode(t, "P1"))
 		}
 		for range 5 {
-			_, err := ProtectedSudo(context.Background(), clients[0], p1, "true", sudoRealOptions(f, p1, "true", SudoPasswordOnly))
+			_, err := fixtureProtectedSudo(t, context.Background(), clients[0], p1, "true", sudoRealOptions(f, p1, "true", SudoPasswordOnly))
 			if !errors.Is(err, ErrProtected) {
 				t.Fatalf("later attempt: %v", err)
 			}
@@ -101,7 +101,7 @@ func TestProtectedSudo_ContainerPAMAndRecovery(t *testing.T) {
 			t.Fatal("later attempts reached PAM")
 		}
 		p2 := activePassword("ops", "P2")
-		res, err = ProtectedSudo(context.Background(), clients[0], p2, "", sudoRealOptions(f, p2, "", SudoVerifyPassword))
+		res, err = fixtureProtectedSudo(t, context.Background(), clients[0], p2, "", sudoRealOptions(f, p2, "", SudoVerifyPassword))
 		if err != nil || res.Attempt.Outcome != credprotect.OutcomeVerified || f.mode(t, "P2") != credprotect.ModeActive {
 			t.Fatalf("new password: outcome=%s err=%v", res.Attempt.Outcome, err)
 		}
@@ -118,7 +118,7 @@ func TestProtectedSudo_ContainerCacheAndExecution(t *testing.T) {
 			client := sudoContainerClient(t, c)
 			f := newProtectedFixture(t, "ops")
 			wrong := activePassword("ops", "not-the-password")
-			res, err := ProtectedSudo(context.Background(), client, wrong, "", sudoRealOptions(f, wrong, "", SudoVerifyPassword))
+			res, err := fixtureProtectedSudo(t, context.Background(), client, wrong, "", sudoRealOptions(f, wrong, "", SudoVerifyPassword))
 			if err != nil || res.Submitted || res.PromptSeen || res.Attempt.Outcome != credprotect.OutcomeNotSubmitted {
 				t.Fatalf("res=%+v err=%v", res, err)
 			}
@@ -127,12 +127,12 @@ func TestProtectedSudo_ContainerCacheAndExecution(t *testing.T) {
 			}
 			// A command's error text must never cause a second execution.
 			command := `n=$(cat /tmp/ow-counter 2>/dev/null || echo 0); echo $((n+1)) >/tmp/ow-counter; printf 'a password is required\n' >&2; exit 1`
-			res, err = ProtectedSudo(context.Background(), client, wrong, command, sudoRealOptions(f, wrong, command, SudoReadOnlyFallback))
+			res, err = fixtureProtectedSudo(t, context.Background(), client, wrong, command, sudoRealOptions(f, wrong, command, SudoReadOnlyFallback))
 			if err == nil || !res.CommandStarted || res.Attempt.Reserved || strings.TrimSpace(c.exec("cat", "/tmp/ow-counter")) != "1" {
 				t.Fatalf("replayed command: res=%+v err=%v", res, err)
 			}
 			command = `printf '%s' "a'b"`
-			res, err = ProtectedSudo(context.Background(), client, nil, command, ProtectedSudoOptions{Mode: SudoCachedOnly})
+			res, err = fixtureProtectedSudo(t, context.Background(), client, nil, command, fixtureProtectedSudoOptions{Mode: SudoCachedOnly})
 			if err != nil || string(res.Stdout) != "a'b" {
 				t.Fatalf("quoting: out=%q err=%v", res.Stdout, err)
 			}
@@ -157,11 +157,11 @@ func TestProtectedSudo_ContainerCacheAndExecution(t *testing.T) {
 				t.Fatal(err)
 			}
 			wrong := activePassword("ops", "not-the-password")
-			res, err := ProtectedSudo(context.Background(), client, wrong, "true", ProtectedSudoOptions{Mode: SudoCachedOnly})
+			res, err := fixtureProtectedSudo(t, context.Background(), client, wrong, "true", fixtureProtectedSudoOptions{Mode: SudoCachedOnly, Auth: f.opts(wrong, credprotect.KindOrdinary)})
 			if err != nil || !res.CommandStarted || res.Submitted {
 				t.Fatalf("cache: res=%+v err=%v", res, err)
 			}
-			res, err = ProtectedSudo(context.Background(), client, wrong, "", sudoRealOptions(f, wrong, "", SudoVerifyPassword))
+			res, err = fixtureProtectedSudo(t, context.Background(), client, wrong, "", sudoRealOptions(f, wrong, "", SudoVerifyPassword))
 			if err == nil || !res.PromptSeen || !res.Submitted || res.Attempt.Outcome != credprotect.OutcomeUnsuccessful || c.failures() != 1 {
 				t.Fatalf("fresh: outcome=%s tally=%d err=%v", res.Attempt.Outcome, c.failures(), err)
 			}
@@ -174,7 +174,7 @@ func TestProtectedSudo_ContainerCacheAndExecution(t *testing.T) {
 			f := newProtectedFixture(t, "ops")
 			p1 := activePassword("ops", "P1")
 			c.exec("sh", "-c", "printf '\\naccount requisite pam_deny.so\\n' >> /etc/pam.d/sudo")
-			res, err := ProtectedSudo(context.Background(), client, p1, "", sudoRealOptions(f, p1, "", SudoVerifyPassword))
+			res, err := fixtureProtectedSudo(t, context.Background(), client, p1, "", sudoRealOptions(f, p1, "", SudoVerifyPassword))
 			if err == nil || !res.PromptSeen || !res.Submitted || res.Attempt.Outcome != credprotect.OutcomeUnsuccessful {
 				t.Fatalf("policy denial: outcome=%s submitted=%v prompt=%v err=%v", res.Attempt.Outcome, res.Submitted, res.PromptSeen, err)
 			}
@@ -191,7 +191,7 @@ func TestProtectedSudo_ContainerCacheAndExecution(t *testing.T) {
 			wrong := activePassword("ops", "not-the-password")
 			o := sudoRealOptions(f, wrong, "", SudoVerifyPassword)
 			o.Profile = nil
-			res, err := ProtectedSudo(context.Background(), client, wrong, "", o)
+			res, err := fixtureProtectedSudo(t, context.Background(), client, wrong, "", o)
 			if !errors.Is(err, ErrSudoProfile) || res.Attempt.Reserved || c.failures() != 0 {
 				t.Fatalf("unknown profile: err=%v tally=%d", err, c.failures())
 			}
@@ -234,7 +234,7 @@ func TestProtectedSudo_PrelaunchFenceSeesStoredEdits(t *testing.T) {
 				}
 				opts := sudoRealOptions(f, p1, "", SudoVerifyPassword)
 				opts.Auth.Current = current
-				res, err := ProtectedSudo(ctx, sudoContainerClient(t, c), p1, "", opts)
+				res, err := fixtureProtectedSudo(t, ctx, sudoContainerClient(t, c), p1, "", opts)
 				if err != nil || res.Attempt.Outcome != credprotect.OutcomeVerified {
 					t.Fatalf("verification: %+v %v", res, err)
 				}
@@ -252,10 +252,10 @@ func TestProtectedSudo_PrelaunchFenceSeesStoredEdits(t *testing.T) {
 				}
 				opts = sudoRealOptions(f, p1, "true", SudoPasswordOnly)
 				opts.Auth.Current = current
-				res, err = ProtectedSudo(ctx, client, p1, "true", opts)
+				res, err = fixtureProtectedSudo(t, ctx, client, p1, "true", opts)
 				failures, mode := c.failures(), f.mode(t, "P1")
-				if !errors.Is(err, ErrProtected) || !res.Attempt.Reserved || res.PromptSeen || res.Submitted ||
-					res.Attempt.Outcome != credprotect.OutcomeNotSubmitted || failures != 0 || mode != credprotect.ModeActive {
+				if !errors.Is(err, ErrProtected) || !errors.Is(err, credprotect.ErrAccountSnapshotChanged) || res.Attempt.Reserved || res.PromptSeen || res.Submitted ||
+					res.Attempt.Outcome != "" || failures != 0 || mode != credprotect.ModeActive {
 					t.Fatalf("err=%v outcome=%s reserved=%v prompt=%v submitted=%v PAM failures=%d mode=%s", err, res.Attempt.Outcome, res.Attempt.Reserved, res.PromptSeen, res.Submitted, failures, mode)
 				}
 				var outstanding int

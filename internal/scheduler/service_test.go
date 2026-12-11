@@ -28,7 +28,7 @@ import (
 // package writes to.
 func freshPool(t *testing.T) *pgxpool.Pool {
 	t.Helper()
-	pool := dbtest.Pool(t)
+	pool := dbtest.FreshPool(t)
 	ctx := context.Background()
 
 	// Truncate everything the scheduler touches, in FK order.
@@ -37,8 +37,6 @@ func freshPool(t *testing.T) *pgxpool.Pool {
 		"TRUNCATE TABLE host_compliance_schedule CASCADE",
 		"TRUNCATE TABLE job_queue CASCADE",
 		"TRUNCATE TABLE groups CASCADE",
-		"TRUNCATE TABLE hosts CASCADE",
-		"TRUNCATE TABLE users CASCADE",
 		"TRUNCATE TABLE audit_events CASCADE",
 	} {
 		if _, err := pool.Exec(ctx, stmt); err != nil {
@@ -394,6 +392,31 @@ func TestDispatch_EmitsScheduleUpdated(t *testing.T) {
 		ctx := withCorrelation(context.Background(), "tick-audit")
 		if _, err := svc.Dispatch(ctx); err != nil {
 			t.Fatalf("Dispatch: %v", err)
+		}
+
+		// Dispatch now stages the schedule event in its transaction. Preserve
+		// every event/detail assertion below and forbid a second async copy.
+		for _, c := range calls {
+			if c.Code == audit.SchedulerScheduleUpdated {
+				t.Fatal("durable schedule event was also emitted asynchronously")
+			}
+		}
+		rows, err := pool.Query(ctx, `SELECT detail FROM audit_events
+			WHERE correlation_id='tick-audit' AND action=$1`, string(audit.SchedulerScheduleUpdated))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for rows.Next() {
+			var detail []byte
+			if err := rows.Scan(&detail); err != nil {
+				rows.Close()
+				t.Fatal(err)
+			}
+			calls = append(calls, emitCall{Code: audit.SchedulerScheduleUpdated, Event: audit.Event{Detail: detail}})
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			t.Fatal(err)
 		}
 
 		// Count scheduler.schedule.updated events. Exactly one per

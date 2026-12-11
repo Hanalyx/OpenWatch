@@ -89,7 +89,7 @@ func TestCmdWorker_BootPrerequisites(t *testing.T) {
 			"defer audit.Shutdown",
 			"license.Init()",
 			"scheduler.DeriveQueueKey",
-			"worker.NewScanWorker",
+			"worker.NewProtectedScanWorker",
 			"scanWorker.Run(ctx)",
 		}
 		for _, r := range required {
@@ -207,8 +207,8 @@ func TestScanning_ServeRunsTheWorkerInProcess(t *testing.T) {
 		// jobs dead-end.
 		main := mainGoSource(t)
 		for _, want := range []struct{ frag, why string }{
-			{"kensa.NewProductionScanFunc(", "serve must build the production scan func"},
-			{"scanWorker := worker.NewScanWorker(", "serve must construct the scan worker"},
+			{"kensa.NewProductionReadFuncs(", "serve must build the production scan func"},
+			{"scanWorker, err := worker.NewProtectedScanWorker(", "serve must construct the scan worker"},
 		} {
 			if !strings.Contains(main, want.frag) {
 				t.Errorf("cmd/openwatch/main.go does not contain %q: %s. Without it a default "+
@@ -242,7 +242,7 @@ func TestScanning_ServeRunsTheWorkerInProcess(t *testing.T) {
 		// The worker subcommand reaches scanning the same way, rather
 		// than through a second execution path that could drift.
 		workerSrc := workerGoSource(t)
-		for _, frag := range []string{"kensa.NewProductionScanFunc(", "worker.NewScanWorker("} {
+		for _, frag := range []string{"kensa.NewProductionReadFuncs(", "worker.NewProtectedScanWorker("} {
 			if !strings.Contains(workerSrc, frag) {
 				t.Errorf("cmd/openwatch/worker.go does not contain %q; the scale-out process "+
 					"must use the same production execution path as serve", frag)

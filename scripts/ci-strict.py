@@ -101,6 +101,10 @@ HOSTED_SKIPS = (
     "set OPENWATCH_LIVE_HOSTS (csv) and OPENWATCH_LIVE_KEY (private key) to run live-host SSH tests",
     "set OPENWATCH_ROLLBACK_IMAGE (for example postgres:16) to run the rollback blocks against PostgreSQL",
     "set OPENWATCH_KENSA_COMPAT_{IMAGE,KIND,OLD_DIR,NEW_DIR} to run the container pairing test",
+    # Added after that run, with the test: a generator gated by an env var,
+    # like the report fixture above. Hosted CI runs the worker package with
+    # openwatch_adapter_fixture and never sets OW_CAPTURE_TERMINAL_V1.
+    "set OW_CAPTURE_TERMINAL_V1=1 to recapture the version 1 terminal documents",
 )
 
 LOGGED = re.compile(r"^\s*[\w./-]+_test\.go:\d+: (.*?)\s*$")
@@ -445,9 +449,10 @@ def run_go_tests(probe, rundir):
     rc, kensa = probe.capture(["go", "list", "-m", "-f", "{{.Dir}}", "github.com/Hanalyx/kensa"])
     env = {"OPENWATCH_PACKAGING_BUILD": "1", "OPENWATCH_KENSA_RULES_DIR": kensa + "/rules",
            "OPENWATCH_SSH_CONTAINER_TESTS": "1", "OPENWATCH_CONTAINER_TESTS": "1"}
-    a = probe.run(["go", "test", "-race", "-json", "-timeout", "1800s", "./internal/server/"],
+    # The fixture tag belongs only to tests, never production build flags.
+    a = probe.run(["go", "test", "-tags=openwatch_adapter_fixture", "-race", "-json", "-timeout", "1800s", "./internal/server/"],
                   env=env, stdout=rundir / "go-test-server.json")
-    b = probe.run(["go", "test", "-race", "-json", "-timeout", "900s", "-p", "1"] + others,
+    b = probe.run(["go", "test", "-tags=openwatch_adapter_fixture", "-race", "-json", "-timeout", "900s", "-p", "1"] + others,
                   env=env, stdout=rundir / "go-test.json")
     return 0 if a == 0 and b == 0 else 1
 

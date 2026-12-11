@@ -4,19 +4,19 @@
 // before a secret reaches a transport, and the conditional settlement of
 // each submission's outcome. It sends nothing itself.
 //
-// Callers reserve before any network I/O, fence immediately before handing
-// the secret to the transport, and settle afterwards:
+// Callers prepare an account and one method, reserve before network I/O,
+// fence immediately before transmission, and settle afterwards:
 //
 //	sub, err := store.Reserve(ctx, req)      // refused: send nothing
-//	err = store.Fence(ctx, sub.ID, read)     // refused: send nothing
+//	err = store.Fence(ctx, sub.ID, stage, auth) // refused: send nothing
 //	... one submission ...
 //	_, err = store.Settle(ctx, sub.ID, outcome)
 //
 // If the store cannot be reached, Reserve fails and the caller must not dial.
 //
-// Every write takes the username's lock first (lockUsername). All identities
-// for one username share a root, so that one lock serializes every decision
-// that could interact, and a single lock order rules out deadlock.
+// Decisions take account locks before row locks. Classification locks both
+// old and new account keys in signed numeric order, then rechecks the rows.
+// All identities for one normalized username share a root.
 //
 // Spec system-credential-protection; features/OW-122, contract r2, slice 3.
 package credprotect
@@ -201,32 +201,38 @@ func (o Outcome) restrictive() bool {
 	return false
 }
 
-// Owner identifies the process that holds a reservation, so a slot can be
-// released when that process is verified gone.
+// Owner binds a reservation to a registered execution instance. RegisterOwner
+// reads the local kernel identity and supplies the random registration ID.
 type Owner struct {
-	Machine string
-	PID     int
-	Start   string
+	Registration uuid.UUID
+	Machine      string
+	BootID       string
+	PIDNamespace string
+	PID          int
+	Start        string
 }
 
-// complete reports whether the owner can later be checked for termination:
-// without all three parts, a process's identity is indeterminate, and an
-// indeterminate owner is never taken as proof that an attempt ended.
-func (o Owner) complete() bool { return o.Machine != "" && o.PID > 0 && o.Start != "" }
+func (o Owner) identityComplete() bool {
+	return o.Machine != "" && o.BootID != "" && o.PIDNamespace != "" && o.PID > 0 && o.Start != ""
+}
 
-// Clock is the time source. Tests control it.
-type Clock interface {
+func (o Owner) complete() bool { return o.Registration != uuid.Nil && o.identityComplete() }
+
+func (o Owner) sameDomain(other Owner) bool {
+	return o.Machine == other.Machine && o.BootID == other.BootID && o.PIDNamespace == other.PIDNamespace
+}
+
+// clock replaces the database's clock. Only tests can set one: the option
+// that does is in a _test.go file, so no production build can select it. A
+// Store without one decides with database time (spec C-21).
+type clock interface {
 	Now() time.Time
 }
 
-type systemClock struct{}
-
-func (systemClock) Now() time.Time { return time.Now() }
-
 // Processes answers whether a process still exists on this machine.
 type Processes interface {
-	// Machine identifies this machine, as recorded in Owner.Machine.
-	Machine() string
+	// Self reads this process and the domain in which Alive observes PIDs.
+	Self() (Owner, error)
 	// Alive reports whether a process with this PID and start time exists.
 	Alive(pid int, start string) (bool, error)
 }
@@ -238,23 +244,21 @@ type TxBeginner interface {
 
 // Store is the protection state, kept in PostgreSQL.
 type Store struct {
-	db    TxBeginner
-	clock Clock
-	procs Processes
+	db          TxBeginner
+	clock       clock
+	procs       Processes
+	sudoSources map[string]*sudoSource
 }
 
 // Option configures a Store.
 type Option func(*Store)
-
-// WithClock sets the time source.
-func WithClock(c Clock) Option { return func(s *Store) { s.clock = c } }
 
 // WithProcesses sets how process liveness is checked.
 func WithProcesses(p Processes) Option { return func(s *Store) { s.procs = p } }
 
 // New returns a Store over db.
 func New(db TxBeginner, opts ...Option) *Store {
-	s := &Store{db: db, clock: systemClock{}, procs: LocalProcesses{}}
+	s := &Store{db: db, procs: LocalProcesses{}, sudoSources: productionSudoSources}
 	for _, o := range opts {
 		o(s)
 	}
@@ -314,7 +318,7 @@ func normalizeUsername(u string) string { return strings.ToLower(strings.TrimSpa
 
 // lockUsername takes the username's lock until tx ends. Every write in this
 // package takes it first.
-func lockUsername(ctx context.Context, tx pgx.Tx, username string) error {
+func lockUsername(ctx context.Context, tx ObservationDBTX, username string) error {
 	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`,
 		"credprotect:"+username); err != nil {
 		return fmt.Errorf("credprotect: lock: %w", err)
@@ -339,3 +343,18 @@ func (s *Store) inTx(ctx context.Context, fn func(pgx.Tx) error) error {
 }
 
 func newID() uuid.UUID { return uuid.Must(uuid.NewV7()) }
+
+// now is the time the store decides with: the database's clock, sampled with
+// clock_timestamp() when it is called. now() would be the transaction's start,
+// so a transaction that waited on a lock would still see itself in time.
+// Every caller samples after taking its locks and doing its reads (spec C-21).
+func (s *Store) now(ctx context.Context, tx pgx.Tx) (time.Time, error) {
+	if s.clock != nil {
+		return s.clock.Now(), nil
+	}
+	var t time.Time
+	if err := tx.QueryRow(ctx, `SELECT clock_timestamp()`).Scan(&t); err != nil {
+		return time.Time{}, fmt.Errorf("credprotect: read database time: %w", err)
+	}
+	return t, nil
+}

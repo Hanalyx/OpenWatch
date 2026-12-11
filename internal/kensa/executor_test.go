@@ -524,7 +524,7 @@ func TestReportKensaError_EmitsScanFailedWithKensaErrorReason(t *testing.T) {
 
 // @ac AC-04
 // AC-04: a context with a deadline causes Run to return ctx.Err()
-// before the underlying scan completes. The injected ScanFunc blocks
+// before the underlying scan completes. The injected LegacyScanFunc blocks
 // until ctx.Done() to simulate a long-running Kensa.Scan; the test
 // asserts Run propagates ctx.Err() and emits NO scan.completed.
 func TestRun_ContextDeadline_PropagatesAsCtxErr(t *testing.T) {
@@ -541,7 +541,7 @@ func TestRun_ContextDeadline_PropagatesAsCtxErr(t *testing.T) {
 			<-ctx.Done()
 			return nil, "", ctx.Err()
 		}
-		exec = exec.WithScanFunc(blocking)
+		exec = exec.WithLegacyScanFunc(blocking)
 
 		// 100ms deadline, per the spec's example value in AC-04.
 		ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
@@ -598,7 +598,7 @@ func TestRun_AlreadyCancelledCtx_ReturnsImmediately(t *testing.T) {
 			<-ctx.Done()
 			return nil, "", ctx.Err()
 		}
-		exec = exec.WithScanFunc(blocking)
+		exec = exec.WithLegacyScanFunc(blocking)
 
 		ctx, cancel := context.WithCancel(context.Background())
 		cancel() // cancel BEFORE calling Run
@@ -640,7 +640,7 @@ func TestRun_SuccessfulScan_EmitsScanCompleted(t *testing.T) {
 				},
 			}, "", nil
 		}
-		exec = exec.WithScanFunc(successful)
+		exec = exec.WithLegacyScanFunc(successful)
 
 		result, err := exec.Run(context.Background(), hostID, "1.7.0")
 		if err != nil {
@@ -660,7 +660,7 @@ func TestRun_SuccessfulScan_EmitsScanCompleted(t *testing.T) {
 // @ac AC-01
 // AC-01: a successful Run returns a non-nil *Result populated
 // with rule outcomes, per-rule evidence, and framework_refs.
-// Tested structurally via the injected ScanFunc; the contract is that
+// Tested structurally via the injected LegacyScanFunc; the contract is that
 // whatever the live Kensa.Scan call produces, Run hands back unchanged.
 // The live-Kensa wiring is a separate production-wiring concern (the
 // scanFunc field is the seam): exercising it would require an in-process
@@ -712,7 +712,7 @@ func TestRun_PopulatedResult_AllFieldsFlowThrough(t *testing.T) {
 			},
 		}
 
-		exec = exec.WithScanFunc(func(ctx context.Context, h uuid.UUID, pv string, _ []byte) (*Result, FailureReason, error) {
+		exec = exec.WithLegacyScanFunc(func(ctx context.Context, h uuid.UUID, pv string, _ []byte) (*Result, FailureReason, error) {
 			return expected, "", nil
 		})
 

@@ -162,9 +162,9 @@ var hostedPackages = []string{
 
 const (
 	kensaListCall  = "list -m -f {{.Dir}} github.com/Hanalyx/kensa"
-	othersTestCall = "test -race -json -timeout 900s -p 4 " +
+	othersTestCall = "test -tags=openwatch_adapter_fixture -race -json -timeout 900s -p 4 " +
 		"github.com/Hanalyx/openwatch/cmd/openwatch github.com/Hanalyx/openwatch/packaging/tests"
-	serverTestCall = "test -race -json -timeout 1800s ./internal/server/"
+	serverTestCall = "test -tags=openwatch_adapter_fixture -race -json -timeout 1800s ./internal/server/"
 	standInOutput  = `{"Action":"start","Package":"stand-in"}` + "\n"
 )
 
@@ -537,7 +537,9 @@ func TestCIGates_StrictLocalCIIncomplete(t *testing.T) {
 
 // @ac AC-70
 // AC-70: the local Go tests run hosted CI's split one part after the other:
-// internal/server alone, then every other package with -p 1. Hosted CI sets
+// internal/server alone, then every other package with -p 1. Both parts pass
+// -tags=openwatch_adapter_fixture without GOFLAGS, route to their own stream
+// and propagate a failed part (scripts/test_adapter_ci.py). Hosted CI sets
 // the test opt-ins on the step that runs every package but internal/server,
 // packaging/tests/evidencekey among them; its internal/server job sets none,
 // and no internal/server file reads them, so the local runner setting them
@@ -545,6 +547,11 @@ func TestCIGates_StrictLocalCIIncomplete(t *testing.T) {
 func TestCIGates_StrictLocalCIRunsTheSplitInTurn(t *testing.T) {
 	t.Run("release-ci-gates/AC-70", func(t *testing.T) {
 		strictVerdictCases(t, "Verdicts", "test_local_go_tests_run_one_phase_at_a_time_with_p_1")
+		cmd := exec.Command("python3", "-S", filepath.Join("scripts", "test_adapter_ci.py"))
+		cmd.Dir = appDir(t)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("adapter CI selection, routing and accounting: %v\n%s", err, out)
+		}
 
 		optIns := []string{"OPENWATCH_PACKAGING_BUILD", "OPENWATCH_SSH_CONTAINER_TESTS", "OPENWATCH_CONTAINER_TESTS"}
 		w := readWorkflow(t, "go-ci.yml")

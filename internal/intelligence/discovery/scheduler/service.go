@@ -244,8 +244,11 @@ func (s *Service) listDiscoveryTargets(ctx context.Context, intervalSec int, now
 		 WHERE h.deleted_at IS NULL
 		   AND NOT hem.in_maintenance
 		   AND (h.os_discovered_at IS NULL
-		        OR h.os_discovered_at + make_interval(secs => $1) <= now())
+		        OR h.os_discovered_at + make_interval(secs => $1) <= $2)
 		   AND NOT EXISTS (
+         SELECT 1 FROM host_system_info info WHERE info.host_id=h.id
+         AND (info.observation_state->'fields'->'schedule'->'value'->>'next_at')::timestamptz > $2)
+     AND NOT EXISTS (
 		       SELECT 1 FROM job_queue jq
 		        WHERE jq.job_type = 'host.discovery'
 		          AND jq.status IN ('pending', 'processing')

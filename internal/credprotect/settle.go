@@ -12,6 +12,8 @@ import (
 
 // Result is what settling did.
 type Result struct {
+	// Overridden is authoritative only on a nil-error Settle return.
+	Overridden bool
 	// Duplicate: this outcome was already recorded; nothing changed.
 	Duplicate bool
 	// Late: recorded after the deadline, or after expiry recorded unknown.
@@ -41,11 +43,18 @@ func (s *Store) Settle(ctx context.Context, id uuid.UUID, outcome Outcome) (Resu
 		if err != nil {
 			return err
 		}
+		res.Overridden = r.overridden
+		if err := lockSudoSubmissionGate(ctx, tx, id); err != nil {
+			return err
+		}
 		// After the username lock, as every operation takes them (spec C-16).
 		if err := lockKeyringShared(ctx, tx); err != nil {
 			return err
 		}
-		now := s.clock.Now()
+		now, err := s.now(ctx, tx)
+		if err != nil {
+			return err
+		}
 		switch {
 		case r.outcome == nil:
 			res.Late = !now.Before(r.deadline)
@@ -79,11 +88,17 @@ func (s *Store) Settle(ctx context.Context, id uuid.UUID, outcome Outcome) (Resu
 		// and stop counting it in o (spec C-08).
 		if !r.ended {
 			if _, err := tx.Exec(ctx, `
-				UPDATE credprotect_submissions SET slot_held = false, ended_at = $2 WHERE id = $1`,
+				UPDATE credprotect_submissions SET slot_held = false, ended_at = $2, ended_reason = 'owner'
+				 WHERE id = $1`,
 				id, now); err != nil {
 				return fmt.Errorf("credprotect: release slot: %w", err)
 			}
 			res.Released = true
+		}
+		if outcome == OutcomeUnsupportedProfile {
+			if err := revokeSudoSubmission(ctx, tx, id, now); err != nil {
+				return err
+			}
 		}
 		return s.applyEffects(ctx, tx, r, outcome, res.Late, now, &res)
 	})
@@ -128,6 +143,11 @@ func (s *Store) applyEffects(ctx context.Context, tx pgx.Tx, r submissionRow, ou
 			// A failed verification starts the cooldown and uses the
 			// allowance on every identity it would have lifted: its scope,
 			// and its host's record when its snapshot held a block there.
+			// An initial verification whose outcome is not established
+			// (ambiguous or unknown, from the owner, expiry or termination)
+			// keeps the block and cooldown but not the allowance, leaving
+			// one operator follow-up (spec C-18). Legacy rows have no origin
+			// and keep spending it.
 			affected := []uuid.UUID{t.scope}
 			if hostRec != uuid.Nil {
 				var held bool
@@ -146,6 +166,10 @@ func (s *Store) applyEffects(ctx context.Context, tx pgx.Tx, r submissionRow, ou
 				if _, err := addRestriction(ctx, tx, id, "cooldown", &r.secret, string(outcome), r.id, now,
 					&until); err != nil {
 					return err
+				}
+				if r.origin != nil && *r.origin == OriginInitial &&
+					(outcome == OutcomeAmbiguous || outcome == OutcomeUnknown) {
+					continue
 				}
 				if _, err := addRestriction(ctx, tx, id, "allowance_used", &r.secret, string(outcome), r.id,
 					now, nil); err != nil {
@@ -273,17 +297,25 @@ func endRequest(ctx context.Context, tx pgx.Tx, identity uuid.UUID, secret Secre
 	return nil
 }
 
-// Expire records unknown for every submission past its deadline with no
+// Expire records unknown for at most 100 submissions past their deadline with no
 // outcome, and applies unknown's restrictive effects. It keeps their slots:
 // the attempt may still be running (spec C-08). It returns how many it
-// expired.
+// expired within the shorter of five seconds and the caller's context.
 func (s *Store) Expire(ctx context.Context) (int, error) {
+	ctx, cancel := context.WithTimeout(ctx, sweepBatchBudget)
+	defer cancel()
 	tx, err := s.db.Begin(ctx)
 	if err != nil {
 		return 0, fmt.Errorf("credprotect: begin: %w", err)
 	}
+	now, err := s.now(ctx, tx)
+	if err != nil {
+		_ = tx.Rollback(ctx)
+		return 0, err
+	}
 	rows, err := tx.Query(ctx, `
-		SELECT id FROM credprotect_submissions WHERE outcome IS NULL AND deadline <= $1`, s.clock.Now())
+		SELECT id FROM credprotect_submissions WHERE outcome IS NULL AND deadline <= $1
+		ORDER BY id LIMIT $2`, now, sweepBatchLimit)
 	if err != nil {
 		_ = tx.Rollback(ctx)
 		return 0, fmt.Errorf("credprotect: find expired: %w", err)
@@ -321,27 +353,37 @@ func (s *Store) expireOne(ctx context.Context, id uuid.UUID) (bool, error) {
 		if err := lockKeyringShared(ctx, tx); err != nil {
 			return err
 		}
-		now := s.clock.Now()
-		tag, err := tx.Exec(ctx, `
-			UPDATE credprotect_submissions SET outcome = 'unknown', outcome_by = 'expiry', outcome_at = $2
-			 WHERE id = $1 AND outcome IS NULL AND deadline <= $2`, id, now)
+		now, err := s.now(ctx, tx)
 		if err != nil {
-			return fmt.Errorf("credprotect: record unknown: %w", err)
+			return err
 		}
-		if tag.RowsAffected() == 0 {
-			return nil
-		}
-		expired = true
 		var res Result
-		return s.applyEffects(ctx, tx, r, OutcomeUnknown, true, now, &res)
+		expired, err = s.expireLocked(ctx, tx, r, now, &res)
+		return err
 	})
 	return expired, err
 }
 
+// expireLocked applies expiry in the caller's transaction, under the
+// submission, username and keyring locks. now was sampled after those locks.
+func (s *Store) expireLocked(ctx context.Context, tx pgx.Tx, r submissionRow, now time.Time, res *Result) (bool, error) {
+	tag, err := tx.Exec(ctx, `
+		UPDATE credprotect_submissions SET outcome = 'unknown', outcome_by = 'expiry', outcome_at = $2
+		 WHERE id = $1 AND outcome IS NULL AND deadline <= $2`, r.id, now)
+	if err != nil {
+		return false, fmt.Errorf("credprotect: record unknown: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return false, nil
+	}
+	return true, s.applyEffects(ctx, tx, r, OutcomeUnknown, true, now, res)
+}
+
 // ReleaseIfTerminated releases a submission's slot, and its count in o,
-// when its owner ran on this machine and that process no longer exists
-// (spec C-08). If no outcome was recorded, it records unknown first, with
-// its restrictive effects, so the slot is never freed while a possible
+// when a same-domain kernel check proves its registered owner absent
+// (spec C-08, C-24). Checkpoint and restore are unsupported. If no outcome
+// was recorded, it records unknown first, with its restrictive effects,
+// so the slot is never freed while a possible
 // rejection is unrecorded. It returns ErrNotTerminated when it cannot
 // verify that the owner has ended.
 func (s *Store) ReleaseIfTerminated(ctx context.Context, id uuid.UUID) (Result, error) {
@@ -358,17 +400,14 @@ func (s *Store) ReleaseIfTerminated(ctx context.Context, id uuid.UUID) (Result, 
 		if r.ended {
 			return nil
 		}
-		if r.ownerMachine != s.procs.Machine() {
-			return fmt.Errorf("%w: the owner ran on another machine", ErrNotTerminated)
-		}
-		alive, err := s.procs.Alive(r.ownerPID, r.ownerStart)
+		owner, err := s.nativeAbsence(ctx, tx, r)
 		if err != nil {
-			return fmt.Errorf("%w: %w", ErrNotTerminated, err)
+			return err
 		}
-		if alive {
-			return fmt.Errorf("%w: the owner is still running", ErrNotTerminated)
+		now, err := s.now(ctx, tx)
+		if err != nil {
+			return err
 		}
-		now := s.clock.Now()
 		if r.outcome == nil {
 			if _, err := tx.Exec(ctx, `
 				UPDATE credprotect_submissions SET outcome = 'unknown', outcome_by = 'termination', outcome_at = $2
@@ -380,8 +419,16 @@ func (s *Store) ReleaseIfTerminated(ctx context.Context, id uuid.UUID) (Result, 
 			}
 		}
 		if _, err := tx.Exec(ctx, `
-			UPDATE credprotect_submissions SET slot_held = false, ended_at = $2 WHERE id = $1`, id, now); err != nil {
+			UPDATE credprotect_submissions SET slot_held = false, ended_at = $2, ended_reason = 'termination'
+			 WHERE id = $1`, id, now); err != nil {
 			return fmt.Errorf("credprotect: release slot: %w", err)
+		}
+		if _, err := tx.Exec(ctx, `
+            INSERT INTO credprotect_termination_proofs
+                (submission_id, owner_registration_id, source, machine_id, boot_id, pid_namespace, proved_at)
+            VALUES ($1, $2, 'native_proc', $3, $4, $5, $6)`,
+			id, owner.Registration, owner.Machine, owner.BootID, owner.PIDNamespace, now); err != nil {
+			return fmt.Errorf("credprotect: record native proof: %w", err)
 		}
 		res.Released = true
 		return nil
@@ -413,10 +460,32 @@ func (s *Store) Override(ctx context.Context, id, actor uuid.UUID, reason string
 		if !r.slotHeld {
 			return nil // already free: ended, or overridden
 		}
+		// At most one unresolved override may reach an account: a second
+		// would open a third possibly counted attempt (spec C-19).
+		binding, err := readBinding(ctx, tx, r.id)
+		if err != nil {
+			return err
+		}
+		host := r.hostID
+		if binding.version == 1 {
+			host = &binding.account.host
+		}
+		unresolved, err := unresolvedConflicting(ctx, tx, r.username, r.identity, r.class, host)
+		if err != nil {
+			return err
+		}
+		if len(unresolved) > 0 {
+			return fmt.Errorf("%w: overridden attempt %s is unresolved. %s",
+				ErrOverrideBound, unresolved[0], LimitUnresolvedOverride)
+		}
+		now, err := s.now(ctx, tx)
+		if err != nil {
+			return err
+		}
 		if _, err := tx.Exec(ctx, `
 			UPDATE credprotect_submissions
 			   SET slot_held = false, overridden_at = $2, override_by = $3, override_reason = $4
-			 WHERE id = $1`, id, s.clock.Now(), actor, reason); err != nil {
+			 WHERE id = $1`, id, now, actor, reason); err != nil {
 			return fmt.Errorf("credprotect: override: %w", err)
 		}
 		return nil

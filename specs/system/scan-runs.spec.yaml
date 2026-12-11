@@ -1,7 +1,7 @@
 spec:
   id: system-scan-runs
   title: Scan-run logbook — operational record of compliance-scan attempts
-  version: "1.3.0"
+  version: "1.4.0"
   status: approved
   tier: 2
 
@@ -21,12 +21,13 @@ spec:
       Lifecycle: the enqueuer (on-demand endpoint or the adaptive
       scheduler) Inserts the row as 'queued' with trigger_source and
       requested_by; the worker flips it to 'running' after HMAC
-      verification (UPSERT, so hand-enqueued jobs still get a row,
-      attributed to 'scheduled'); on success the worker marks
+      verification. Protected missing legacy runs are inserted only in the
+      terminal transaction after parent locks; standalone MarkRunning retains
+      its legacy upsert behavior. On success the worker marks
       'completed' with per-outcome rule counts; on any failure path it
       marks 'failed' with the typed reason that queue.Fail received.
-      Logbook writes are best-effort observability — they never change
-      a job's outcome.
+      Protected logbook writes commit atomically with the queue and receipt.
+      Standalone legacy writes remain best-effort.
     related_specs:
       - system-kensa-executor
       - system-worker-subcommand
@@ -65,7 +66,7 @@ spec:
       type: technical
       enforcement: error
     - id: C-03
-      description: Logbook writes are best-effort — a scanruns error is logged and swallowed; it MUST NOT change the job outcome (queue.Complete / queue.Fail still proceed).
+      description: "Protected terminal writes are mandatory members of the queue/run/receipt transaction. Any run error or zero affected rows rolls back the terminal bundle. Legacy standalone logbook writes remain best-effort only outside the protected path."
       type: technical
       enforcement: error
     - id: C-04
@@ -82,6 +83,11 @@ spec:
       description: 'A completed scan MUST record the engine version of the WORKER that produced its outcomes, stamped at completion. No reader may report its own linked engine version as the provenance of a scan: in a rolling or split deployment the API process, the rollup process and the workers run different builds, so a reader describing itself names an engine that never touched the host. Rows written before migration 0063 carry NULL, which means not recorded and MUST NOT be filled in from any running process'
       type: security
       enforcement: error
+    - id: C-07
+      description: "Protected runs store bounded version-1 diagnostic objects with nonnegative counts, safe reasons and no secrets. NULL means legacy unknown. Terminal run, queue and receipt commit atomically under exact lease ownership. Repeated identical frozen requests return the same decision; conflicting input refuses. Historical completion times remain unchanged. LatestCompletedForHost delegates to the shared corpus selector. Scan history, claims and receipts remain StateUndecided with no sweep, TTL or grace. Heads are StateNever. Referenced or unresolved records cannot be deleted; populated downgrade refuses loss."
+      type: technical
+      enforcement: error
+
   acceptance_criteria:
     - id: AC-01
       description: Insert writes a 'queued' row with the given id, host_id, trigger_source, requested_by, policy_version, and correlation_id; queued_at defaults to now(). Insert with an empty trigger_source returns an error.
@@ -141,3 +147,11 @@ spec:
         forbidden_snapshot_engine_version: reporting_process
         legacy_snapshot_engine_version: null
         differs_from_reporting_process: true
+    - id: AC-11
+      description: "Failed run preserves reason, origin and coverage counts with NULL completion counts. Legacy NULL remains unknown. SQL rejects invalid versions, shapes, negative counts, oversize and conflicting terminal writes. API redaction control uses the stored values."
+      priority: critical
+      references_constraints: [C-07]
+    - id: AC-12
+      description: "Populated legacy upgrade leaves unknown rows and retained protection intact. Standard retention sweeps none of the StateUndecided scan history, claims or receipts; StateNever heads and protected references survive. Populated downgrade refuses diagnostic loss."
+      priority: critical
+      references_constraints: [C-07]

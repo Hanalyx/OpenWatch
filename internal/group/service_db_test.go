@@ -45,15 +45,13 @@ func scorePct(t *testing.T, s compliance.Score) float64 {
 
 func freshPool(t *testing.T) *pgxpool.Pool {
 	t.Helper()
-	pool := dbtest.Pool(t)
+	pool := dbtest.FreshPool(t)
 	ctx := context.Background()
 	for _, stmt := range []string{
 		"TRUNCATE TABLE group_members CASCADE",
 		"TRUNCATE TABLE groups CASCADE",
 		"TRUNCATE TABLE host_rule_state CASCADE",
 		"TRUNCATE TABLE host_liveness CASCADE",
-		"TRUNCATE TABLE hosts CASCADE",
-		"TRUNCATE TABLE users CASCADE",
 	} {
 		if _, err := pool.Exec(ctx, stmt); err != nil {
 			t.Logf("truncate (ok if benign): %v", err)

@@ -19,8 +19,7 @@ import (
 
 func freshService(t *testing.T) (*Service, *pgxpool.Pool) {
 	t.Helper()
-	pool := dbtest.Pool(t)
-	_, _ = pool.Exec(context.Background(), "TRUNCATE TABLE users CASCADE")
+	pool := dbtest.FreshPool(t)
 	return NewService(pool), pool
 }
 

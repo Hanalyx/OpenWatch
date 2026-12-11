@@ -25,15 +25,13 @@ func freshService(t *testing.T) (*Service, *pgxpool.Pool, uuid.UUID) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	t.Cleanup(cancel)
-	pool := dbtest.Pool(t)
+	pool := dbtest.FreshPool(t)
 	if err := secretkey.SetEphemeral(); err != nil {
 		t.Fatalf("SetEphemeral: %v", err)
 	}
 	// Truncate credentials AND users so seeding a fresh user doesn't
 	// hit unique-violation on previous runs. user_roles + sessions
 	// cascade off users.
-	_, _ = pool.Exec(ctx, "TRUNCATE TABLE credentials")
-	_, _ = pool.Exec(ctx, "TRUNCATE TABLE users CASCADE")
 
 	// Seed a creator user.
 	createdBy, _ := uuid.NewV7()

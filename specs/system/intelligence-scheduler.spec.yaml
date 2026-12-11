@@ -1,7 +1,7 @@
 spec:
   id: system-intelligence-scheduler
   title: OS Intelligence recurring scheduler loop
-  version: "1.1.0"
+  version: "1.3.0"
   status: approved
   tier: 2
 
@@ -85,11 +85,11 @@ spec:
       type: technical
       enforcement: error
     - id: C-03
-      description: 'Per-host advisory lock via pg_advisory_xact_lock with the (hashtext(host_id::text)::int8) key MUST wrap the RunCycle invocation. Two scheduler processes that both try to drain the same host the same tick will serialize via the lock — one runs, the other no-ops. Same pattern as scan-worker C-09'
+      description: "The outer scheduler transaction takes pg_try_advisory_xact_lock(hashtext(host_id::text)::int8) before RunCycle. Contention skips dispatch. RunCycle uses separate collector/hint transactions; no policy or host lock is held by the outer transaction until it returns."
       type: technical
       enforcement: error
     - id: C-04
-      description: 'On RunCycle success, the scheduler MUST UPDATE host_intelligence_state.next_intelligence_at = now() + IntelligenceConfig.IntervalSec AND clear any host_backoff_state row for (host_id, probe_type=''intel''). Both writes happen in one transaction with the persist() the collector did — the advisory lock keeps that consistent'
+      description: "On successful RunCycle, recordSuccess advances next_intelligence_at and clears intel backoff in one outer transaction. Collector persist already committed in its own transaction; an outer rollback does not undo those observations."
       type: technical
       enforcement: error
     - id: C-05
@@ -107,6 +107,16 @@ spec:
     - id: C-08
       description: 'Service MUST NOT import internal/server or any package that pulls in net/http. The scheduler is a pure DB-and-SSH service; web surface lives in PR 1.3 and stays in internal/server'
       type: technical
+      enforcement: error
+
+    - id: C-09
+      description: "recordSuccess enters the policy guard before INSERT/conflict UPDATE. Missing state is empty/unknown; cadence-only conflict preserves snapshot and epoch. Collector persist is a separate transaction. Do not acquire the policy guard before RunCycle or replay it after cadence failure."
+      type: technical
+      enforcement: error
+
+    - id: C-10
+      description: "Protection deferral retains normal cadence without host-failure backoff or operation replay. Scheduling leases never serve as credential admission; separate collector writes use parent-first locks."
+      type: security
       enforcement: error
 
   acceptance_criteria:
@@ -170,3 +180,15 @@ spec:
       description: 'scheduler package source MUST NOT import internal/server or any http-shaped package. Source inspection walks the import set of every .go file under internal/intelligence/scheduler/'
       priority: high
       references_constraints: [C-08]
+    - id: AC-16
+      description: "Test recordSuccess missing-row and known-row conflict paths. Cadence and intel-backoff writes commit together, keeping snapshot and epoch unchanged. A real collector snapshot/event survives outer scheduler rollback."
+      priority: critical
+      references_constraints: [C-04, C-09]
+    - id: AC-17
+      description: "Barrier the scheduler advisory prefix and policy guard. Test concurrent source/admission, bounded waits, cancellation and small pools. Try-lock refusal runs no cycle; guard failure after one cycle never repeats it. No partial cadence/backoff commit."
+      priority: critical
+      references_constraints: [C-03, C-09]
+    - id: AC-18
+      description: "Real scheduler deferrals preserve counters and due-time behavior. Test small pools, cancellation, lock ordering and cadence-only writes that cannot reset facts or observation generations."
+      priority: critical
+      references_constraints: [C-10]

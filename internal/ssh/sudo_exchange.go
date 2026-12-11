@@ -99,6 +99,9 @@ type sudoExchange struct {
 	complete     bool
 	invoked      bool
 	verifiedOnly bool
+	// capped is a complete exchange whose output passed its limit. Only an
+	// exchange run with allowCap sets it.
+	capped bool
 }
 
 func (x *sudoExchange) started() bool {

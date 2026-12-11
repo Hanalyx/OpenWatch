@@ -107,11 +107,11 @@ func principalCases() []principalCase {
 			st, _, corr := c.call(t, env.url, "DELETE", "/api/v1/reports/schedules/"+responseID(t, "fixture", b, "id"), nil)
 			return corr, st
 		}, 204},
-		{"remediation execute intent", []string{"remediation.executed"}, func(t *testing.T, env principalEnv, c auditCaller) (string, int) {
+		{"unavailable remediation", []string{}, func(t *testing.T, env principalEnv, c auditCaller) (string, int) {
 			_, b, _ := env.admin.call(t, env.url, "POST", "/api/v1/remediation/requests", map[string]any{"host_id": env.host, "rule_id": tag(c, "rem-x")})
 			st, _, corr := c.call(t, env.url, "POST", "/api/v1/remediation/requests/"+responseID(t, "fixture", b, "id")+":execute", map[string]any{})
 			return corr, st
-		}, 202},
+		}, 503},
 		{"diagnostics echo", []string{"integration.plugin.executed"}, func(t *testing.T, env principalEnv, c auditCaller) (string, int) {
 			st, _, corr := c.call(t, env.url, "POST", "/api/v1/diagnostics:echo", map[string]any{"message": "m"})
 			return corr, st
@@ -269,7 +269,9 @@ func TestAuditPrincipal_FilterAndExportFindTokenActions(t *testing.T) {
 			if st != tc.want {
 				t.Fatalf("%s: status %d, want %d", tc.name, st, tc.want)
 			}
-			_ = auditRowsFor(t, pool, corr, tc.actions[0]) // let the batched writer flush
+			if len(tc.actions) > 0 {
+				_ = auditRowsFor(t, pool, corr, tc.actions[0])
+			} // let the batched writer flush
 		}
 		time.Sleep(300 * time.Millisecond)
 

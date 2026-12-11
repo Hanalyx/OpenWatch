@@ -8,6 +8,7 @@ import type { components } from '@/api/schema';
 import { RuleDetailPanel } from './RuleDetailPanel';
 
 type ScanDetail = components['schemas']['ScanDetail'];
+type ProtectedScanRead = components['schemas']['ProtectedScanRead'];
 type RuleResult = components['schemas']['ScanRuleResult'];
 
 // status -> {dot color, label} matching the prototype's STATUS column.
@@ -207,6 +208,8 @@ export function ScanDetailPage() {
           {scan.rules_error}
         </Meta>
       </div>
+
+      <ScanReadNotes read={scan.protected_read} />
 
       {/* Search + status filter chips */}
       <div
@@ -485,6 +488,31 @@ function OscalScanButton({ scanId }: { scanId: string }) {
     >
       {busy ? 'Exporting.' : 'Export OSCAL'}
     </button>
+  );
+}
+
+// ScanReadNotes names two facts about how a protected scan read its host: the
+// rules were not the pinned Kensa corpus, and the command ledger stored only a
+// prefix of the commands. Nothing renders when neither applies, or for a scan
+// recorded without a read summary.
+export function ScanReadNotes({ read }: { read: ProtectedScanRead | undefined }) {
+  if (!read) return null;
+  const notes: string[] = [];
+  if (read.corpus_pinned === false) {
+    notes.push('Rules are not the pinned corpus; the scan recorded their hash.');
+  }
+  if (read.truncated_at) {
+    notes.push(
+      `Command ledger truncated: ${read.truncated_at} of ${read.total_commands ?? read.truncated_at} command records stored.`,
+    );
+  }
+  if (notes.length === 0) return null;
+  return (
+    <div style={{ marginBottom: 20, fontSize: 12, color: 'var(--ow-fg-2)' }}>
+      {notes.map((n) => (
+        <div key={n}>{n}</div>
+      ))}
+    </div>
   );
 }
 

@@ -89,6 +89,15 @@ func (p Policy) Eligible() bool { return p.State == StateSwept }
 // Ordered swept, never, deferred, undecided, so the three tables that
 // actually lose rows are readable off the top of the list.
 var registry = []Policy{
+	{Table: "mutation_host_heads", State: StateNever, Reason: "Keep mutation holds and logical host identity; no reset can authorize replay."},
+	{Table: "mutation_actions", State: StateUndecided, Reason: reasonUndecided},
+	{Table: "mutation_claims", State: StateUndecided, Reason: reasonUndecided},
+	{Table: "mutation_entries", State: StateUndecided, Reason: reasonUndecided},
+	{Table: "mutation_receipts", State: StateUndecided, Reason: reasonUndecided},
+	{Table: "mutation_submission_links", State: StateUndecided, Reason: reasonUndecided},
+
+	{Table: "host_observation_heads", State: StateNever,
+		Reason: "Retained per-host generations prevent old observations replacing newer facts after history pruning or restart. Ordering must never reset."},
 	// ---- swept ----------------------------------------------------
 	{
 		Table:     "idempotency_keys",
@@ -127,6 +136,18 @@ var registry = []Policy{
 	},
 
 	// ---- never ----------------------------------------------------
+	{Table: "credprotect_sudo_host_policy", State: StateNever, Reason: "Keep host policy epochs and observation baselines after live deletion; resetting them could revive old evidence."},
+	{Table: "credprotect_sudo_account_gates", State: StateNever, Reason: "Keep account revocation epochs across secrets and commands; no delete/reinsert reset."},
+	{Table: "credprotect_sudo_challenges", State: StateNever, Reason: "Keep validation context, action idempotence and receipt provenance after issuance."},
+	{Table: "credprotect_sudo_evidence", State: StateNever, Reason: "Retain verified nonsecret proof and its digest for expired, revoked and current profiles."},
+	{Table: "credprotect_sudo_profiles", State: StateNever, Reason: "Keep immutable family revisions and exact invocation bindings for past and outstanding attempts."},
+	{Table: "credprotect_sudo_submission_bindings", State: StateNever, Reason: "Settlement and proof use this recorded association without live admission or provider lookup."},
+	{Table: "credprotect_sudo_revocations", State: StateNever, Reason: "Keep the reason and source of each account epoch advance, including late violations."},
+	{Table: "credprotect_sudo_policy_events", State: StateNever, Reason: "Keep source projections and causes that own each host policy epoch advance."},
+
+	{Table: "credprotect_classification_events", State: StateNever, Reason: "Retain atomic account classification history, including unconfirmed and deleted credentials."},
+	{Table: "credprotect_classification_heads", State: StateNever, Reason: "Keep event-chain continuity after the current classification is removed."},
+
 	{
 		Table:  "api_tokens",
 		State:  StateNever,
@@ -176,6 +197,25 @@ var registry = []Policy{
 		Table:  "credprotect_submissions",
 		State:  StateNever,
 		Reason: reasonCredentialProtection,
+	},
+	{
+		Table: "credprotect_owner_registrations",
+		State: StateNever,
+		Reason: "Never swept: native proofs name an execution registration. " +
+			"Conflicting boot registrations refuse later native proofs. Spec system-credential-protection C-24.",
+	},
+	{
+		Table: "credprotect_termination_proofs",
+		State: StateNever,
+		Reason: "Never swept: native termination evidence supports recovery prerequisites. " +
+			"Deleting it would remove evidence required by recovery. Spec system-credential-protection C-24.",
+	},
+	{
+		Table: "credprotect_untransmittable_proofs",
+		State: StateNever,
+		Reason: "Never swept: the proof is a recorded recovery prerequisite. " +
+			"Keep it with its submission so recovery evidence is not lost. " +
+			"Spec system-credential-protection C-23.",
 	},
 	{
 		Table:  "credprotect_recoveries",
@@ -294,6 +334,9 @@ var registry = []Policy{
 	{Table: "policy_history", State: StateUndecided, Reason: reasonUndecided},
 	{Table: "alerts", State: StateUndecided, Reason: reasonUndecided},
 	{Table: "scan_runs", State: StateUndecided, Reason: reasonUndecided},
+	{Table: "scan_read_heads", State: StateNever, Reason: "Publication sequence and legacy anchor cannot reset."},
+	{Table: "scan_read_claims", State: StateUndecided, Reason: reasonUndecided},
+	{Table: "scan_terminal_receipts", State: StateUndecided, Reason: reasonUndecided},
 	{Table: "scan_results", State: StateUndecided, Reason: reasonUndecided},
 	{Table: "scan_evidence", State: StateUndecided, Reason: reasonUndecided},
 	{Table: "remediation_requests", State: StateUndecided, Reason: reasonUndecided},
@@ -332,7 +375,7 @@ const reasonHostDiscoveryBackoff = "Never swept: it is current state, not histor
 	"host (ON DELETE CASCADE). A sweep by age would remove a failing host's " +
 	"backoff and let the scheduler retry it at once. bugs/OW-120."
 
-// reasonCredentialProtection covers the eleven credprotect_ tables.
+// reasonCredentialProtection covers the credprotect_ tables.
 const reasonCredentialProtection = "Never swept: this is protection state, and its history is part of it. " +
 	"A block stays until a recovery record names it by id; a used verification allowance " +
 	"is never removed; submissions holding a slot or counted in an override bound decide " +

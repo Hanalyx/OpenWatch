@@ -1,7 +1,7 @@
 spec:
   id: system-ssh-connectivity
   title: SSH connectivity check against resolved credentials
-  version: "1.7.0"
+  version: "1.14.0"
   status: approved
   tier: 2
 
@@ -71,19 +71,19 @@ spec:
       type: technical
       enforcement: error
     - id: C-09
-      description: 'v1.2.0 — The credential-password sudo fallback applies to EVERY SSH-using subsystem that issues a sudo command, namely: (1) the compliance collector via ssh.RunSudo, (2) the liveness privilege probe in internal/sshprivilege, (3) OS discovery firewall queries in internal/intelligence/discovery. When the initial `sudo -n <cmd>` returns non-zero, the call site MAY retry as `sudo -S -k -p '' <cmd>` ONLY when ALL of these hold — (a) systemconfig.SecurityConfig.AllowCredentialSudoPassword is true, (b) cred.AuthMethod ∈ {password, both}, (c) cred.Password is non-empty. Any one condition false → no retry; the original sudo -n failure propagates with usedFallback=false. The conditions and the retry shape are IDENTICAL across the three call sites — drift between them is forbidden. NOTE: the compliance scan path ALSO supports credential-password sudo, but via the per-connection sudo-mode probe defined in system-connection-profile (a once-per-connection `true` sentinel, then `sudo -S -p ''` without `-k` given the high command volume) — it is deliberately NOT part of this inline `sudo -n`→`sudo -S -k` retry shape and is exempt from the identical-shape rule. Separately, AllowCredentialSudoPassword now DEFAULTS to true (a kill-switch, not opt-in); the per-call gating above is unchanged.'
+      description: "Protected discovery and collection select a catalog mode before launch. Password mode requires policy permission and exact live durable command evidence; verification remains separate. A failed command never switches mode or replays. Scheduled liveness uses cached sudo only. Existing standalone RunSudo compatibility and the later Kensa boundary do not authorize these protected consumers to use raw adapters."
       type: security
       enforcement: error
     - id: C-10
-      description: The credential password MUST be delivered to the remote sudo process via the SSH session's STDIN pipe (RunWithStdin). The password MUST NOT appear in the cmd argv on the remote host. Source-inspection enforces (AC-15).
+      description: "Only the protected adapter supplies password bytes through its private SSH stdin pipe after admission and the transmission fence. Command argv never contains a password. Consumers receive no raw stdin, session or credential."
       type: security
       enforcement: error
     - id: C-11
-      description: Every sudo -S retry MUST include the -k flag so the remote sudo credential cache is invalidated before each attempt. A wrong password therefore fails immediately on the FIRST sudo -S call rather than incrementing pam_tally2 / pam_faillock counters that could lock the host user out.
+      description: "The protected password invocation uses the reviewed sudo flag policy and exact descriptor. It is a separately reserved attempt, never an automatic retry of cached work. Standalone compatibility helpers retain their existing -k behavior until their separate consumer boundary is migrated."
       type: security
       enforcement: error
     - id: C-12
-      description: When sudo -n succeeds, the password fallback path MUST NOT execute and the credential password MUST NOT be transmitted. Source-inspection enforces (AC-15) — there is exactly one call site that passes a password to sudo and it is unreachable after a sudo -n success on the same command.
+      description: "Cached command success never transmits a password, performs password verification or validates a stored password. Neither cached failure nor uncertain execution permits mode fallback."
       type: security
       enforcement: error
     - id: C-13
@@ -137,77 +137,245 @@ spec:
       description: >-
         v1.6.0 (features/OW-122 slice 4). ProtectedDial submits one of a
         credential's secrets, a password or a key, under credential
-        protection (system-credential-protection). It reserves the submission
-        before any network I/O, identifying the secret from the material it
-        will send: a password through the loaded fingerprint keyring, a key by
-        the SHA-256 of its public key. A refused reservation, or a protection
-        store that cannot be reached, opens no connection. A key that cannot
-        be decrypted reserves nothing. The dial offers exactly one
-        secret-bearing method, through ClientConfig.AuthCallback: after the
-        none method it hands crypto/ssh that method if the server offers it,
-        and after that method it ends the exchange, whatever the result. A key
-        is sent by publickey and never falls through to the password. A
-        password goes by the host's learned method when offered, otherwise by
-        the other password method when offered, and on first contact password
-        before keyboard-interactive. A method the server does not offer is not
-        sent. The fence runs once, inside the method's callback, immediately
-        before the secret is handed to crypto/ssh. The store's fence reads
-        the credential again through Current under its own lock on the
-        credential row (system-credential-protection C-07): it must be
-        active, have the same username, and still hold the secret being
-        sent, so an edit committed before the fence is seen. A refused fence returns an error
-        from the callback, so crypto/ssh writes nothing. Keyboard-interactive
-        is answered only inside the C-14 profile: a round with a visible
-        prompt, with several prompts, or with a second hidden prompt is
-        refused before any response is written, and is unsupported_profile.
-        A partial success is unsupported_profile, never verified: the login
-        needs a step the dial does not take. Every reserved submission is
-        settled exactly once with the C-14 outcome of its secret, however the
-        dial ends, on a context the dial's cancellation does not reach; an
-        outcome the dial cannot name settles as unknown. If the outcome cannot
-        be recorded, the connection is closed and the error wraps
+        protection (system-credential-protection). It reserves the
+        submission before any network I/O, using store-prepared
+        authentication that binds endpoint, exact effective account,
+        revisions and selected material. A refused reservation, or a
+        protection store that cannot be reached, opens no connection. A key
+        that cannot be decrypted reserves nothing. The dial offers exactly
+        one secret-bearing method, through ClientConfig.AuthCallback: after
+        the none method it hands crypto/ssh that method if the server offers
+        it, and after that method it ends the exchange, whatever the result.
+        A key is sent by publickey and never falls through to the password.
+        A password goes by the host's learned method when offered, otherwise
+        by the other password method when offered, and on first contact
+        password before keyboard-interactive. A method the server does not
+        offer is not sent. The fence runs once, inside the method's
+        callback, immediately before the secret is handed to crypto/ssh. The
+        store's fence uses its own transaction reader under host and
+        credential row locks (system-credential-protection C-07): it must be
+        active, have the same bound effective account and revisions, and
+        still hold the secret being sent, so an edit committed before the
+        fence is seen. A refused fence returns an error from the callback,
+        so crypto/ssh writes nothing. Keyboard-interactive is answered only
+        inside the C-14 profile: a round with a visible prompt, with several
+        prompts, or with a second hidden prompt is refused before any
+        response is written, and is unsupported_profile. A partial success
+        is unsupported_profile, never verified: the login needs a step the
+        dial does not take. Every reserved submission is settled exactly
+        once with the C-14 outcome of its secret, however the dial ends, on
+        a context the dial's cancellation does not reach; an outcome the
+        dial cannot name settles as unknown. If the outcome cannot be
+        recorded, the connection is closed and the error wraps
         ErrNotRecorded; the reservation then expires as unknown. Against
         OpenSSH with pam_faillock, a password rotated on the host and still
         held adds one failure to the account's tally across concurrent
         workers and repeated dials. Hosted Go CI and the strict local gate
-        run that container test with OPENWATCH_SSH_CONTAINER_TESTS=1.
+        run that container test with OPENWATCH_SSH_CONTAINER_TESTS=1. No
+        unbound Current callback or caller-supplied aliases may feed
+        admission.
       type: technical
       enforcement: error
 
     - id: C-16
       description: >-
         v1.7.0 (OW-122 slice 5). ProtectedSudo runs on an established SSH
-        connection with a mode chosen before execution. Password mode needs a
-        validated, unexpired profile for the host, username and exact command,
-        or the empty command for verification. The profile covers one password
-        try, at most one PAM failure, and the invoking user. Unknown profiles
-        refuse before reservation or a password session. This precondition is trusted
-        configuration, not a property inferred from a login or sudo output.
-        Every password invocation reserves the shared password state before
-        opening its session, fences through the transaction reader before launch
-        and again at the full fresh nonce prompt, writes one line, then closes
-        stdin. Profile expiry is checked after each fence wait. A pre-launch
-        fence refusal settles not_submitted without starting PAM or blocking
-        the secret. An edit between the two checks can still cost a PAM failure. It never
-        answers a second prompt. An unsuccessful launched invocation can count
-        at PAM without a password write and is unknown, unless complete
-        evidence supports a more precise outcome. A complete prompt and exit
-        zero verify a dedicated fresh check; an execution marker after a
-        submission verifies an ordinary command's authentication, even when
-        that command fails. No-prompt success is not_submitted and cannot
-        recover. A complete failed submission without a marker is unsuccessful;
-        a second nonce prompt is unsupported_profile even with incomplete output;
-        other lost or incomplete evidence is unknown. Settlement is bounded and
-        independent of cancellation; failed settlement closes the connection.
-        Cached-only and password-only commands never fall back. Read-only
-        fallback needs a normal nonzero exit, complete output and no fresh
-        marker. Signal exits refuse fallback. Stream errors are collected apart
-        from exit status, and a keepalive response confirms that channel EOF
-        was not transport loss. The marker script receives separately quoted args.
-        A started command, capture limit, lost channel or cancellation forbids
-        fallback. Passwords with line breaks or NUL are refused. Cancellation
-        closes the caller's exclusively owned connection. Output is bounded.
-        The profile and consumer contracts are in docs/guides/protected-sudo.md.
+        connection with a mode chosen before execution. Password mode needs
+        a validated, unexpired profile for the host, username and exact
+        command, or the empty command for verification. The profile covers
+        one password try, at most one PAM failure, and the invoking user.
+        Unknown profiles refuse before reservation or a password session.
+        This precondition is trusted configuration, not a property inferred
+        from a login or sudo output. Every password invocation reserves the
+        shared password state before opening its session, fences through the
+        transaction reader before launch and again at the full fresh nonce
+        prompt, writes one line, then closes stdin. Profile expiry is
+        checked after each fence wait. A pre-launch fence refusal settles
+        not_submitted without starting PAM or blocking the secret. An edit
+        between the two checks can still cost a PAM failure. It never
+        answers a second prompt. An unsuccessful launched invocation can
+        count at PAM without a password write and is unknown, unless
+        complete evidence supports a more precise outcome. A complete prompt
+        and exit zero verify a dedicated fresh check; an execution marker
+        after a submission verifies an ordinary command's authentication,
+        even when that command fails. No-prompt success is not_submitted and
+        cannot recover. A complete failed submission without a marker is
+        unsuccessful; a second nonce prompt is unsupported_profile even with
+        incomplete output; other lost or incomplete evidence is unknown.
+        Settlement is bounded and independent of cancellation; failed
+        settlement closes the connection. Cached-only and password-only
+        commands never fall back. Read-only fallback needs a normal nonzero
+        exit, complete output and no fresh marker. Signal exits refuse
+        fallback. Stream errors are collected apart from exit status, and a
+        keepalive response confirms that channel EOF was not transport loss.
+        The marker script receives separately quoted args. A started
+        command, capture limit, lost channel or cancellation forbids
+        fallback. Passwords with line breaks or NUL are refused.
+        Cancellation closes the caller's exclusively owned connection.
+        Output is bounded. The profile and consumer contracts are in
+        docs/guides/protected-sudo.md. Every mode first checks a store-built
+        account snapshot and exact client user/remote endpoint. Password
+        submission requires matching store-prepared authentication; cached-
+        only needs metadata alone and cannot verify a password.
+      type: technical
+      enforcement: error
+
+
+    - id: C-17
+      description: >-
+        The new SudoSession path uses opaque, session-bound command and
+        verification descriptors. Direct form uses an absolute executable
+        and exact ordered argv. Shell form uses the pinned marker wrapper
+        and exact script/positional args. Target root is explicit. SSH
+        carries a string quoted by posix-single-quote/v1: single-quote every
+        token, replace an embedded quote with the five bytes consisting of
+        single quote, double quote, single quote, double quote, single
+        quote, and join tokens with one ASCII space. No elevated shell is
+        added to direct execution. The remote shell must meet the reviewed
+        POSIX contract. No path lookup, NUL, unknown policy, default limit
+        or form/mode retry is permitted. Format openwatch/sudo-invocation/v1
+        hashes the header hex 4f575355444f0001, then 29 strings in this
+        order: purpose, manifest_id, manifest_version, entry_id, source_pin,
+        consumer, operation, exit_contract, host_uuid, username, target,
+        endpoint_ip, mode, form, sudo_executable, sudo_flag_policy,
+        serializer, remote_shell_profile, environment_policy, cwd_policy,
+        pty_policy, stdin_policy, nonce_policy, executable, wrapper_id,
+        shell_executable, wrapper_bytes, script_bytes, script_argv0. Strings
+        use a U32 big-endian byte length followed by exact bytes. Next
+        encode arrays sudo_flags and args: U32 count then each length-
+        prefixed string. Finally encode endpoint_port U32, timeout_ms U64,
+        stdout_bytes U32, stderr_bytes U32, all big-endian. Empty fields
+        remain present, with no padding or trailing bytes. Host UUID is
+        canonical lowercase, IP is netip.Unmap().String() without a zone;
+        account bytes are not normalized. Check lengths, counts, total
+        allocation, duration with reservation margin and capture limits
+        before casting or allocation. Fixed vectors in testdata/sudo-
+        invocation-v1.json are normative expectations, not catalog approval.
+        Source pin includes manifest provenance: openwatch:<full-
+        commit>:commands-sha256:<hash>, or
+        kensa:<version>:module-h1:<payload>:corpus-sha256:<hash>. Source
+        content hash uses OWSUDO-SOURCES/v1 plus zero, U32 file count, then
+        sorted root-relative S(path) and raw SHA-256(file). The source lock
+        is compiled; acceptance verifies it against actual files, module
+        checksum and the full corpus. Runtime neither fetches sources nor
+        generates approved pins. Cached command flags are [-n,-u,root,--];
+        password command flags [-k,-S,-p,@prompt,-u,root,--]; verification
+        flags [-k,-S,-p,@prompt,-u,root,-v]. No extra flags. Fixed policy
+        identifiers are sudo-argv/v1, posix-single-quote/v1, posix-sh-
+        exec/v1, inherit-login-env/v1, login-home/v1, no-pty/v1. No
+        environment override, PTY, cd prefix or sudo -D is allowed. Cached
+        direct uses stdin eof/v1 and no nonce. Password uses one-password-
+        line-then-eof/v1. Shell or password work uses hex128-lower/v1, 16
+        cryptographic random bytes as 32 lowercase hex. Only flags index 3
+        @prompt and the fixed shell nonce argument vary per exchange. The
+        prompt is OWPROMPT-<nonce>:. Shell uses /bin/sh -c wrapper, ow-exec,
+        nonce, script, ow-command, args. The exact wrapper is printf
+        'OWEXEC-%s\n' "$1" >&2 && shift && exec /bin/sh -c "$@". Nonces,
+        credentials and fingerprints are not stable hash inputs. Host
+        evidence must cover the actual invocation; no wildcard host grant is
+        inferred. Equal hashes never waive P6-02 revisions or session
+        ownership.
+      type: technical
+      enforcement: error
+    - id: C-18
+      description: >-
+        A private compiled reviewed catalog owns source lock, entry, exact
+        input, consumer, operation, form, exit meaning and mode eligibility.
+        No public raw descriptor factory or runtime registration exists,
+        with one exception (1.14.0, OW-96, replacing the unqualified
+        sentence): the cached-only scan read, built at run time for a
+        kensa_scan client. It has no password mode or profile, and
+        ResolveCommand, RunSudo and checkInvocation never accept it.
+        Inventory cannot grant password admission. Production catalog
+        validation and fixture tests use the same private validator and
+        exact lookup. Unknown/stale pins, changed input, forged labels,
+        zero/foreign descriptors and altered resolved fields refuse before
+        reservation or command session. Session owns the checked account,
+        registered owner and exclusively used connection; descriptors own
+        mode and positive reviewed timeout/capture bounds. Cached mode
+        rejects supplied password material and reserves none. Password
+        preparation must match the complete account and method. Run
+        hardcodes ordinary admission; Verify has its own built-in entry,
+        descriptor, digest-bound profile and verification admission, never
+        arbitrary commands. Profile provider is trusted composition, not
+        user input. Exact format/digest, host, username, root target,
+        evidence ID, expiry, one try, one PAM failure and invoking-user
+        properties are checked before admission and at both fences. Missing
+        profiles permit cached work only. Both password fences and
+        settlement remain mandatory. Results separate raw bounded output,
+        nullable exit, complete capture, execution evidence, password write
+        and settlement. Pre-launch refusal is not_started; launched
+        uncertainty is not_established and cannot settle as not_submitted
+        merely because no password was written. Preserve unknown and
+        unsupported_profile rules. Legacy ProtectedSudo and its string
+        profile remain unchanged and cannot feed or receive fallback from
+        this API. Durable profiles, epochs, database-time expiry and
+        revocation belong to later work. No production consumer is
+        activated.
+      type: technical
+      enforcement: error
+    - id: C-19
+      description: >-
+        Cached direct nonzero cannot prove execution or compliance,
+        regardless of diagnostic text or permission listing. Preserve raw
+        evidence with ErrExecutionNotEstablished. Cached direct zero needs
+        complete capture and a received status. A trusted shell marker with
+        complete output preserves an ordinary negative answer without
+        claiming auth rejection. Cache/NOPASSWD never verifies stored
+        password. Direct password commands require ACTIVE ordinary
+        admission, an exact profile and a reviewed zero-or-error entry.
+        Direct password Kensa checks and capability probes remain excluded
+        even with a profile. Password sent plus direct nonzero is
+        unsuccessful, not rejected; incomplete launched evidence is unknown.
+        A second nonce prompt is unsupported_profile. No automatic mode/form
+        retry follows denial, command error, lost capture or cancellation.
+        An unresolved exchange, including launch errors or absent terminal
+        status, closes its owned connection before returning. A signal-derived
+        code is not a received numeric status; retain the typed signal error
+        and leave raw status unknown when its origin cannot be established.
+        No new host grants or claim of full runtime/OS coverage follows from
+        this enabler.
+      type: technical
+      enforcement: error
+
+    - id: C-20
+      description: "Password sudo uses only opaque durable profile references through the store. Describe validates the private canonical invocation. Keep command and verification purposes distinct. Both fences enforce database expiry/revocation. Cached execution has no password profile. No in-memory claims, transport retry, consumer wiring or production source activation."
+      type: technical
+      enforcement: error
+
+    - id: C-21
+      description: "A private owned constructor retains raw connections and uses prepared account/method data. Require recorded, released, non-late, non-duplicate verified login, authoritative Overridden=false and fresh ACTIVE before client handoff. The private owned dial captures the committed ID and actual kind, then checks admission immediately before TCP. Expiry sends nothing and settles not_submitted once. Recording failure retains ownership and returns ErrNotRecorded through Settle-only retry. Direct ProtectedDial callers retain timing behavior."
+      type: technical
+      enforcement: error
+    - id: C-22
+      description: "Key-to-password fallback requires typed MethodNotOffered, zero key writes and recorded non-late non-duplicate released completion with Overridden=false, or a typed local key passphrase failure before reservation/network. Prepare the password against the same account and require independent ACTIVE admission in the same window. All other failures stop, including a VERIFYING fallback password. No reconnect or third leg follows."
+      type: technical
+      enforcement: error
+    - id: C-23
+      description: "Choose cached/password mode before commands. Cached work supplies no password/profile/reservation and never verifies. Password commands require exact command evidence before dedicated verification, then its own ordinary admission. Dedicated verification has its own descriptor/profile and may not run a command. Require recorded released non-late non-duplicate verified password with Overridden=false and fresh ACTIVE before proceeding. Liveness forbids password sudo. Separate admission/work contexts preserve callers and launch timeout. Check starts after reservation, before launch fence and channel creation; preserve normal settlement and launched uncertainty."
+      type: technical
+      enforcement: error
+    - id: C-24
+      description: "One cancelable per-client lease covers plain, cached, password and verification work. Verify-plus-command acquires once. Plain work uses private exact compiled entries, no raw session/stdin escape, except RunScanRead on a kensa_scan client (1.14.0, OW-96), which runs Kensa's bytes without stdin under the same lease. Close or poison wakes queued work without reconnect/replay. Preserve terminal evidence, nullable numeric status and raw output. Failed recording closes first and enqueues only ID/outcome once, while returning ErrNotRecorded. Queue retries only Settle. Only the separately bounded inventory consumers and fixed catalog entries are wired under C-25; no evidence issuer or Kensa consumer is enabled by this contract."
+      type: technical
+      enforcement: error
+
+    - id: C-25
+      description: "Protected consumers connect using the account from their sealed observation origin. Both eligible login legs share one action cap and operation window. Begin and commands never accept raw caller commands, credentials or renewed recording budgets."
+      type: security
+      enforcement: error
+
+    - id: C-26
+      description: "Kensa scan and preview require a same-store sealed observation origin with the exact consumer and General use. Both authentication legs use that account. Preview commands use exact read catalogs, chosen execution mode and complete exit evidence; scan commands use RunScanRead, cached only, with the same exit evidence (1.14.0, OW-96; replaces 'Commands use exact read catalogs'). Direct password checks refuse; cached denial is unavailable. Finish serializes and joins commands and retains connection poisoning and Close errors. No raw production read constructor is reachable."
+      type: technical
+      enforcement: error
+
+    - id: C-27
+      description: "A real DB reservation expires before TCP/command start. No launch occurs; original submission settles through the existing rules. No invented untransmittable/native proof or protection-state change. Real TCP/SSH cancellation, signal-only status, output truncation and lost status preserve typed causes, poison/join the client and stop queued calls. Secret transmission and settlement counts are exact."
+      type: technical
+      enforcement: error
+    - id: C-28
+      description: "Delayed session/admission setup consumes Work but not command execution timeout. The per-command clock starts at launch and cannot extend Work. Zero time at the launch boundary refuses."
       type: technical
       enforcement: error
 
@@ -250,11 +418,11 @@ spec:
       description: Dial against an unparseable private-key credential returns ErrInvalidKey BEFORE any network I/O — invariant verified by mocking the dial network func.
       priority: high
     - id: AC-11
-      description: Test stub returns exit 1 for `sudo -n cat /etc/shadow` then exit 0 for `sudo -S -k -p '' cat /etc/shadow` with the expected password on stdin. With AllowCredentialPassword=true and cred.AuthMethod=both + populated Password, ssh.RunSudo returns the fallback's (out, code=0, usedFallback=true) and the collector's runCycleWithTransport reports fallback count > 0.
+      description: Test stub returns exit 1 for `sudo -n cat /etc/shadow` then exit 0 for `sudo -S -k -p '' cat /etc/shadow` with the expected password on stdin. With AllowCredentialPassword=true and cred.AuthMethod=both + populated Password, ssh.RunSudo returns the fallback's (out, code=0, usedFallback=true). This legacy RunSudo compatibility behavior is outside protected inventory consumers, which select mode before launch.
       priority: critical
       references_constraints: [C-09]
     - id: AC-12
-      description: Same stub setup as AC-11 but AllowCredentialPassword=false. The sudo -n exit 1 propagates verbatim; ssh.RunSudo issues NO sudo -S -k call; usedFallback=false; the collector's per-cycle fallback count remains 0.
+      description: Same stub setup as AC-11 but AllowCredentialPassword=false. The sudo -n exit 1 propagates verbatim; ssh.RunSudo issues NO sudo -S -k call; usedFallback=false. Protected collector reads never use this retry helper.
       priority: critical
       references_constraints: [C-09]
     - id: AC-13
@@ -270,7 +438,7 @@ spec:
       priority: critical
       references_constraints: [C-10]
     - id: AC-16
-      description: After one collector.RunCycle against a host where the password fallback engaged for at least one sudo command, exactly one audit event of code `system.intelligence.sudo_password_used` is emitted with detail.credential_id = the credential UUID, detail.host_id = the host UUID, and detail.command_count = the number of distinct sudo commands that used the fallback. Cycles with zero fallback use emit zero such events.
+      description: After one protected collector.RunCycle against a host where an exact live profile permitted password mode for at least one sudo command, exactly one audit event of code `system.intelligence.sudo_password_used` is emitted with detail.credential_id = the credential UUID, detail.host_id = the host UUID, and detail.command_count = the number of distinct sudo commands that transmitted a password. Commands are never replayed after a cached result. Cycles with zero password use emit zero such events.
       priority: critical
       references_constraints: [C-09]
     - id: AC-17
@@ -278,19 +446,19 @@ spec:
       priority: critical
       references_constraints: [C-11]
     - id: AC-18
-      description: 'v1.2.0 — Liveness privilege probe parity. A stubbed SSH session returns exit 1 for `sudo -n true` then exit 0 for `sudo -S -k -p '''' true` with the credential password fed via stdin. With AllowCredentialSudoPassword=true and a credential carrying a non-empty Password, internal/sshprivilege.Probe returns ok=true. With the policy off (false) the probe returns ok=false and issues no sudo -S call.'
+      description: "The actual scheduled privilege path runs the closed cached-only true entry. Even when password policy is enabled, it never invokes password verification or password sudo. Established exit zero is evaluated true; non-established execution is not evaluated."
       priority: critical
       references_constraints: [C-09, C-10, C-11]
     - id: AC-19
-      description: 'v1.2.0 — Liveness privilege probe — credential cannot supply a password. cred.AuthMethod=ssh_key with empty cred.Password and AllowCredentialSudoPassword=true. The probe MUST NOT issue any sudo -S call (no Password to feed); the sudo -n exit 1 propagates as ok=false.'
+      description: "Missing account, unavailable protection, profile refusal and cached direct nonzero leave privilege not evaluated with a reason. Preserve cancellation and admission failure identities and prior privilege counters."
       priority: critical
       references_constraints: [C-09]
     - id: AC-20
-      description: 'v1.2.0 — OS discovery firewall parity. A stubbed SSH session returns exit 1 for `sudo -n ufw status` then exit 0 for `sudo -S -k -p '''' ufw status` (with active output) when fed the password via stdin. With policy on + password, discovery.probeFirewall returns service="ufw", status="active". With policy off or no password, the helper returns ok=false from this attempt (existing fall-through to the next firewall remains).'
+      description: "Discovery chooses a supported mode before a firewall read. Missing exact password evidence may choose cached before launch or refuse; a cached failure never repeats the read through password or root/plain mode."
       priority: critical
       references_constraints: [C-09, C-10, C-11]
     - id: AC-21
-      description: 'v1.2.0 — Negative invariant across all three sites: a sudo -n exit 0 MUST NOT trigger the fallback. Source-walk asserts that the three call sites (ssh.RunSudo, sshprivilege.Probe, discovery.probeFirewall) all gate the sudo -S retry behind a non-zero exit code from sudo -n and a runtime policy/credential check.'
+      description: "Production discovery, collection and scheduled privilege entry points have no raw credential, stdin or SSH escape. Closed selections reject modified bytes and unknown commands. Successful cached reads cause no password submission."
       priority: high
       references_constraints: [C-09, C-12]
     - id: AC-22
@@ -366,10 +534,12 @@ spec:
         v1.6.0. A refused reservation opens no connection and fences and
         settles nothing. A refused fence sends nothing over password,
         keyboard-interactive or publickey, and settles not_submitted. The
-        fence receives the credential as stored now, so a changed password, a
-        changed username and a deactivation reach it, and a credential that
-        cannot be read sends nothing. The reserved identifier is the one
-        computed from the material sent.
+        fence receives the credential as stored now, so a changed password,
+        a changed username and a deactivation reach it, and a credential
+        that cannot be read sends nothing. The reserved identifier is the
+        one computed from the material sent. Its authoritative reader is
+        owned by the store and also checks the bound host and both
+        revisions.
       priority: critical
       references_constraints: [C-15]
     - id: AC-30
@@ -410,7 +580,9 @@ spec:
         v1.6.0. With the real credential service and protection store, a
         password rotation or a soft deletion committed through the service
         after the dial asks for the fence, and before the store's fence
-        takes its locks, sends nothing, and the dial returns ErrFenceRefused.
+        takes its locks, sends nothing, and the dial returns
+        ErrFenceRefused. Host override/endpoint changes and ABA are also
+        refused with no secret write.
       priority: critical
       references_constraints: [C-15]
     - id: AC-34
@@ -427,12 +599,27 @@ spec:
       references_constraints: [C-15]
     - id: AC-35
       description: >-
-        v1.7.0. Initially unknown, expired, mismatched or unsupported profiles refuse before execution. A refused reservation and a multiline password start no command. Expiry during reservation or the pre-launch fence prevents execution. A changed or inactive stored credential is refused before launch with zero PAM failures and no block. Expiry during the prompt-time fence prevents the password write and records unknown for the launched invocation.
+        v1.7.0. Initially unknown, expired, mismatched or unsupported
+        profiles refuse before execution. A refused reservation and a
+        multiline password start no command. Expiry during reservation or
+        the pre-launch fence prevents execution. A changed or inactive
+        stored credential is refused before launch with zero PAM failures
+        and no block. Expiry during the prompt-time fence prevents the
+        password write and records unknown for the launched invocation. The
+        checked effective account, client endpoint and prepared binding must
+        match.
       priority: critical
       references_constraints: [C-16]
     - id: AC-36
       description: >-
-        v1.7.0. After the pre-launch fence, only the complete nonce prompt triggers the second fence and one password line. Split prompts work; lecture punctuation does not trigger a write. A prompt-time refusal sends nothing and returns the fence error without a misleading output-read error. No-prompt success cannot verify. A second prompt gets no second response and records unsupported_profile, even with incomplete output.
+        v1.7.0. After the pre-launch fence, only the complete nonce prompt
+        triggers the second fence and one password line. Split prompts work;
+        lecture punctuation does not trigger a write. A prompt-time refusal
+        sends nothing and returns the fence error without a misleading
+        output-read error. No-prompt success cannot verify. A second prompt
+        gets no second response and records unsupported_profile, even with
+        incomplete output. A binding edit before the prompt fence refuses
+        transmission without an automatic retry.
       priority: critical
       references_constraints: [C-16]
     - id: AC-37
@@ -455,3 +642,196 @@ spec:
         v1.7.0. Mandatory container tests show that NOPASSWD sends no password and cannot verify. Cached access does not validate a wrong stored password; a fresh check prompts and fails. Commands are quoted, a failing command executes once, and an unknown profile is refused before PAM.
       priority: critical
       references_constraints: [C-16]
+    - id: AC-41
+      description: >-
+        A real protected dial uses bound IP/port, exact effective login and
+        selected material for password, keyboard-interactive and key. Stale
+        preparation opens no connection. An edit after Reserve but before
+        Fence writes no secret, with no alternate method or legacy retry.
+      priority: critical
+      references_constraints: [C-15]
+    - id: AC-42
+      description: >-
+        Wrong client user or remote IP/port refuses every sudo mode before
+        any command. Cached-only uses checked account metadata without DEK
+        or fingerprint keys and never submits or verifies a password. Read-
+        only fallback requires matching prepared password material.
+      priority: critical
+      references_constraints: [C-16]
+    - id: AC-43
+      description: >-
+        An effective-account or revision edit between sudo launch and prompt
+        fences sends no password, retains launched uncertainty and never
+        retries an operation. Both fences use the store-owned transaction
+        reader.
+      priority: critical
+      references_constraints: [C-16]
+
+    - id: AC-44
+      description: >-
+        Actual received direct argv preserves spaces, empty values, quotes,
+        newlines and metacharacters under a command-only sudo rule that
+        denies a shell.
+      priority: critical
+      references_constraints: [C-17]
+
+    - id: AC-45
+      description: >-
+        Explicit shell preserves exact script and positional arguments. A
+        changed form never retries a command.
+      priority: critical
+      references_constraints: [C-17, C-19]
+
+    - id: AC-46
+      description: >-
+        All 21 fixed byte/hash vectors match. Every field position,
+        provenance, option, wrapper and context is bound. Array and empty
+        boundaries differ. Checked overflow and invalid limits refuse before
+        effects. Hash identity alone does not admit a catalog entry.
+      priority: critical
+      references_constraints: [C-17]
+
+    - id: AC-47
+      description: >-
+        Real catalog lookup rejects zero/foreign descriptors, unknown or
+        stale pins, changed input, wrong account/method, invalid limits and
+        cached password input before reservation/session. Caller slice
+        mutation cannot change a resolved descriptor.
+      priority: critical
+      references_constraints: [C-18]
+
+    - id: AC-48
+      description: >-
+        Root target is explicit. Other targets, wrong command paths and
+        unauthorized arguments refuse without changing form or host policy.
+      priority: critical
+      references_constraints: [C-17, C-19]
+
+    - id: AC-49
+      description: >-
+        Direct nonzero stays not established. Real catalog validation and
+        lookup reject forged consumer/operation/form/exit semantics;
+        profiles cannot override check exclusion.
+      priority: critical
+      references_constraints: [C-18, C-19]
+
+    - id: AC-50
+      description: >-
+        Successful permission listing cannot authorize later execution after
+        policy change, missing executable or timestamp expiry. Both listpw
+        directions are covered.
+      priority: critical
+      references_constraints: [C-19]
+
+    - id: AC-51
+      description: >-
+        Lost, split or truncated capture cannot establish an answer or cause
+        mode/form replay. Split complete prompts still permit at most one
+        password write. An unresolved exchange closes its owned connection
+        before returning and prevents later work on that connection. Healthy
+        completed exchanges remain sequentially reusable. Signal-only replies
+        leave raw exit status unknown and preserve typed signal evidence;
+        actual numeric statuses, including signal-like values, remain intact.
+      priority: critical
+      references_constraints: [C-18, C-19]
+
+    - id: AC-52
+      description: >-
+        An authorized shell marker and complete normal nonzero result retain
+        the negative answer. Cache and NOPASSWD cannot verify a password.
+        Incomplete capture forbids an established answer.
+      priority: critical
+      references_constraints: [C-18, C-19]
+
+    - id: AC-53
+      description: >-
+        Chosen mode never falls back after denial, command failure or
+        cancellation. A state-changing counter runs at most once.
+      priority: critical
+      references_constraints: [C-19]
+
+    - id: AC-54
+      description: >-
+        Direct password work retains both fences and settlement; nonzero is
+        unsuccessful. Run reserves ordinary work only; Verify uses its own
+        entry/type/profile and verification admission. Commands cannot spend
+        verification allowance. Legacy string profiles cannot enter either
+        new path.
+      priority: critical
+      references_constraints: [C-18, C-19]
+    - id: AC-55
+      description: "Require exact durable reference and descriptor; reject purpose, account, format, digest, mode, target, source and epoch substitutions. Dedicated Verify cannot use command evidence."
+      priority: critical
+      references_constraints: [C-20]
+    - id: AC-56
+      description: "Revoke or expire before launch: no PAM/session start. Revoke or expire at prompt: no password write, retain launched uncertainty and settle on recorded targets. Recording failure closes the owned connection; no transport replay."
+      priority: critical
+      references_constraints: [C-20]
+    - id: AC-57
+      description: "Reject zero, foreign-store and legacy in-memory references without launch. Stored lookup uses database time and no extra transaction within Fence. Preserve all canonical vectors, source pins and result/connection cleanup regressions."
+      priority: critical
+      references_constraints: [C-20]
+    - id: AC-58
+      description: "Constructor rejects missing dependencies and invalid owners without network. A timely ordinary overridden login returns no client even with Released=true, Late=false and ACTIVE. An older overridden verification reporting after a newer one succeeds cannot hand out its connection. Normal non-overridden controls pass. Test the owned post-Reserve/pre-TCP gate, retained ID and actual kind."
+      priority: critical
+      references_constraints: [C-21]
+    - id: AC-59
+      description: "Real SSH MethodNotOffered with zero key writes or typed local passphrase failure may use one separately admitted ACTIVE password. Keep the same account and admission window; record separate reservation IDs. No first verification in the fallback leg."
+      priority: critical
+      references_constraints: [C-22]
+    - id: AC-60
+      description: "Protection/storage refusal, host-key failure, cancel, malformed/weak key, unsupported/partial exchange, unsuccessful/unknown/ambiguous auth, failed/late/duplicate settlement or an overridden not_submitted key allow zero fallback writes. VERIFYING/BLOCKED password refuses. Include non-overridden positive control."
+      priority: critical
+      references_constraints: [C-21, C-22]
+    - id: AC-61
+      description: "Real Store and SSH fixtures enforce separate verification and command profiles. Missing command evidence launches no verification. Cache/NOPASSWD never verifies; liveness launches no password sudo. An older overridden verification cannot launch a command after another establishes ACTIVE. Both phase results survive later refusal; obsolete pre-launch verification may only proceed after a fresh ACTIVE check and ordinary admission."
+      priority: critical
+      references_constraints: [C-23]
+    - id: AC-62
+      description: "Admission wait does not consume a shorter execution timeout. A shorter caller context still wins. Barrier after successful Reserve expires only admission while work context and database reservation stay live: zero TCP/secret writes, one retained ID/kind and one normal settlement. Cover record failure and exact deadline equality. A started-before-boundary exchange keeps its work budget. Owned sudo keeps the same rule, both expiry fences and digest."
+      priority: critical
+      references_constraints: [C-21, C-23]
+    - id: AC-63
+      description: "Concurrent plain/cached/password work never overlaps on one owned connection. Queued cancel, close and poison launch nothing. Verification-plus-command owns one lease without nested acquisition. Unknown plain selections cannot escape the compiled catalog; RunScanRead is the one scan-only exception (1.14.0, OW-96, system-kensa-executor AC-42)."
+      priority: critical
+      references_constraints: [C-24]
+    - id: AC-64
+      description: "Lost status while a handler remains active prevents the next command. Signal-only response retains unknown numeric status. Launched cancellation poisons the connection. Real nonzero plain results preserve raw evidence; protection failures never become remote exit codes."
+      priority: critical
+      references_constraints: [C-24]
+    - id: AC-65
+      description: "After SSH or sudo recording failure, close before enqueue. Success/full/stopped/conflicting enqueue all retain ErrNotRecorded and original ID/outcome; return phase evidence even with error. Retry only Settle, never auth or commands. Cover post-Reserve pre-start failure and uncertain commit without any network replay."
+      priority: critical
+      references_constraints: [C-21, C-24]
+    - id: AC-66
+      description: "ConnectInventory uses one captured account. Revision edits refuse; default changes do not relabel output. Preserve key-first ACTIVE-only fallback, typed cancellation/slot_busy and post-reservation checks. Both legs share the same action deadline and ledger."
+      priority: critical
+      references_constraints: [C-25]
+    - id: AC-67
+      description: "Owned plain and sudo reads use compiled catalogs, apart from RunScanRead on a kensa_scan client (1.14.0, OW-96, system-kensa-executor AC-41), immutable limits and the original operation window. Slow prior layers and policy waits consume admission time. Later reads cannot renew it; unsupported forms and liveness password verification refuse."
+      priority: critical
+      references_constraints: [C-25]
+    - id: AC-68
+      description: "Same-store sealed Kensa origin is mandatory. Changed endpoint/account or wrong consumer refuses; no second account selection. Valid key/password controls preserve accepted fallback and submission rules."
+      priority: critical
+      references_constraints: [C-26]
+    - id: AC-69
+      description: "Direct password checks refuse before Reserve; cached direct denial is not a negative verdict. Exact shell marker plus live profile preserves negative answers. Missing marker, output truncation and signal-only replies are unavailable, with no mode retry."
+      priority: critical
+      references_constraints: [C-26]
+    - id: AC-70
+      description: "A delayed command and a second Run serialize on one connection. Cancellation/lost status poisons it and joins active work; queued calls never launch. Correct Close is idempotent and retained by Finish."
+      priority: critical
+      references_constraints: [C-26]
+    - id: AC-71
+      description: "A real DB reservation expires before TCP/command start. No launch occurs; original submission settles through the existing rules. No invented untransmittable/native proof or protection-state change."
+      priority: critical
+      references_constraints: [C-27]
+    - id: AC-72
+      description: "Real TCP/SSH cancellation, signal-only status, output truncation and lost status preserve typed causes, poison/join the client and stop queued calls. Secret transmission and settlement counts are exact."
+      priority: critical
+      references_constraints: [C-27]
+    - id: AC-73
+      description: "Delayed session/admission setup consumes Work but not command execution timeout. The per-command clock starts at launch and cannot extend Work. Zero time at the launch boundary refuses."
+      priority: critical
+      references_constraints: [C-28]

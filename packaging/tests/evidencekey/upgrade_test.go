@@ -6,6 +6,8 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
+	"io/fs"
 	"net/http"
 	"os"
 	"os/exec"
@@ -18,6 +20,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/Hanalyx/openwatch/internal/db/migrations"
 	"github.com/Hanalyx/openwatch/internal/remediation"
 )
 
@@ -203,6 +206,35 @@ func (b *pkgBox) keptPublicKeys(except ...string) map[string]string {
 	return out
 }
 
+// startup is the packaged serve's startup line about the evidence key.
+func (b *pkgBox) startup() map[string]any {
+	for _, line := range strings.Split(b.step("cat", "/tmp/serve.log"), "\n") {
+		if strings.Contains(line, "kensa evidence signing key loaded") || strings.Contains(line, "remediation unavailable") {
+			var m map[string]any
+			if json.Unmarshal([]byte(line), &m) == nil {
+				return m
+			}
+		}
+	}
+	return nil
+}
+
+// latestMigration is the highest migration version this tree embeds.
+func latestMigration(t *testing.T) string {
+	t.Helper()
+	entries, err := fs.ReadDir(migrations.FS(), ".")
+	if err != nil {
+		t.Fatal(err)
+	}
+	latest := 0
+	for _, e := range entries {
+		if n, err := strconv.Atoi(strings.SplitN(e.Name(), "_", 2)[0]); err == nil && n > latest {
+			latest = n
+		}
+	}
+	return strconv.Itoa(latest)
+}
+
 // remediate runs one remediation through the packaged serve and returns its
 // request id; the record is read separately, because the reader needs the
 // schema of this tree.
@@ -217,7 +249,10 @@ func (b *pkgBox) remediate() uuid.UUID {
 
 // @ac AC-18
 // An RPM and a DEB upgrade from a signing-key package keep K1 and its public
-// key, and a record from before the upgrade verifies after it.
+// key, and the upgraded serve reports K1 and refuses apply. Restated from
+// 1.0.0 (OW-106), "a record from before the upgrade verifies after it":
+// packages built from this tree write no record, because no reviewed mutation
+// catalog is admitted. OW-123 AC-1 restores the record proof.
 func TestKensaEvidenceKey_PackageUpgradeKeepsKey(t *testing.T) {
 	t.Run("system-kensa-evidence-key/AC-18", func(t *testing.T) {
 		requirePackagingBuild(t)
@@ -243,7 +278,9 @@ func TestKensaEvidenceKey_PackageUpgradeKeepsKey(t *testing.T) {
 				pubsBefore := b.step("ls", pkgPubDir)
 				b.serve()
 				l.createFixtureHost()
-				a := b.remediate()
+				if st := b.startup(); st["key_id"] != k1 {
+					t.Errorf("older package startup key %v, want %s", st["key_id"], k1)
+				}
 				b.step("serve-stop")
 
 				b.step("upgrade", pkgs["new"])
@@ -255,10 +292,11 @@ func TestKensaEvidenceKey_PackageUpgradeKeepsKey(t *testing.T) {
 					t.Errorf("public key files %q after upgrade, want %q", p, pubsBefore)
 				}
 				b.serve()
-				bRec := l.record(b.remediate())
-				trust := b.trustDirFrom(b.keptPublicKeys())
-				wantSigned(t, l, "record A after upgrade", l.record(a), k1, trust)
-				wantSigned(t, l, "record B", bRec, k1, trust)
+				if st := b.startup(); st["level"] != "INFO" || st["key_id"] != k1 {
+					t.Errorf("upgraded serve startup level %v key %v, want INFO with %s", st["level"], st["key_id"], k1)
+				}
+				l.resetHostMode()
+				l.refusedApply(l.newRequest())
 			})
 		}
 	})
@@ -296,10 +334,11 @@ func downloadGA(t *testing.T, kind, dir string) string {
 // The key is named by a relative KENSA_SIGNING_KEY, which the service
 // resolves in its working directory, /var/lib/openwatch, and the upgrade is
 // started from another directory. Using only the package's installed public
-// key archive, an auditor verifies the historical v1 projection and the new
-// signed original; without the operator key's file in that trust directory,
-// verification fails even though the operator's my.pub still exists on the
-// host.
+// key archive, an auditor verifies the historical v1 projection; without the
+// operator key's file in that trust directory, verification fails even though
+// the operator's my.pub still exists on the host. The candidate reports the
+// operator key and refuses apply (restated from 1.0.0; see the comment at
+// record B's former place below).
 func TestKensaEvidenceKey_UpgradeFromV086WithOperatorKey(t *testing.T) {
 	t.Run("system-kensa-evidence-key/AC-19", func(t *testing.T) {
 		requirePackagingBuild(t)
@@ -333,8 +372,8 @@ func TestKensaEvidenceKey_UpgradeFromV086WithOperatorKey(t *testing.T) {
 
 				// The installer starts outside the service's directory.
 				b.step("upgrade", cand, "/root/elsewhere")
-				if v := b.step("version"); v != "69" {
-					t.Errorf("schema version after upgrade %s, want 69", v)
+				if v, want := b.step("version"), latestMigration(t); v != want {
+					t.Errorf("schema version after upgrade %s, want this tree's latest, %s", v, want)
 				}
 				if f := b.step("file-facts", pkgKeyFile); f != "absent" {
 					t.Errorf("a second key was generated at %s", pkgKeyFile)
@@ -358,9 +397,17 @@ func TestKensaEvidenceKey_UpgradeFromV086WithOperatorKey(t *testing.T) {
 				if code, out := l.verify(aAfter, trust); code != 0 || !strings.Contains(out, `"valid":true`) {
 					t.Errorf("record A with the installed archive: kensa verify exit %d: %s", code, out)
 				}
+				// Restated from 1.0.0 (OW-106), where the candidate also wrote
+				// record B, a signed original that verified with the archive:
+				// the candidate reports the operator key and refuses apply,
+				// because no reviewed mutation catalog is admitted. OW-123 AC-1
+				// restores record B.
 				b.serve()
-				bRec := l.record(b.remediate())
-				wantSigned(t, l, "record B with the installed archive", bRec, opID, trust)
+				if st := b.startup(); st["level"] != "INFO" || st["key_id"] != opID {
+					t.Errorf("candidate startup level %v key %v, want INFO with the operator key %s", st["level"], st["key_id"], opID)
+				}
+				l.resetHostMode()
+				l.refusedApply(l.newRequest())
 
 				// Control: the operator's own copy is still on the host, but a
 				// trust directory built from the archive without the operator
@@ -369,10 +416,8 @@ func TestKensaEvidenceKey_UpgradeFromV086WithOperatorKey(t *testing.T) {
 					t.Fatal("control needs the operator's my.pub to still exist")
 				}
 				without := b.trustDirFrom(b.keptPublicKeys(opID))
-				for name, rec := range map[string]record{"record A": aAfter, "record B": bRec} {
-					if code, out := l.verify(rec, without); code != 1 || !strings.Contains(out, "not found in trust dir") {
-						t.Errorf("%s without the operator key's archive file: exit %d %s, want 1 and not found in trust dir", name, code, out)
-					}
+				if code, out := l.verify(aAfter, without); code != 1 || !strings.Contains(out, "not found in trust dir") {
+					t.Errorf("record A without the operator key's archive file: exit %d %s, want 1 and not found in trust dir", code, out)
 				}
 			})
 		}

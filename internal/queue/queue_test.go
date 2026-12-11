@@ -23,10 +23,7 @@ import (
 
 func freshPool(t *testing.T) *pgxpool.Pool {
 	t.Helper()
-	pool := dbtest.Pool(t)
-	ctx := context.Background()
-	_, _ = pool.Exec(ctx, "TRUNCATE TABLE job_queue")
-	return pool
+	return dbtest.FreshPool(t)
 }
 
 // @ac AC-13

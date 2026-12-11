@@ -213,6 +213,12 @@ variable, and the scan uses it as entered. A value such as `three` where a
 whole number belongs produces a verdict measured against that text, not an
 error. Check a value against the rule before saving it.
 
+**A saved variable turns off remediation previews and fixes in v0.9.0.**
+Scans apply your values. Previews and fixes run only commands OpenWatch has
+reviewed, and those were reviewed for Kensa's default values, so while any scan
+variable is saved, previews and fixes are refused. Remove the
+saved values to use them again.
+
 ---
 
 ## Reading scan results

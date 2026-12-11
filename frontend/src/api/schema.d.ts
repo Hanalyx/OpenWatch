@@ -1421,6 +1421,10 @@ export interface paths {
          *     a scan does when the host is unreachable. It is not cached: a plan
          *     describes the host as it is now, and a stale preview is worse than none.
          *
+         *     Failure detail includes a closed reason, read_kind preview and coverage
+         *     state. It never includes credentials, native owner identity or blocking
+         *     submission identifiers. A refusal is not a successful empty plan.
+         *
          *     Free core, like the single-rule fix it previews. RBAC:
          *     remediation:read. Spec api-remediation.
          */
@@ -3197,6 +3201,7 @@ export interface components {
             credentials: components["schemas"]["CredentialResponse"][];
         };
         HostResponse: {
+            observation_attempts?: components["schemas"]["ObservationAttempts"];
             /** Format: uuid */
             id: string;
             hostname: string;
@@ -3229,7 +3234,64 @@ export interface components {
             /** @description Host's own compliance target framework family (absent when unset/inheriting). */
             target_framework?: string;
         };
+        ObservationProvenance: {
+            /** Format: uuid */
+            operation_id: string;
+            /** Format: uuid */
+            host_id: string;
+            /** Format: uuid */
+            credential_id?: string;
+            /** Format: int64 */
+            host_revision: number;
+            /** Format: int64 */
+            credential_revision?: number;
+            hostname: string;
+            endpoint: string;
+            port: number;
+            username?: string;
+            /** Format: int64 */
+            generation: number;
+            /** Format: date-time */
+            captured_at: string;
+        };
+        FieldObservationStatus: {
+            /** @enum {string} */
+            evaluation: "evaluated" | "not_evaluated" | "unknown";
+            /** @enum {string} */
+            origin_status: "current" | "origin_changed" | "unknown";
+            /** @enum {string} */
+            attempt_origin_status: "current" | "origin_changed" | "unknown";
+            reason?: string;
+            /** Format: date-time */
+            attempt_at?: string | null;
+            /** Format: date-time */
+            observed_at?: string | null;
+            /** Format: int64 */
+            generation?: number;
+            attempt_origin?: components["schemas"]["ObservationProvenance"];
+            value_origin?: components["schemas"]["ObservationProvenance"];
+        };
+        /** @description Per-field attempt and value attribution. Missing values remain unknown. */
+        ObservationAttempts: {
+            [key: string]: components["schemas"]["FieldObservationStatus"];
+        };
+        ObservationStatus: {
+            /** @enum {string} */
+            evaluation: "evaluated" | "not_evaluated" | "unknown";
+            /** @enum {string} */
+            origin_status: "current" | "origin_changed" | "unknown";
+            reason?: string;
+            /** Format: date-time */
+            attempt_at?: string | null;
+            /** Format: date-time */
+            observed_at?: string | null;
+            /** Format: int64 */
+            generation?: number;
+            value?: boolean | null;
+        };
         HostLiveness: {
+            observation_attempts?: components["schemas"]["ObservationAttempts"];
+            privilege_observation?: components["schemas"]["ObservationStatus"];
             /** @enum {string} */
             reachability_status: "reachable" | "unreachable" | "unknown";
             /** @enum {string} */
@@ -3253,6 +3315,13 @@ export interface components {
             enabled: boolean;
         };
         HostMonitoringHistoryEntry: {
+            /** @enum {string} */
+            disposition?: "applied" | "superseded" | "stale_origin" | "unknown";
+            /** Format: uuid */
+            operation_id?: string | null;
+            /** Format: int64 */
+            generation?: number;
+            privilege_observation?: components["schemas"]["ObservationStatus"];
             /** Format: int64 */
             id: number;
             /** Format: uuid */
@@ -3493,6 +3562,7 @@ export interface components {
             scan_state?: "queued" | "running" | null;
         };
         HostListItem: {
+            observation_attempts?: components["schemas"]["ObservationAttempts"];
             /** Format: uuid */
             id: string;
             hostname: string;
@@ -4007,6 +4077,17 @@ export interface components {
             nist?: number | null;
         };
         RemediationRequest: {
+            /**
+             * @description True when the request is executed or staged and OpenWatch holds a
+             *     protected record of the change it can roll back. False for a
+             *     change applied before protected remediation, which OpenWatch
+             *     cannot roll back, and for any request that is not executed or
+             *     staged. A permanent property of the request's record: it does not
+             *     say whether reviewed mutation support is available now, which a
+             *     rollback reports separately as 503 remediation.unavailable.
+             */
+            rollback_available: boolean;
+            protected_mutation?: components["schemas"]["ProtectedMutationSummary"];
             /** Format: uuid */
             id: string;
             /** Format: uuid */
@@ -4080,6 +4161,20 @@ export interface components {
              *     order.
              */
             pre_state?: components["schemas"]["RemediationPreState"][];
+        };
+        ProtectedMutationSummary: {
+            /** @enum {integer} */
+            version: 1;
+            /** @enum {string} */
+            kind: "apply" | "rollback";
+            /** @enum {string} */
+            disposition: "queued" | "in_progress" | "completed" | "not_started" | "failed" | "progress_unknown" | "recording_unknown" | "not_recorded" | "restored" | "rollback_failed" | "stale_origin";
+            reason: string;
+            /** @enum {string} */
+            origin_disposition: "not_applicable" | "current" | "account_changed" | "endpoint_changed";
+            /** @enum {string} */
+            progress: "not_started" | "reported" | "unknown";
+            unresolved: boolean;
         };
         /**
          * @description What remediating one rule on one host would do. Produced by Kensa
@@ -4482,6 +4577,38 @@ export interface components {
             rules_fail: number;
             rules_skipped: number;
             rules_error: number;
+            protected_read?: components["schemas"]["ProtectedScanRead"];
+        };
+        /** @description Safe stored read summary. Absent means legacy unknown. Counts describe attempted work, not compliance outcomes. */
+        ProtectedScanRead: {
+            /** @enum {integer} */
+            version: 1;
+            /** @enum {string} */
+            coverage: "complete" | "unavailable";
+            /** @description Closed failure category; never raw engine text */
+            reason?: string;
+            /** Format: int64 */
+            commands: number;
+            /** Format: int64 */
+            attempts: number;
+            /** Format: int64 */
+            password_writes: number;
+            /** Format: int64 */
+            supported: number;
+            /** Format: int64 */
+            unsupported: number;
+            /** @description Whether the scanned rules are the pinned Kensa corpus. Absent for a scan recorded before this was kept. */
+            corpus_pinned?: boolean;
+            /**
+             * Format: int64
+             * @description Every command the scan's ledger chained.
+             */
+            total_commands?: number;
+            /**
+             * Format: int64
+             * @description Present when the ledger stored only this many command records of total_commands.
+             */
+            truncated_at?: number;
         };
         ScanList: {
             scans: components["schemas"]["ScanSummary"][];
@@ -4792,6 +4919,7 @@ export interface components {
             next_cursor?: string | null;
         };
         IntelligenceState: {
+            observation_attempts?: components["schemas"]["ObservationAttempts"];
             /** Format: uuid */
             host_id: string;
             /** @description Free-form host_intelligence_state.snapshot — mirrors collector.Snapshot */
@@ -4891,7 +5019,7 @@ export interface components {
              * @description Present only on stale entries: why the category was not re-observed this run
              * @enum {string}
              */
-            reason?: "denied" | "failed" | "timeout";
+            reason?: "denied" | "failed" | "timeout" | "partial" | "unknown" | "origin_changed" | "not_attempted" | "not_evaluated" | "blocked" | "paused" | "verifying" | "not_verifying" | "slot_busy" | "cooldown" | "allowance_used" | "recovery_required" | "no_profile" | "account_changed" | "protection_unavailable" | "host_key_refused" | "transport" | "canceled" | "auth_unsuccessful" | "unsupported_profile" | "not_recorded" | "method_not_offered" | "local_decrypt_failed" | "invalid_key" | "weak_key" | "execution_not_established" | "sudo_password_required" | "sudo_refused" | "admission_expired" | "policy_refused" | "unsupported_engine";
         };
         /**
          * @description Map of fact category -> freshness. Absent categories were never
@@ -4908,6 +5036,7 @@ export interface components {
          *     column-for-column. Spec system-host-discovery.
          */
         HostSystemInfo: {
+            observation_attempts?: components["schemas"]["ObservationAttempts"];
             /** Format: uuid */
             host_id: string;
             os_name?: string | null;
@@ -8424,9 +8553,18 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
+            /** @description Protected preview refused by account policy or admission */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
             /**
              * @description The host could not be planned against (unreachable, auth, or sudo).
-             *     The body names which.
+             *     The body carries a closed safe reason without raw engine output.
              */
             502: {
                 headers: {
@@ -8436,8 +8574,17 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description Planning is unavailable because the Kensa rule corpus is not loaded or the Kensa engine could not start. The body names which. */
+            /** @description Protection, credentials, recording or the pinned Kensa corpus is unavailable */
             503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description The original preview operation deadline expired */
+            504: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -8669,7 +8816,13 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description Request is not in the executed state */
+            /**
+             * @description remediation.wrong_state when the request is not executed or staged;
+             *     remediation.rollback_unavailable when it is, but OpenWatch holds no
+             *     protected record of the change it can roll back (the request's
+             *     rollback_available is false), such as a change applied before
+             *     protected remediation. Neither is retryable.
+             */
             409: {
                 headers: {
                     [name: string]: unknown;

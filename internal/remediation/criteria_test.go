@@ -153,6 +153,11 @@ func TestRemediation_AlreadyCompliantIsReadOnTheRemediationPathOnly(t *testing.T
 		allowed := map[string]bool{
 			"internal/kensa/remediatefunc.go":       true, // mapTxns, the remediation adapter
 			"internal/worker/remediation_worker.go": true, // mapExecTxns
+			// The protected remediation path: the result type the engine's
+			// remediation transactions are copied into, and the adapter that
+			// copies them.
+			"internal/mutationresult/types.go":     true,
+			"internal/protectedmutation/native.go": true,
 		}
 		var readers, sites []string
 		for _, dir := range []string{"internal", "cmd"} {
@@ -192,7 +197,7 @@ func TestRemediation_AlreadyCompliantIsReadOnTheRemediationPathOnly(t *testing.T
 		}
 		// Positive control: the scan must still find the remediation-path
 		// reads, or it is passing because it reads nothing.
-		for _, f := range []string{"internal/kensa/remediatefunc.go", "internal/worker/remediation_worker.go"} {
+		for _, f := range []string{"internal/kensa/remediatefunc.go", "internal/worker/remediation_worker.go", "internal/protectedmutation/native.go"} {
 			found := false
 			for _, r := range readers {
 				found = found || r == f

@@ -18,6 +18,8 @@ import (
 	"net/http"
 	"testing"
 
+	"github.com/Hanalyx/openwatch/internal/db/dbtest"
+
 	"github.com/google/uuid"
 
 	"github.com/Hanalyx/openwatch/internal/audit"
@@ -69,8 +71,7 @@ func TestAPI_HostsList_DefaultsToPerHostEffectiveTarget(t *testing.T) {
 		// excluded because it belongs to the RHEL 10 benchmark. It also has 1
 		// cis_rhel9 rule. So STIG total=2/pass=1 (NOT the family-union total=3).
 		hostA := seedFleetHost(t, pool, user)
-		if _, err := pool.Exec(ctx,
-			`UPDATE hosts SET target_framework='stig', os_family='rhel', os_version='9.6' WHERE id=$1`, hostA); err != nil {
+		if _, err := dbtest.PolicyExec(ctx, pool, hostA, `UPDATE hosts SET target_framework='stig', os_family='rhel', os_version='9.6' WHERE id=$1`, hostA); err != nil {
 			t.Fatalf("set host A target/os: %v", err)
 		}
 		seedFleetRuleStateWithFrameworks(t, pool, hostA, "a.stig9.pass", "pass", map[string]string{"stig_rhel9": "x"})
@@ -81,8 +82,7 @@ func TestAPI_HostsList_DefaultsToPerHostEffectiveTarget(t *testing.T) {
 		// Host B is a RHEL 9 host with NO target and (this test sets no org
 		// default) scores All rules: 1 CIS rule -> total=1.
 		hostB := seedFleetHost(t, pool, user)
-		if _, err := pool.Exec(ctx,
-			`UPDATE hosts SET os_family='rhel', os_version='9.6' WHERE id=$1`, hostB); err != nil {
+		if _, err := dbtest.PolicyExec(ctx, pool, hostB, `UPDATE hosts SET os_family='rhel', os_version='9.6' WHERE id=$1`, hostB); err != nil {
 			t.Fatalf("set host B os: %v", err)
 		}
 		seedFleetRuleStateWithFrameworks(t, pool, hostB, "b.cis.pass", "pass", map[string]string{"cis_rhel9": "x"})
@@ -153,8 +153,7 @@ func TestAPI_FleetScore_DefaultsToOrgLens(t *testing.T) {
 		// evaluations=2 (pass+fail), passing=1 -> 0.5. The stig_rhel10 pass is
 		// excluded (family-union would wrongly give 2/3).
 		h := seedFleetHost(t, pool, user)
-		if _, err := pool.Exec(ctx,
-			`UPDATE hosts SET os_family='rhel', os_version='9.6' WHERE id=$1`, h); err != nil {
+		if _, err := dbtest.PolicyExec(ctx, pool, h, `UPDATE hosts SET os_family='rhel', os_version='9.6' WHERE id=$1`, h); err != nil {
 			t.Fatalf("set host os: %v", err)
 		}
 		seedFleetRuleStateWithFrameworks(t, pool, h, "s9.pass", "pass", map[string]string{"stig_rhel9": "x"})

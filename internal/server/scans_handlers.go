@@ -298,6 +298,25 @@ func toAPIScanSummary(s scanresult.ScanSummary) api.ScanSummary {
 		RulesSkipped:  s.RulesSkipped,
 		RulesError:    s.RulesError,
 	}
+	if read := s.ProtectedRead; read != nil {
+		out.ProtectedRead = &api.ProtectedScanRead{Version: api.ProtectedScanReadVersion(read.Version), Coverage: api.ProtectedScanReadCoverage(read.Coverage), Commands: read.Commands, Attempts: read.Attempts, PasswordWrites: read.PasswordWrites, Supported: read.Supported, Unsupported: read.Unsupported}
+		if read.Reason != "" {
+			reason := read.Reason
+			out.ProtectedRead.Reason = &reason
+		}
+		if read.CorpusPinned != nil {
+			pinned := *read.CorpusPinned
+			out.ProtectedRead.CorpusPinned = &pinned
+		}
+		if read.TotalCommands > 0 {
+			total := read.TotalCommands
+			out.ProtectedRead.TotalCommands = &total
+		}
+		if read.TruncatedAt > 0 {
+			truncated := read.TruncatedAt
+			out.ProtectedRead.TruncatedAt = &truncated
+		}
+	}
 	out.StartedAt = s.StartedAt
 	out.FinishedAt = s.FinishedAt
 	// Human-friendly host label (detail endpoint only; empty on list rows,

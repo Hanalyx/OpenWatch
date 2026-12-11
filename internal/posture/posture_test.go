@@ -25,13 +25,11 @@ import (
 
 func freshPool(t *testing.T) *pgxpool.Pool {
 	t.Helper()
-	pool := dbtest.Pool(t)
+	pool := dbtest.FreshPool(t)
 	ctx := context.Background()
 	for _, stmt := range []string{
 		"TRUNCATE TABLE posture_snapshots CASCADE",
 		"TRUNCATE TABLE host_rule_state CASCADE",
-		"TRUNCATE TABLE hosts CASCADE",
-		"TRUNCATE TABLE users CASCADE",
 	} {
 		if _, err := pool.Exec(ctx, stmt); err != nil {
 			t.Logf("truncate (ok if benign): %v", err)
@@ -186,7 +184,7 @@ func TestRollup_UpsertCountsAndExclusions(t *testing.T) {
 		_ = seedHost(t, pool, user) // never scanned
 		deleted := seedHost(t, pool, user)
 		seedRuleState(t, pool, deleted, "d1", "fail", "high")
-		if _, err := pool.Exec(ctx, `UPDATE hosts SET deleted_at = now() WHERE id = $1`, deleted); err != nil {
+		if _, err := dbtest.PolicyExec(ctx, pool, deleted, `UPDATE hosts SET deleted_at = now() WHERE id = $1`, deleted); err != nil {
 			t.Fatalf("soft delete: %v", err)
 		}
 
@@ -336,8 +334,7 @@ func TestRollup_PerFamilyOSResolvedSeries(t *testing.T) {
 		user := seedUser(t, pool)
 
 		h := seedHost(t, pool, user)
-		if _, err := pool.Exec(ctx,
-			`UPDATE hosts SET os_family='rhel', os_version='9.6' WHERE id=$1`, h); err != nil {
+		if _, err := dbtest.PolicyExec(ctx, pool, h, `UPDATE hosts SET os_family='rhel', os_version='9.6' WHERE id=$1`, h); err != nil {
 			t.Fatalf("set os: %v", err)
 		}
 		// STIG: stig_rhel9 (1 pass, 1 fail) + stig_rhel10 (1 pass, wrong OS).
@@ -457,7 +454,7 @@ func TestTrends_WindowOrderingAndFleetAggregates(t *testing.T) {
 		// Soft-deleted host's snapshots vanish from the fleet view.
 		ghost := seedHost(t, pool, user)
 		seedSnapshot(t, pool, ghost, 0, 0, 99, true)
-		if _, err := pool.Exec(ctx, `UPDATE hosts SET deleted_at = now() WHERE id = $1`, ghost); err != nil {
+		if _, err := dbtest.PolicyExec(ctx, pool, ghost, `UPDATE hosts SET deleted_at = now() WHERE id = $1`, ghost); err != nil {
 			t.Fatalf("soft delete: %v", err)
 		}
 
@@ -636,8 +633,7 @@ func TestRollup_ZeroOutcomeScanReconcilesTheDay(t *testing.T) {
 		// The framework series is OS-RESOLVED, so a stig_rhel9 key only produces
 		// a series on a RHEL 9 host. Without the OS the first rollup writes no
 		// per-family row and there is nothing for step 5 to reconcile.
-		if _, err := pool.Exec(ctx,
-			`UPDATE hosts SET os_family='rhel', os_version='9.6' WHERE id=$1`, h); err != nil {
+		if _, err := dbtest.PolicyExec(ctx, pool, h, `UPDATE hosts SET os_family='rhel', os_version='9.6' WHERE id=$1`, h); err != nil {
 			t.Fatalf("set host OS: %v", err)
 		}
 
@@ -860,8 +856,7 @@ func TestRollup_MissingRuleStateIsNotProofOfZeroOutcomes(t *testing.T) {
 		// state at all.
 		setup := func(name string, counts *specfixture.Fields) uuid.UUID {
 			h := seedHost(t, pool, user)
-			if _, err := pool.Exec(ctx,
-				`UPDATE hosts SET os_family='rhel', os_version='9.6' WHERE id=$1`, h); err != nil {
+			if _, err := dbtest.PolicyExec(ctx, pool, h, `UPDATE hosts SET os_family='rhel', os_version='9.6' WHERE id=$1`, h); err != nil {
 				t.Fatalf("%s: set host OS: %v", name, err)
 			}
 			for i := 0; i < earlier.Int("passing"); i++ {

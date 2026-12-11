@@ -1,7 +1,7 @@
 spec:
   id: frontend-scan-detail
   title: Scan detail page + per-rule evidence/OSCAL drill-down
-  version: "1.3.0"
+  version: "1.4.0"
   status: approved
   tier: 2
 
@@ -166,3 +166,12 @@ spec:
         finish time.
       priority: high
       references_constraints: [C-09]
+    - id: AC-11
+      description: >-
+        v1.4.0 - ScanReadNotes, under the scan's metadata, names a
+        protected scan whose rules were not the pinned corpus
+        (corpus_pinned false) and one whose command ledger was truncated,
+        with "truncated_at of total_commands". It renders nothing when
+        neither applies or when the scan has no read summary.
+      priority: high
+      references_constraints: [C-01]

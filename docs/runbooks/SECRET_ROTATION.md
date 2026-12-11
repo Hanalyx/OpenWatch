@@ -431,6 +431,14 @@ prints the key ID and file, or a stable code and reason such as
 `evidence_public_key_missing`. Each process also logs the key ID it signs
 with when it starts.
 
+After replacing the key file, restart serve and the worker. A running
+process keeps signing only with the key it reported when it started. Until
+it restarts, it refuses every apply and rollback before contacting a host,
+with the code `evidence_key_changed` and the reason "the Kensa evidence
+signing key changed after this process started; restart it to use the new
+key". If the new key is not usable, for example because its public file is
+not in the directory yet, the refusal names that key's own code instead.
+
 ## Rotate the TLS certificate
 
 > **Before you start**

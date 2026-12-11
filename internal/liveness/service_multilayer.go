@@ -11,14 +11,15 @@ package liveness
 
 import (
 	"context"
-	"errors"
-	"fmt"
-	"log/slog"
+	"net"
+	"strconv"
 	"time"
+
+	"github.com/Hanalyx/openwatch/internal/connprofile"
+	"github.com/Hanalyx/openwatch/internal/credprotect"
 
 	"github.com/Hanalyx/openwatch/internal/systemconfig"
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 )
 
 // WithPinger returns a new Service that uses the supplied Pinger for
@@ -75,7 +76,8 @@ func (s *Service) WithMonitoringHistory(enabled bool) *Service {
 // and each chained Service owns its own inFlight set.
 func (s *Service) shallowCopy() *Service {
 	out := &Service{
-		pool:            s.pool,
+		pool:             s.pool,
+		observationStore: s.observationStore, protectedProbe: s.protectedProbe,
 		emit:            s.emit,
 		bus:             s.bus,
 		probeFunc:       s.probeFunc,
@@ -100,18 +102,61 @@ func (s *Service) shallowCopy() *Service {
 // with at least a Pinger or a privilege probe. When both are nil, the
 // legacy single-layer path runs unchanged.
 func (s *Service) multiLayerEnabled() bool {
-	return s.pinger != nil || s.privProbe != nil
+	return s.pinger != nil || s.protectedProbe != nil
 }
 
 // probeMultiLayerHost runs one multi-layer probe and persists the
 // result. Used by tickMultiLayer. Returns (newBand, priorBand,
 // changed, err) so callers can audit + publish a transition event
 // without re-reading the row.
-func (s *Service) probeMultiLayerHost(ctx context.Context, hostID uuid.UUID, ip string, port int) (MonitoringState, MonitoringState, bool, error) {
-	addr := fmt.Sprintf("%s:%d", ip, port)
-	mp := NewMultiLayerProbe(s.pinger, s.privProbe, s.effectiveTimeout())
-	result := mp.Probe(ctx, HostID(hostID.String()), ip, addr)
-	return s.persistMultiLayer(ctx, hostID, result)
+func (s *Service) probeMultiLayerHost(ctx context.Context, hostID uuid.UUID, _ string, _ int) (MonitoringState, MonitoringState, bool, error) {
+	if s.pool == nil {
+		return StateUnknown, StateUnknown, false, credprotect.ErrProcessUnavailable
+	}
+	timeout := s.effectiveTimeout()
+	budget, err := credprotect.NewReadBudget(ctx, 30*time.Second+4*timeout+credprotect.RecordingReserve)
+	if err != nil {
+		return StateUnknown, StateUnknown, false, err
+	}
+	defer budget.Close()
+	store := s.observationRepository()
+	origin, err := store.CaptureObservation(budget.WorkContext(), credprotect.ObservationSelection{HostID: hostID, Consumer: credprotect.ObservationScheduled})
+	if err != nil {
+		return StateUnknown, StateUnknown, false, err
+	}
+	ip, port := origin.Endpoint()
+	addr := net.JoinHostPort(ip.String(), strconv.Itoa(int(port)))
+	reason := "not_attempted"
+	var hints connprofile.Profile
+	probe := func(ctx context.Context, _ HostID, _ string, t time.Duration) (bool, bool, error) {
+		if s.protectedProbe == nil {
+			reason = "protection_unavailable"
+			return false, false, credprotect.ErrProcessUnavailable
+		}
+		observed := s.protectedProbe(ctx, origin, budget, t)
+		reason = observed.Reason
+		hints = observed.Hints
+		return observed.Evaluation == credprotect.ObservationEvaluated, observed.OK, observed.Err
+	}
+	mp := NewMultiLayerProbe(s.pinger, probe, timeout)
+	result := mp.Probe(budget.WorkContext(), HostID(hostID.String()), ip.String(), addr)
+	if s.pinger == nil {
+		result.PingOK = false
+	}
+	result.PrivilegeReason = reason
+	result.Hints = hints
+	budget.FinishWork()
+	band, prior := StateUnknown, StateUnknown
+	changed := false
+	err = budget.Record(func(record context.Context) error {
+		var e error
+		band, prior, changed, e = s.saveObservation(record, store, origin, result)
+		return e
+	})
+	if err != nil {
+		return prior, prior, false, err
+	}
+	return band, prior, changed, nil
 }
 
 // effectiveTimeout pulls the per-probe budget from the live config
@@ -122,132 +167,6 @@ func (s *Service) effectiveTimeout() time.Duration {
 		return time.Duration(cfg.TimeoutSec) * time.Second
 	}
 	return DefaultProbeTimeout
-}
-
-// persistMultiLayer UPSERTs the new host_liveness columns + appends a
-// history row (when enabled). Returns (newBand, priorBand, changed,
-// err) — the caller decides whether to emit audit + bus events on a
-// transition.
-func (s *Service) persistMultiLayer(ctx context.Context, hostID uuid.UUID, r MultiLayerResult) (MonitoringState, MonitoringState, bool, error) {
-	now := s.clock()
-
-	// Read prior counters + band.
-	var (
-		priorBand string
-		prev      LayerCounters
-	)
-	err := s.pool.QueryRow(ctx, `
-		SELECT
-			monitoring_state,
-			ping_consecutive_failures, ping_consecutive_successes,
-			ssh_consecutive_failures,  ssh_consecutive_successes,
-			privilege_consecutive_failures, privilege_consecutive_successes
-		FROM host_liveness
-		WHERE host_id = $1`, hostID).Scan(
-		&priorBand,
-		&prev.PingFail, &prev.PingOK,
-		&prev.SSHFail, &prev.SSHOK,
-		&prev.PrivilegeFail, &prev.PrivilegeOK,
-	)
-	hasPrior := err == nil
-	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		return StateUnknown, StateUnknown, false, fmt.Errorf("read prior multilayer: %w", err)
-	}
-	if !hasPrior {
-		priorBand = string(StateUnknown)
-	}
-
-	thresholds := s.multiThresholds
-	if thresholds == (MultiLayerThresholds{}) {
-		thresholds = DefaultMultiLayerThresholds()
-	}
-	next, band, changed := BandForMultiLayer(MonitoringState(priorBand), prev, thresholds, r)
-
-	// Derive the legacy reachability_status (3-value) so v1.2.x callers
-	// keep working. SSH-reachable → 'reachable'; everything else →
-	// 'unreachable'; if SSH wasn't even attempted (ping failed) →
-	// 'unreachable'.
-	legacyStatus := StatusUnreachable
-	if r.SSHOK {
-		legacyStatus = StatusReachable
-	}
-	consec := totalFailures(next, r)
-
-	// Adaptive next_probe_at — same band table the v1.2.x code uses,
-	// but driven by the multi-layer band rather than (reachable + count).
-	cfg := s.readConfig()
-	nextProbeAt := now.Add(bandIntervalForMonitoringState(band, cfg))
-
-	responseMS := nullableInt(int(r.TotalRTT / time.Millisecond))
-	if r.FirstFailedLayer == LayerPing {
-		responseMS = nil
-	}
-	lastErrType := nullableString(multiLayerErrorType(r))
-
-	stateChangeAt := now
-	if hasPrior && priorBand == string(band) {
-		// Same band; preserve prior state-change time by passing the
-		// existing value back through the UPSERT.
-		stateChangeAt = now // we'll read+write below in a single statement
-	}
-
-	_, err = s.pool.Exec(ctx, `
-		INSERT INTO host_liveness
-			(host_id, reachability_status, monitoring_state, last_probe_at,
-			 last_response_ms, consecutive_failures,
-			 last_state_change_at, last_error_type, next_probe_at, updated_at,
-			 ping_consecutive_failures, ping_consecutive_successes,
-			 ssh_consecutive_failures,  ssh_consecutive_successes,
-			 privilege_consecutive_failures, privilege_consecutive_successes)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $4,
-		        $10, $11, $12, $13, $14, $15)
-		ON CONFLICT (host_id) DO UPDATE SET
-			reachability_status            = EXCLUDED.reachability_status,
-			monitoring_state               = EXCLUDED.monitoring_state,
-			last_probe_at                  = EXCLUDED.last_probe_at,
-			last_response_ms               = EXCLUDED.last_response_ms,
-			consecutive_failures           = EXCLUDED.consecutive_failures,
-			last_state_change_at           = CASE
-				WHEN host_liveness.monitoring_state = EXCLUDED.monitoring_state
-				THEN host_liveness.last_state_change_at
-				ELSE EXCLUDED.last_state_change_at
-			END,
-			last_error_type                = EXCLUDED.last_error_type,
-			next_probe_at                  = EXCLUDED.next_probe_at,
-			updated_at                     = EXCLUDED.updated_at,
-			ping_consecutive_failures      = EXCLUDED.ping_consecutive_failures,
-			ping_consecutive_successes     = EXCLUDED.ping_consecutive_successes,
-			ssh_consecutive_failures       = EXCLUDED.ssh_consecutive_failures,
-			ssh_consecutive_successes      = EXCLUDED.ssh_consecutive_successes,
-			privilege_consecutive_failures = EXCLUDED.privilege_consecutive_failures,
-			privilege_consecutive_successes = EXCLUDED.privilege_consecutive_successes`,
-		hostID, string(legacyStatus), string(band), now,
-		responseMS, consec,
-		stateChangeAt, lastErrType, nextProbeAt,
-		next.PingFail, next.PingOK,
-		next.SSHFail, next.SSHOK,
-		next.PrivilegeFail, next.PrivilegeOK,
-	)
-	if err != nil {
-		return band, MonitoringState(priorBand), false, fmt.Errorf("upsert multilayer: %w", err)
-	}
-
-	if s.historyEnabled {
-		if err := s.appendHistory(ctx, hostID, now, band, MonitoringState(priorBand), changed, r); err != nil {
-			// Diagnostic failure must not break the probe — log and move on.
-			slog.WarnContext(ctx, "liveness: history append failed",
-				slog.String("host_id", hostID.String()), slog.String("err", err.Error()))
-		}
-	}
-	return band, MonitoringState(priorBand), changed, nil
-}
-
-// totalFailures projects layer-specific counters back onto the legacy
-// host_liveness.consecutive_failures column so existing reads keep
-// working. We sum failure counters across attempted layers; an empty
-// (all-pass) probe contributes 0.
-func totalFailures(c LayerCounters, _ MultiLayerResult) int {
-	return c.PingFail + c.SSHFail + c.PrivilegeFail
 }
 
 // multiLayerErrorType maps the failing layer + low-level error onto
@@ -288,36 +207,4 @@ func bandIntervalForMonitoringState(band MonitoringState, cfg systemconfig.Conne
 		return time.Duration(cfg.MaintenanceSec) * time.Second
 	}
 	return time.Duration(cfg.OnlineSec) * time.Second
-}
-
-// appendHistory inserts one host_monitoring_history row.
-func (s *Service) appendHistory(ctx context.Context, hostID uuid.UUID, when time.Time, band, prior MonitoringState, changed bool, r MultiLayerResult) error {
-	var previousState any
-	if changed {
-		previousState = string(prior)
-	}
-	var failedLayer any
-	if r.FirstFailedLayer != LayerNone {
-		failedLayer = string(r.FirstFailedLayer)
-	}
-	var errMsg any
-	if r.PingErr != nil {
-		errMsg = r.PingErr.Error()
-	} else if r.SSHErr != nil {
-		errMsg = r.SSHErr.Error()
-	} else if r.PrivilegeErr != nil {
-		errMsg = r.PrivilegeErr.Error()
-	}
-	_, err := s.pool.Exec(ctx, `
-		INSERT INTO host_monitoring_history
-			(host_id, check_time, monitoring_state, previous_state,
-			 response_time_ms, ping_ok, ssh_ok, privilege_ok,
-			 failed_layer, error_message, error_type)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
-		hostID, when, string(band), previousState,
-		nullableInt(int(r.TotalRTT/time.Millisecond)),
-		r.PingOK, r.SSHOK, r.PrivilegeOK,
-		failedLayer, errMsg, multiLayerErrorType(r),
-	)
-	return err
 }

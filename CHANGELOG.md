@@ -10,7 +10,67 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- When credential protection cannot start, or a worker cannot finish
+  recording an abandoned mutation, the log line now names the cause: the
+  PostgreSQL SQLSTATE and message, a fixed "database connection failed", or
+  a known OpenWatch condition. It never carries the connection string. The
+  reconcile warning repeats a cause at most once a minute and says how many
+  repeats it held back.
+- `GET /api/v1/health` answers `degraded` when Kensa's remediation store
+  will not open. Shortly after it starts, `openwatch serve` checks a copy of
+  the store in the background, so a large store does not delay startup;
+  health reads `healthy` until the check finishes, and only two failed
+  checks, 5 seconds apart, mark it `degraded`. The log line
+  `kensa store check failed twice` carries the code
+  `kensa_store_unavailable` and the reason. The check needs free space
+  beside the store of twice its size plus 64 MiB; with less, it logs
+  `kensa store check skipped` and health stays `healthy`. See
+  docs/runbooks/KENSA_REMEDIATION_STORE.md.
+- Protected scans run Kensa's commands without the reviewed-command list,
+  as v0.8 did. Remediation previews and fixes still use only reviewed
+  commands. A scan never sends a sudo password: on a host whose sudo asks
+  for one, the scan fails with `sudo_password_required` and the host's
+  earlier results stay current.
+- Scans honor a custom rules directory and saved scan-variable overrides
+  again. The scan detail page says when the rules were not the pinned Kensa
+  corpus. A saved scan-variable override disables remediation previews and
+  fixes in v0.9.0.
+- A scan command whose output is larger than the scan limit no longer fails
+  the scan: the rules that ran it are recorded as errors, which count
+  neither for nor against the score. If no rule ran it, the scan fails with
+  `output_cap`.
+- A scan's command evidence is now a chained, recomputable record of every
+  command. After 8000 commands, records are chained but no longer stored;
+  the scan still completes, the scan detail page says the ledger was
+  truncated, and the worker logs one warning.
+- A protected scan that is refused now logs one warning naming the scan,
+  the host, the rule when known, the refusal code, what kind of refusal it
+  was, and how many commands were refused. It never logs a command or a
+  variable's value.
+- A rollback of a remediation applied before protected remediation now
+  answers 409 `remediation.rollback_unavailable` with a fixed message, not a
+  500. OpenWatch holds no protected record it could roll such a change back
+  from. Remediation requests now carry a required `rollback_available` field,
+  and the host page offers Roll back only when it is true.
+- A rollback queued by the earlier version and left on the queue across the
+  upgrade is still not run, and its request's review note now says so and
+  names the change's Kensa transaction ID. The approver's note is kept.
+
 Upgrade notes:
+
+- **Changes applied before the upgrade** cannot be rolled back by OpenWatch.
+  Keep the earlier version's Kensa store at `OPENWATCH_KENSA_STORE_PATH`
+  (`/var/lib/openwatch/kensa/remediation.db` on a packaged install) and back
+  it up with the database. To undo such a change by hand, run, as the
+  `openwatch` user:
+  `kensa rollback --txn <kensa-transaction-id> -H <host> -u <ssh-user> --sudo --db /var/lib/openwatch/kensa/remediation.db`.
+  If kensa refuses, its message names the flag and value to re-run with; read
+  it before accepting, since each one confirms a risk.
+  <!-- TODO(OW-98): verify against the Kensa v0.14.0 CLI and CHANGELOG before release; written to v0.12.0. -->
+  The upgrade procedure, "Changes applied before the upgrade", has the
+  details.
 
 - **Install `kensa-rules` only from the OpenWatch release that matches your
   `openwatch`.** Kensa also publishes a package named `kensa-rules` that

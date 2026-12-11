@@ -39,7 +39,19 @@ spec:
   # unexpected k.key, pub/ or mode change is reported (owner, 2026-12-05).
   # 1.1.0 (OW-114, 2026-12-10): C-04 adds kensa_store_unavailable, a Kensa
   # remediation store that will not open; C-05 is unchanged.
-  version: "1.1.0"
+  # 1.2.0, amended by OW-96 (2026-12-11), which puts apply and rollback on the
+  # protected mutation path: until a reviewed mutation catalog is admitted,
+  # :execute answers 503 remediation.unavailable and queues nothing, so no
+  # process writes a signed record. AC-10 to AC-14, AC-18 and AC-19 are
+  # restated as the key reported at startup plus that refusal, each naming the
+  # 1.0.0 statement it replaces. That a composition signs with the reported
+  # key is proven at the Signing seam (cmd/openwatch evidenceKeySigning and
+  # protectedmutation prepareNative) by mutation-checked unit tests. OW-123
+  # AC-1 admits the catalog and restores the end-to-end signing proofs.
+  # In AC-19 the refused execute is counted against the request and against
+  # the totals before it: the job of the remediation v0.8.6 ran before the
+  # upgrade stays in the queue as completed (strict CI at 09f149fb).
+  version: "1.2.0"
   status: draft
   tier: 1
 
@@ -403,65 +415,95 @@ spec:
     - id: AC-06
       description: >
         A refused apply fails the request with the stable reason before any
-        host contact.
+        host contact. Restated by OW-96 for the protected mutation path: the
+        1.0.0 inputs named kensa.Executor.WithRemediationUnavailable, which no
+        longer exists; the refusal is now protectedmutation.Signing.Refused,
+        the job fails with last_error "unavailable" and is never retried (the
+        receipt invariant keeps a completed job for a completed or restored
+        decision), and the 1.0.0 rule_corpus_unavailable case is
+        engine_unavailable because a protected apply takes its rule from the
+        reviewed variant and never reads the corpus.
       priority: critical
       references_constraints: [C-04, C-05]
       inputs:
-        path: worker.RemediationWorker.ProcessJob with the real remediation.Service and PostgreSQL
-        executor: "kensa.Executor with a counting RemediateFunc, then WithRemediationUnavailable(<code>, <message>)"
+        path: "worker protected remediation processor with the real protectedmutation.Store and PostgreSQL (TestProtectedApplyRefusedFailsBeforeHost, tag openwatch_adapter_fixture)"
+        signing: "protectedmutation.Signing{Refused: {code: <case>, message: <message>}}"
         cases:
           evidence_key_missing: {message: "the Kensa evidence signing key /etc/openwatch/keys/kensa-evidence.key does not exist"}
           evidence_key_not_configured: {message: "no Kensa evidence signing key is configured"}
           evidence_public_key_missing: {message: "the public key for the Kensa evidence signing key /etc/openwatch/keys/kensa-evidence.key (key ID ab12) is not in /etc/openwatch/keys/kensa-evidence-public"}
           evidence_key_unreadable: {message: "the Kensa evidence signing key /etc/openwatch/keys/kensa-evidence.key cannot be read"}
-          rule_corpus_unavailable: {message: "the Kensa rule corpus is not loaded on this server"}
+          engine_unavailable: {message: "<mutationresult.RefusalEngineUnavailableMessage>"}
       expected_output:
-        remediate_calls: 0
+        host_commands: 0
+        host_authentications: 0
         request_status: failed
         review_note: "Remediation did not start: <message>. No host change was made."
         review_note_excludes: ["permission denied", "lstat", "open ", "kensa:"]
         journal_rows: 0
-        audit: {code: remediation.executed, count: 1, outcome: failed, reason_code: <case>}
-        job_status: completed
+        audit: {code: remediation.executed, count: 1, outcome: failure, detail: {outcome: not_started, reason: unavailable, reason_code: <case>}}
+        terminal_decision: {code: <case>, reason: unavailable, disposition: not_started}
+        job: {status: failed, last_error: unavailable}
+        runnable_jobs_after: 0
+        failure_alerts: "at least 1"
     - id: AC-07
       description: >
         A refused rollback says it did not start and leaves the apply record
-        intact; once the key is usable the same handle rolls back.
+        intact; once the key is usable the same handle rolls back. Restated by
+        OW-96 for the protected mutation path: the 1.0.0 inputs named
+        kensa.Executor.WithRemediationUnavailable, which no longer exists. The
+        refused rollback is TestProtectedRollbackRefusedPreservesApply (tag
+        openwatch_adapter_fixture); the later rollback of the same handle is
+        protectedmutation TestRollbackAttemptAfterRefusal, because the worker
+        fixture's adapter coordinator cannot restore a native rollback.
       priority: critical
       references_constraints: [C-04, C-06]
       inputs:
-        path: worker.RemediationWorker.ProcessJob with the real remediation.Service and PostgreSQL
-        seed: "a request executed through a committed transaction, journal row 1, recovery handle T"
-        first: "rollback job on an executor WithRemediationUnavailable(evidence_key_missing, <message>)"
-        then: "rollback job on an executor with a counting RollbackFunc"
+        path: "worker protected remediation processor with the real protectedmutation.Store and PostgreSQL"
+        seed: "a request executed through a committed protected apply, journal row 1, recovery handle T"
+        first: "rollback of T with protectedmutation.Signing{Refused: {code: evidence_key_missing, message: <message>}}"
+        then: "rollback of T with a usable signing key (protectedmutation TestRollbackAttemptAfterRefusal)"
       expected_output:
         first:
-          rollback_calls: 0
+          host_commands: 0
           request_status: executed
           review_note: unchanged
           journal_rows: 1
           first_reversible_txn: T
-          audit: {code: remediation.rolled_back, outcome: not_started, reason_code: evidence_key_missing}
+          audit: {code: remediation.rolled_back, outcome: failure, detail: {outcome: not_started, reason_code: evidence_key_missing}}
+          terminal_decision: {code: evidence_key_missing}
           job: {status: failed, last_error: "rollback did not start: <message>"}
         then:
-          rollback_calls: 1
-          rollback_txn: T
+          rollback_target: T
           request_status: rolled_back
     - id: AC-08
       description: >
         With apply and rollback refused for an unusable signing key, the plan
-        preview stays wired and answers live.
+        preview stays wired and answers live. Restated by OW-96: the 1.0.0
+        composition case named kensa.NewProductionRemediation, which no longer
+        exists; the protected preview is composed by
+        kensa.NewProductionReadFuncs, which never reads the signing key
+        (TestProtectedPreviewComposesWithoutSigningKey). The 1.0.0 http case
+        is dropped: the server holds no key state and no unavailable reason,
+        so a live plan closure answers the same with any key (api-remediation
+        AC-13), and the process case shows apply refused while the preview
+        answers 200. Restated in 1.1.0 (OW-96): the process case runs in its
+        own lab whose rules directory is the whole pinned Kensa corpus, copied
+        from the module directory the source lock pins and checked against
+        its digests, and previews sysctl-net-ipv4-ip-forward, a rule with
+        supported preview reads. A one-rule directory is not the pinned
+        corpus, so preview refuses it whatever the key, and the lab rule
+        etc-group-backup-permissions has no supported preview read.
       priority: high
       references_constraints: [C-04]
       inputs:
         cases:
-          composition: {function: kensa.NewProductionRemediation, key: "<tmp>/absent.key, or a usable key without its kept public key, or KENSA_SIGNING_KEY=<tmp>/operator-gone.key", rules: internal/kensa/testdata/evidencekey}
-          http: {operation: getRemediationPlan, request: "GET /api/v1/remediation/requests/{rid}/plan with a viewer session", plan_func: live, plan_unavailable_reason: ""}
-          process: {process: "dist/openwatch serve", key_file: "<tmp>/absent.key", host: local SSH fixture, request: "GET /api/v1/remediation/requests/{rid}/plan"}
+          composition: {function: kensa.NewProductionReadFuncs, key: "KENSA_SIGNING_KEY=<tmp>/operator-gone.key", host: local SSH fixture answering the reviewed preview commands}
+          process: {process: "dist/openwatch serve", key_file: "<tmp>/absent.key", host: local SSH fixture, rules_dir: "the pinned Kensa rules tree", rule: sysctl-net-ipv4-ip-forward, request: "GET /api/v1/remediation/requests/{rid}/plan", test: TestKensaEvidenceKey_PlanWithUnusableKey}
+          replaces: '1.0.0 process case in TestKensaEvidenceKey_ScanAndPlanWithUnusableKey, on the one-rule lab with etc-group-backup-permissions, expecting host_file_mode 0600 after the plan'
       expected_output:
-        composition: {remediate: nil, rollback: nil, plan: wired, unavailable_code: "<the key's code>", KENSA_SIGNING_KEY_after: "its value before"}
-        http: {status: 200, schema: RemediationPlan, body: {rule_id: etc-group-backup-permissions}}
-        process: {startup_log: {plan_preview: true}, status: 200, steps: "at least 1", host_file_mode: "0600"}
+        composition: {plan: wired, preview_rule_id: sysctl-net-ipv4-ip-forward, KENSA_SIGNING_KEY_after: "its value before"}
+        process: {startup_log: {plan_preview: true}, status: 200, steps: "at least 1", host_sysctl_state: "unchanged across the plan"}
     - id: AC-09
       description: >
         A scan of a real host completes while the signing key is unusable.
@@ -472,94 +514,124 @@ spec:
         key: "OPENWATCH_KENSA_EVIDENCE_SIGNING_KEY_FILE=<tmp>/absent.key"
         host: local SSH fixture (internal/ssh/testdata/sshd-faillock), user ops with NOPASSWD sudo
         action: "POST /api/v1/hosts/{id}/scans with the fixture rule etc-group-backup-permissions"
+        test: TestKensaEvidenceKey_ScanWithUnusableKey
+        replaces: "1.0.0 scan case in TestKensaEvidenceKey_ScanAndPlanWithUnusableKey, kept unchanged; the plan case moved to AC-08's own lab"
       expected_output:
         startup_log: {level: ERROR, code: evidence_key_missing}
         scan_status: completed
         rule_results: 1
     - id: AC-10
       description: >
-        serve signs evidence with the provisioned key, and an auditor verifies
-        it with only the kept public key.
+        serve reports the provisioned key at startup and refuses apply without
+        contacting the host. Restated from 1.0.0, "serve signs evidence with
+        the provisioned key, and an auditor verifies it with only the kept
+        public key": no reviewed mutation catalog is admitted, so serve writes
+        no record; that a composition signs with the reported key is proven by
+        TestEvidenceKeySigning_UsableKey and TestProtectedComposeSignsWithReportedKey.
+        OW-123 AC-1 restores the 1.0.0 statement once a reviewed mutation
+        catalog is admitted.
       priority: critical
       references_constraints: [C-01, C-03, C-09]
       inputs:
+        test: TestKensaEvidenceKey_ServeReportsKeyAndRefusesApply
         process: dist/openwatch serve with its in-process worker
         key: "K1, JWT key and DEK provisioned by the real provision-identity-keys.sh, run as root in a rockylinux:9 container with the service user mapped to the test's uid and gid, into <tmp>/keys"
         host: local SSH fixture, /etc/group- at mode 0600
         action: one approved remediation of etc-group-backup-permissions
       expected_output:
-        startup_log: {msg: kensa evidence signing key loaded, key_id: K1}
-        request_status: executed
-        ssh_commands_naming_etc_group_dash: "at least 1 (positive control for AC-14's contact check)"
-        host_file_mode: "0644"
-        reader_form: signed_original
-        envelope_signing_key_id: K1
-        kensa_verify: {build: "cmd/kensa from the pinned module github.com/Hanalyx/kensa v0.12.0", trust_dir: "copy of <tmp>/keys/kensa-evidence-public", exit: 0, valid: true}
+        startup_log: {level: INFO, msg: kensa evidence signing key loaded, key_id: K1}
+        execute: {status: 503, error_code: remediation.unavailable}
+        request_status: approved
+        mutation_actions: 0
+        remediation_jobs: 0
+        ssh_commands_changing_etc_group_dash: 0
+        host_file_mode: "0600"
     - id: AC-11
       description: >
-        The standalone worker signs with the same key while serve runs.
+        The standalone worker, run while serve runs, reports the same key and
+        kept public key file as serve, and apply is refused with nothing
+        queued for either. Restated from 1.0.0, "the standalone worker signs
+        with the same key while serve runs".
+        OW-123 AC-1 restores the 1.0.0 statement once a reviewed mutation
+        catalog is admitted.
       priority: critical
       references_constraints: [C-01, C-03, C-09]
       inputs:
+        test: TestKensaEvidenceKey_WorkerReportsSameKey
         processes: "dist/openwatch serve and dist/openwatch worker, same configuration, both running"
         host: local SSH fixture
-        action: "two approved remediations; while one is processed the other process is paused (SIGSTOP) and resumed afterwards, so each process takes one"
-        taken_by_evidence: "the Kensa transaction id is in that process's own Kensa store file"
+        action: one approved remediation, :execute through serve
       expected_output:
         startup_key_ids: {serve: K1, worker: K1}
-        records: 2
-        taken_by: [serve, worker]
-        envelope_signing_key_ids: [K1, K1]
-        kensa_verify_each: {exit: 0, valid: true}
+        startup_public_key: the same file for both
+        execute: {status: 503, error_code: remediation.unavailable}
+        request_status: approved
+        remediation_jobs: 0
+        host_file_mode: "0600"
     - id: AC-12
       description: >
-        A record written before a restart verifies after it with the kept
-        public key, and the new process signs with the same key.
+        A serve process started after a restart reports the same key and kept
+        public key file as before it, and apply stays refused. Restated from
+        1.0.0, "a record written before a restart verifies after it with the
+        kept public key, and the new process signs with the same key".
+        OW-123 AC-1 restores the 1.0.0 statement once a reviewed mutation
+        catalog is admitted.
       priority: critical
       references_constraints: [C-03, C-09]
       inputs:
+        test: TestKensaEvidenceKey_RestartReportsSameKey
         steps:
-          - "serve writes record A, then stops (SIGTERM)"
-          - "a new serve process starts with the same configuration and writes record B"
+          - "serve starts and reports its key, then stops (SIGTERM)"
+          - "a new serve process starts with the same configuration"
       expected_output:
-        new_process_startup_key_id: K1
-        record_a_after_restart: {reader_form: signed_original, kensa_verify_exit: 0}
-        record_b_signing_key_id: K1
+        startup_key_ids: {first: K1, after_restart: K1}
+        startup_public_key: the same file before and after
+        execute_after_restart: {status: 503, error_code: remediation.unavailable, remediation_jobs: 0}
     - id: AC-13
       description: >
-        A record written before a key rotation verifies after it, using only
-        the kept public keys, and depends on the old public key.
+        After a key rotation serve reports the new key, the old public key file
+        is kept beside the new one, and apply stays refused. Restated from
+        1.0.0, "a record written before a key rotation verifies after it,
+        using only the kept public keys, and depends on the old public key".
+        OW-123 AC-1 restores the 1.0.0 statement once a reviewed mutation
+        catalog is admitted.
       priority: critical
       references_constraints: [C-08, C-09]
       inputs:
+        test: TestKensaEvidenceKey_RotationReportsNewKey
         steps:
-          - "serve writes record A with K1"
+          - "serve starts and reports K1, then stops"
           - "provision-identity-keys.sh --rotate-kensa-evidence-key, then serve restarted"
-          - "serve writes record C"
-        control: "trust directory without K1.pub"
       expected_output:
-        startup_key_id_after_rotation: K2
-        record_c_signing_key_id: K2
+        startup_key_ids: {before_rotation: K1, after_rotation: K2}
         public_key_files: [K1.pub, K2.pub]
-        record_a_verify: {exit: 0, valid: true}
-        record_c_verify: {exit: 0, valid: true}
-        control_record_a: {exit: 1, error_contains: "not found in trust dir"}
+        execute_after_rotation: {status: 503, error_code: remediation.unavailable, remediation_jobs: 0}
     - id: AC-14
       description: >
-        serve and the standalone worker refuse apply with an unusable key and
-        open no connection to the host while they run.
+        serve and the standalone worker, each run with an unusable key, log the
+        key's refusal at startup, apply is refused, and no connection reaches
+        the host while they run. Restated from 1.0.0, where the request ended
+        failed with the key's not-started note and a usable-key control
+        applied: no reviewed mutation catalog is admitted, so :execute answers
+        503 for every key, the usable one included. The key's own refusal of
+        a queued apply, with that note and no host contact, is proven by
+        TestProtectedApplyRefusedFailsBeforeHost (AC-06).
+        OW-123 AC-1 restores the 1.0.0 statement once a reviewed mutation
+        catalog is admitted.
       priority: critical
       references_constraints: [C-02, C-04, C-05]
       inputs:
+        test: TestKensaEvidenceKey_UnusableKeyRefusesApply
         host: local SSH fixture, /etc/group- at mode 0600
-        processes: "[serve, worker]; for worker, serve is stopped and the signed execute job is enqueued directly"
+        processes: "[serve, worker]; for worker, the standalone worker runs beside serve with the same key setting, and :execute goes through serve"
+        request: one approved request shared by every case; each refused execute leaves it approved, and a second open request for the same host and rule is 409
         isolation: "maintenance_global set for liveness, discovery, intelligence and scans, discovery on first contact off, and the jobs lab setup left queued removed, before any process starts; remediation does not read maintenance"
         contact_evidence: "count of sshd \"Connection from\" lines (LogLevel VERBOSE), one per accepted TCP connection, from before serve starts until both processes have stopped; each count comes from a docker logs read that succeeded, and a failed read fails the test without printing the log"
         log_read_check: {harness: "countConnections with a docker on PATH that prints a Connection from line and exits 1, read twice; then one that prints two such lines and exits 0", expected: {failed_reads: "an error each time, no count, the log text absent from the error", control_count: 2}}
         controls:
           tcp_connect_and_close: {action: "open a TCP connection to the fixture and close it before the SSH handshake", expected_connections: 1}
           ssh_session_without_command: {action: "log in over SSH and close without running anything", expected_connections: 1}
-          usable_key_control: {key_file: "the provisioned key", processes: "[serve, worker]", expected: {request_status: executed, connections: "a positive increase", host_file_mode: "0644"}}
+          usable_key_control: {key_file: "the provisioned key", processes: "[serve, worker]", expected: {startup_log: "INFO kensa evidence signing key loaded with K1", execute: 503 remediation.unavailable, connections: 0, host_file_mode: "0600"}, note: "Restated from 1.0.0, where it applied and the count rose; the connection controls above are the count's positive controls"}
         cases:
           missing: {key_file: "<tmp>/absent.key", reason: "the Kensa evidence signing key <tmp>/absent.key does not exist"}
           unreadable: {key_file: "<tmp>/unreadable.key at mode 0000", run_as: non-root, reason: "the Kensa evidence signing key <tmp>/unreadable.key cannot be read"}
@@ -567,8 +639,9 @@ spec:
           not_configured: {OPENWATCH_KENSA_EVIDENCE_SIGNING_KEY_FILE: "", KENSA_SIGNING_KEY: "", reason: "no Kensa evidence signing key is configured"}
       expected_output:
         startup_log: {level: ERROR, code: "<case code>", reason: "<case reason>"}
-        request_status: failed
-        review_note: "Remediation did not start: <case reason>. No host change was made."
+        execute: {status: 503, error_code: remediation.unavailable}
+        request_status: approved
+        remediation_jobs: 0
         journal_rows: 0
         connections_while_processes_ran: 0
         host_file_mode: "0600"
@@ -649,31 +722,44 @@ spec:
         env_file: {exit: 0, stdout: "key_file=/srv/op/k$$HOME.key\nkey_source=KENSA_SIGNING_KEY\npublic_key_dir=/etc/openwatch/keys/kensa-evidence-public\n"}
     - id: AC-18
       description: >
-        An RPM and a DEB upgrade from a signing-key package keep the key, and
-        a record from before the upgrade verifies after it.
+        An RPM and a DEB upgrade from a signing-key package keep the key and
+        its public key files, and the upgraded serve reports that key and
+        refuses apply. Restated from 1.0.0, "and a record from before the
+        upgrade verifies after it": packages built from this tree write no
+        record, because no reviewed mutation catalog is admitted.
+        OW-123 AC-1 restores the 1.0.0 statement once a reviewed mutation
+        catalog is admitted.
       priority: critical
       references_constraints: [C-07, C-09]
       inputs:
+        test: TestKensaEvidenceKey_PackageUpgradeKeepsKey
         harness: "packaging/tests/evidencekey: a rockylinux:9 or ubuntu:24.04 container with host networking, a container-local PostgreSQL, a systemctl shim, serve run as the openwatch user, and the local SSH fixture"
         packages_built_from_this_tree: {rpm: "0.8.6-2 then 0.8.6-3", deb: "1:0.8.6+ow106.1 then 1:0.8.6+ow106.2"}
-        before: "K1 provisioned by the older package; record A written by it against the local SSH fixture"
+        before: "K1 provisioned by the older package; its serve reports K1"
         action: "rpm -U / dpkg -i of the newer package"
       expected_output:
+        older_serve_startup_key_id: K1
         key_file: {bytes: unchanged, mode: "0600", owner: "openwatch:openwatch"}
         public_files: unchanged
-        record_b_signing_key_id: K1
-        record_a: {reader_form: signed_original, kensa_verify_exit: 0}
-        trust_dir: the installed public key archive
+        upgraded_serve_startup: {level: INFO, key_id: K1}
+        execute_after_upgrade: {status: 503, error_code: remediation.unavailable, remediation_jobs: 0}
     - id: AC-19
       description: >
         An RPM and a DEB upgrade from v0.8.6 with an operator key named by a
         relative KENSA_SIGNING_KEY, started from another directory, keep that
         key, and an auditor holding only the package's installed public key
-        archive verifies the historical v1 projection and the new signed
-        original; without the operator key's archive file, neither verifies.
+        archive verifies the historical v1 projection; without the operator
+        key's archive file, it does not verify. The candidate reports the
+        operator key at startup and refuses apply. Restated from 1.0.0, where
+        the candidate also wrote record B, a signed original that verified
+        with the archive and not without it: no reviewed mutation catalog is
+        admitted, so the candidate writes no record.
+        OW-123 AC-1 restores the 1.0.0 statement once a reviewed mutation
+        catalog is admitted.
       priority: critical
       references_constraints: [C-07, C-09]
       inputs:
+        test: TestKensaEvidenceKey_UpgradeFromV086WithOperatorKey
         harness: "as AC-18, starting from the published v0.8.6 packages (gh release download, pinned SHA-256 and the release SHA256SUMS)"
         ga_sha256: {rpm: "38e878a4c701ff75b1223b53ceb3a4502ecde5165118bcb4f7e6a80b70567388", deb: "7b351b1fb7b3c94a112a545551bbf358528952ec3378bba262899ce45dfa9c06"}  # pragma: allowlist secret (published SHA-256 digests of the v0.8.6 packages)
         candidate_built_from_this_tree: {rpm: "0.8.6-2", deb: "1:0.8.6+ow106.1"}
@@ -683,13 +769,14 @@ spec:
         trust_dir: "copy of the installed archive /etc/openwatch/keys/kensa-evidence-public"
         control_trust_dir: "the same archive without the operator key's file; /var/lib/openwatch/op/my.pub still exists on the host"
       expected_output:
-        migration_after: 69
+        migration_after: "this tree's latest migration (69 in 1.0.0)"
         generated_key: none
         operator_key_bytes: unchanged
         installed_archive: ["<operator key id>.pub"]
         record_a: {reader_form: legacy_v1_projection, signing_key_id: "<operator key id>", kensa_verify: {exit: 0, valid: true}}
-        record_b: {reader_form: signed_original, signing_key_id: "<operator key id>", kensa_verify_exit: 0}
-        control: {record_a_exit: 1, record_b_exit: 1, error_contains: "not found in trust dir"}
+        candidate_startup: {level: INFO, key_id: "<operator key id>"}
+        execute_on_candidate: {status: 503, error_code: remediation.unavailable, request_remediation_jobs: 0, remediation_jobs_added: 0}
+        control: {record_a_exit: 1, error_contains: "not found in trust dir"}
     - id: AC-20
       description: >
         Formatting a checked key shows its public metadata and none of its

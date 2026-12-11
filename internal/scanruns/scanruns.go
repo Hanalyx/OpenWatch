@@ -213,23 +213,54 @@ func LatestForHost(ctx context.Context, pool *pgxpool.Pool, hostID uuid.UUID) (*
 // the SAME run or the score and its label are about different scans.
 // The id tiebreaker exists so two runs with an identical finished_at
 // cannot be resolved differently by the two query plans.
+// ErrPublicationIntegrity reports a retained pointer that does not name a valid publication.
+var ErrPublicationIntegrity = errors.New("scanruns: invalid publication pointer")
+
+// Queryer is the supplied read snapshot used by current-publication readers.
+type Queryer interface {
+	QueryRow(context.Context, string, ...any) pgx.Row
+}
+
 func LatestCompletedForHost(ctx context.Context, pool *pgxpool.Pool, hostID uuid.UUID) (*Run, error) {
-	row := pool.QueryRow(ctx, `
-		SELECT id, host_id, trigger_source, requested_by, status,
-		       queued_at, started_at, finished_at,
-		       COALESCE(policy_version, ''),
-		       rules_pass, rules_fail, rules_skipped, rules_error,
-		       COALESCE(failure_reason, ''), COALESCE(correlation_id, ''),
-		       COALESCE(engine_version, '')
-		FROM scan_runs
-		WHERE host_id = $1 AND status = 'completed'
-		ORDER BY finished_at DESC NULLS LAST, id DESC LIMIT 1`, hostID)
+	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	result, err := LatestCompletedForHostWith(ctx, tx, hostID)
+	if err != nil {
+		return nil, err
+	}
+	if err = tx.Commit(ctx); err != nil {
+		return nil, err
+	}
+	return result, nil
+}
+
+// LatestCompletedForHostWith reads the selected publication in the caller's snapshot.
+func LatestCompletedForHostWith(ctx context.Context, db Queryer, hostID uuid.UUID) (*Run, error) {
+	var id *uuid.UUID
+	var selection string
+	if err := db.QueryRow(ctx, `SELECT scan_id,selection_state FROM corpus_current_scan($1)`, hostID).Scan(&id, &selection); err != nil {
+		return nil, err
+	}
+	if selection == "integrity_error" {
+		return nil, ErrPublicationIntegrity
+	}
+	if id == nil {
+		return nil, ErrNotFound
+	}
+	row := db.QueryRow(ctx, `SELECT id,host_id,trigger_source,requested_by,status,
+ queued_at,started_at,finished_at,COALESCE(policy_version,''),
+ rules_pass,rules_fail,rules_skipped,rules_error,
+ COALESCE(failure_reason,''),COALESCE(correlation_id,''),COALESCE(engine_version,'')
+ FROM scan_runs WHERE id=$1 AND host_id=$2 AND status='completed'`, *id, hostID)
 	return scanRun(row)
 }
 
 // ActiveForHost returns the host's queued-or-running run, or
 // ErrNotFound when none is active. Backs the on-demand endpoint's 409.
-func ActiveForHost(ctx context.Context, pool *pgxpool.Pool, hostID uuid.UUID) (*Run, error) {
+func ActiveForHost(ctx context.Context, pool Queryer, hostID uuid.UUID) (*Run, error) {
 	row := pool.QueryRow(ctx, `
 		SELECT id, host_id, trigger_source, requested_by, status,
 		       queued_at, started_at, finished_at,

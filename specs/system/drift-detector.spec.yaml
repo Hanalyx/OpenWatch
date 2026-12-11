@@ -14,7 +14,7 @@ spec:
   # alert ever fired (CP bugs/OW-055, 2026-09-19). Nothing published here
   # changed meaning for the package itself; the change is what the binary
   # is required to do with it.
-  version: "1.3.1"
+  version: "1.4.0"
   status: approved
   tier: 1
 
@@ -150,6 +150,11 @@ spec:
         DedupTTL) collapses the duplicate alert; the audit log keeps both
         rows, which is the correct record of what the worker did. No
         stronger guarantee is claimed. v1.3.0 NEW
+      type: technical
+      enforcement: error
+
+    - id: C-14
+      description: "DetectForScanWith reads same-scan current state and changes under the terminal transaction, stages durable reports and returns effect data. No pooled writer or later read of another publication is allowed. Rollback and receipt replay cannot duplicate report or signal."
       type: technical
       enforcement: error
 
@@ -339,3 +344,7 @@ spec:
         audit_events_emitted: 1
         drift_type: major
         alert_rows: 0
+    - id: AC-26
+      description: "Read current/prior data under the terminal transaction and return effect data. A newer scan cannot change the delayed old drift calculation. Rollback and replay produce no extra durable report or signal."
+      priority: critical
+      references_constraints: [C-14]

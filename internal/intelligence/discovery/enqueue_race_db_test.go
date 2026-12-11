@@ -21,9 +21,6 @@ func TestEnqueue_WaitsForAFailureBeingRecorded(t *testing.T) {
 	t.Run("system-discovery-scheduler/AC-18", func(t *testing.T) {
 		pool, hostID, _ := freshDBHost(t)
 		ctx := context.Background()
-		if _, err := pool.Exec(ctx, "TRUNCATE TABLE job_queue"); err != nil {
-			t.Fatalf("truncate: %v", err)
-		}
 		now := time.Now()
 		l := claimLease(t, pool, hostID)
 
@@ -114,14 +111,13 @@ func pauseInRecordFailure(t *testing.T, ctx context.Context, pool *pgxpool.Pool,
 // stale retirement that are mid-way through recording, and then refuses.
 func TestEnqueue_WaitsForRealFailurePaths(t *testing.T) {
 	t.Run("system-discovery-scheduler/AC-18", func(t *testing.T) {
-		pool, hostID, _ := freshDBHost(t)
 		ctx := context.Background()
 
-		paths := map[string]func(l queue.Lease) error{
-			"failed run": func(l queue.Lease) error {
+		paths := map[string]func(*pgxpool.Pool, uuid.UUID, queue.Lease) error{
+			"failed run": func(pool *pgxpool.Pool, hostID uuid.UUID, l queue.Lease) error {
 				return failRun(ctx, pool, l, hostID, time.Now(), errors.New("test failure"))
 			},
-			"stale retirement": func(l queue.Lease) error {
+			"stale retirement": func(pool *pgxpool.Pool, hostID uuid.UUID, l queue.Lease) error {
 				if _, err := pool.Exec(ctx,
 					`UPDATE job_queue SET locked_at = now() - make_interval(secs => $2) WHERE id = $1`,
 					l.JobID, (StaleDeadline + time.Minute).Seconds()); err != nil {
@@ -132,11 +128,9 @@ func TestEnqueue_WaitsForRealFailurePaths(t *testing.T) {
 			},
 		}
 		for name, path := range paths {
-			if _, err := pool.Exec(ctx, "TRUNCATE TABLE job_queue"); err != nil {
-				t.Fatalf("truncate: %v", err)
-			}
+			pool, hostID, _ := freshDBHost(t)
 			l := claimLease(t, pool, hostID)
-			release, pathDone := pauseInRecordFailure(t, ctx, pool, hostID, func() error { return path(l) })
+			release, pathDone := pauseInRecordFailure(t, ctx, pool, hostID, func() error { return path(pool, hostID, l) })
 
 			enq := make(chan bool, 1)
 			go func() {

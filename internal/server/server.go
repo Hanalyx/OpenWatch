@@ -21,6 +21,7 @@ import (
 	"github.com/Hanalyx/openwatch/internal/authpolicy"
 	"github.com/Hanalyx/openwatch/internal/config"
 	"github.com/Hanalyx/openwatch/internal/correlation"
+	"github.com/Hanalyx/openwatch/internal/credprotect"
 	"github.com/Hanalyx/openwatch/internal/eventbus"
 	"github.com/Hanalyx/openwatch/internal/exception"
 	"github.com/Hanalyx/openwatch/internal/group"
@@ -30,6 +31,7 @@ import (
 	"github.com/Hanalyx/openwatch/internal/license"
 	"github.com/Hanalyx/openwatch/internal/notification"
 	"github.com/Hanalyx/openwatch/internal/notifyfeed"
+	"github.com/Hanalyx/openwatch/internal/protectedmutation"
 	"github.com/Hanalyx/openwatch/internal/remediation"
 	"github.com/Hanalyx/openwatch/internal/report"
 	"github.com/Hanalyx/openwatch/internal/reportschedule"
@@ -56,6 +58,13 @@ type Server struct {
 	cm       *certManager
 	wkr      *worker.Worker
 	handlers *handlers
+}
+
+// WithProtectionProcess exposes sanitized startup readiness to health.
+// The caller owns its lifetime and closes it after consumers have stopped.
+func (s *Server) WithProtectionProcess(p *credprotect.Process) *Server {
+	s.handlers.protection = p
+	return s
 }
 
 // WithConnectivityConfig threads the systemconfig store + live
@@ -151,31 +160,35 @@ func (s *Server) WithRemediation(rm *remediation.Service) *Server {
 	return s
 }
 
-// WithRemediationPlan threads the read-only plan closure into the API handlers
+// WithProtectedMutations binds atomic mutation admission. A missing or foreign
+// Store refuses transmission instead of selecting a legacy queue path.
+func (s *Server) WithProtectedMutations(store *protectedmutation.Store) *Server {
+	if store != nil && store.UsesPool(s.handlers.pool) {
+		s.handlers.mutationStore = store
+	} else {
+		s.handlers.mutationStore = nil
+	}
+	return s
+}
+
+// WithProtectedRemediationPlan threads the read-only plan closure into the API handlers
 // so a request can be previewed before it is approved. Nil leaves the endpoint
 // 503, which is the honest answer when the rule corpus is missing: an empty
 // preview would read as "this fix does nothing". Spec api-remediation.
-func (s *Server) WithRemediationPlan(p kensa.PlanFunc) *Server {
+func (s *Server) WithProtectedRemediationPlan(reads *kensa.ReadCoordinator, p kensa.PlanFunc) *Server {
+	s.handlers.readCoordinator = reads
 	s.handlers.remediationPlan = p
 	return s
 }
 
-// WithRemediationPlanUnavailable records why the plan closure is nil, as a
-// stable code (kensa.RuleCorpusUnavailable or kensa.EngineUnavailable), so
-// the 503 names the actual cause. Spec system-kensa-evidence-key C-04.
-func (s *Server) WithRemediationPlanUnavailable(code string) *Server {
-	s.handlers.remediationPlanUnavailable = code
-	return s
-}
-
-// WithRemediationUnavailable records that Kensa's remediation service did
-// not start at boot, as its stable code (kensa.KensaStoreUnavailable or
-// kensa.EngineUnavailable; see kensa.RemediationWiring.ServiceUnavailableCode).
-// The health probe then reports degraded readiness. "" means remediation is
-// wired, or refused for a reason that is not the service (a missing rule
-// corpus, an unusable evidence key). Spec api-health AC-07.
+// WithRemediationUnavailable records that Kensa's remediation cannot run, as
+// its stable code: kensa_store_unavailable when serve's boot store check
+// finds a store that will not open. The health probe then reports degraded
+// readiness. "" clears it. It is safe to call while the server is serving.
+// A missing rule corpus or an unusable evidence key is not recorded here.
+// Spec api-health AC-07.
 func (s *Server) WithRemediationUnavailable(code string) *Server {
-	s.handlers.remediationUnavailable = code
+	s.handlers.remediationUnavailable.Store(&code)
 	return s
 }
 
@@ -441,7 +454,9 @@ func (s *Server) StopWorker() {
 }
 
 // Run starts the HTTPS listener and blocks until ctx is canceled. On
-// cancellation, srv.Shutdown is called with a 30s grace period.
+// cancellation, HTTP admission stops and requests have 30 seconds to drain.
+// Remaining requests are then canceled and joined before Run returns, so
+// final outcome recording finishes before the caller closes shared resources.
 //
 // Returns nil on graceful shutdown, or the underlying ListenAndServeTLS
 // error otherwise.
@@ -455,9 +470,22 @@ func (s *Server) Run(ctx context.Context) error {
 
 	// Start the in-process worker (DoD step 16) BEFORE the listener so any
 	// jobs enqueued during boot are eligible for drain.
+	workerCtx, stopWorker := context.WithCancel(ctx)
 	if s.wkr != nil {
-		s.wkr.Start(ctx)
+		s.wkr.Start(workerCtx)
 	}
+	consumers := newHTTPConsumers()
+	s.srv.Handler = consumers.wrap(s.srv.Handler)
+	defer func() {
+		stopWorker()
+		consumers.stop()
+		_ = s.srv.Close()
+		// Closing sockets cancels network I/O, but does not join handlers.
+		consumers.wait()
+		if s.wkr != nil {
+			s.wkr.Stop()
+		}
+	}()
 
 	listenErr := make(chan error, 1)
 	go func() {
@@ -476,9 +504,7 @@ func (s *Server) Run(ctx context.Context) error {
 	select {
 	case <-ctx.Done():
 		slog.InfoContext(ctx, "openwatch server shutting down (ctx canceled)")
-		if s.wkr != nil {
-			s.wkr.Stop()
-		}
+		consumers.closeAdmission()
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
 		shutdownErr := s.srv.Shutdown(shutdownCtx)

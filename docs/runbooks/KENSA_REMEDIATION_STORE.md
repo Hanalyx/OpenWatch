@@ -250,9 +250,11 @@ as in the [upgrade procedure](UPGRADE_PROCEDURE.md), then
 ### If remediation is unavailable after an upgrade
 
 If the service starts on a store its Kensa refuses (for example, a store
-copied in after the upgrade), scans keep working, remediation is
-unavailable, `/api/v1/health` reports `degraded`, and the log names the
-refused transactions. Stop the service and follow
+copied in after the upgrade), scans keep working and remediation is
+unavailable. Shortly after it starts, the service checks a copy of the
+store in the background; when that check fails twice, 5 seconds apart,
+`/api/v1/health` reports `degraded` and the log names the refused
+transactions. Stop the service and follow
 [When the check stops the upgrade](#when-the-check-stops-the-upgrade) from
 step 1.
 
@@ -260,13 +262,20 @@ The same applies to a store that does not open at all, for example one that
 is damaged or not readable by the `openwatch` user. Each remediation request
 then fails with "Remediation did not start: the Kensa remediation store could
 not be opened on this server; see docs/runbooks/KENSA_REMEDIATION_STORE.md.
-No host change was made." Kensa's own reason is only in the startup log, on
-the `remediation unavailable` line with code `kensa_store_unavailable`, in
-its `detail` field:
+No host change was made." The reason is in the log, never in the request:
+the startup check's `kensa store check failed twice` line carries code
+`kensa_store_unavailable` and the reason in its `detail` field, and each
+refused request's log carries Kensa's own text:
 
 ```bash
 sudo journalctl -u openwatch -b | grep kensa_store_unavailable
 ```
+
+The check copies the store into its own directory. If that directory has
+less free space than twice the store plus 64 MiB, the check is skipped with
+a `kensa store check skipped` warning and health stays `healthy`; free some
+space and restart the service to run it. A `kensa-store-check-*` directory there is a copy;
+one older than an hour is removed at the next start.
 
 ## Downgrade cost
 

@@ -5,6 +5,8 @@
 # fresh install has no database yet).
 #
 # Sequence (single-instance appliance model):
+#   0. name the hosts that last used a sudo password (read only; a failure
+#      prints one line and never blocks the upgrade)
 #   1. stop the service  -> never run the old binary against a new schema
 #   2. back up Kensa's remediation store (database, -wal, -shm) and ask the
 #      new binary whether its Kensa would refuse to migrate it
@@ -45,6 +47,18 @@ err() { echo "openwatch upgrade: $*" >&2; }
 if ! command -v openwatch >/dev/null 2>&1; then
     err "openwatch binary not found; skipping auto-migrate."
     exit 0
+fi
+
+# This release no longer sends a credential's password to sudo. Name the hosts
+# that last reached root that way before anything changes. Read only, bounded
+# by the command's 10 s statement timeout with `timeout` as a backstop; a
+# failure prints one notice and never blocks the upgrade.
+if notice=$(timeout 20 openwatch sudo-password-hosts --notice 2>/dev/null); then
+    if [ -n "$notice" ]; then
+        printf '%s\n' "$notice" >&2
+    fi
+else
+    err "could not list the hosts that used a sudo password; after the upgrade, run:  openwatch sudo-password-hosts"
 fi
 
 log "stopping service for migration"

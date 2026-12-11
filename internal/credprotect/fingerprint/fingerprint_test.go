@@ -88,13 +88,9 @@ var now = time.Date(2026, 10, 17, 12, 0, 0, 0, time.UTC)
 // in the migration's starting state and no protection state.
 func fresh(t *testing.T) *pgxpool.Pool {
 	t.Helper()
-	pool := dbtest.Pool(t)
+	pool := dbtest.FreshPool(t)
 	ctx := context.Background()
 	for _, q := range []string{
-		`TRUNCATE credprotect_verified_secrets, credprotect_verification_requests, credprotect_recoveries,
-		 credprotect_submissions, credprotect_restrictions, credprotect_credential_classes,
-		 credprotect_directory_bindings, credprotect_directory_resolutions, credprotect_identities,
-		 credprotect_fingerprint_keys CASCADE`,
 		`DELETE FROM credprotect_keyring`,
 		`INSERT INTO credprotect_keyring (singleton) VALUES (true)`,
 	} {

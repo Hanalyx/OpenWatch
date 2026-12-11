@@ -15,6 +15,7 @@ type restriction struct {
 	id       uuid.UUID
 	kind     string
 	identity uuid.UUID
+	expires  *time.Time
 }
 
 // state is everything that decides a secret's mode for a target.
@@ -114,6 +115,30 @@ func laterals(ctx context.Context, tx pgx.Tx, t target) ([]uuid.UUID, error) {
 // lifted by this target's own verification (a host-plus-scope recovery); a
 // directory's cannot.
 func readState(ctx context.Context, tx pgx.Tx, t target, secret Secret, now time.Time) (state, error) {
+	st, err := readStateRaw(ctx, tx, t, secret)
+	return st.atTime(now), err
+}
+
+// atTime filters cooldowns after the caller's final clock sample. Other
+// restrictions and verification state do not expire as time passes.
+func (st state) atTime(now time.Time) state {
+	st.cooldown = false
+	active := make([]restriction, 0, len(st.applies))
+	for _, r := range st.applies {
+		if r.kind == "cooldown" {
+			if r.expires != nil && !now.Before(*r.expires) {
+				continue
+			}
+			st.cooldown = true
+		}
+		active = append(active, r)
+	}
+	st.applies = active
+	return st
+}
+
+// readStateRaw keeps cooldown deadlines until the caller samples time.
+func readStateRaw(ctx context.Context, tx pgx.Tx, t target, secret Secret) (state, error) {
 	keys, ids := aliasArrays(secret)
 	lat, err := laterals(ctx, tx, t)
 	if err != nil {
@@ -125,23 +150,22 @@ func readState(ctx context.Context, tx pgx.Tx, t target, secret Secret, now time
 	}
 	var st state
 	rows, err := tx.Query(ctx, `
-		SELECT r.id, r.kind, r.identity_id
+		SELECT r.id, r.kind, r.identity_id, r.expires_at
 		  FROM credprotect_restrictions r
-		 WHERE r.identity_id = ANY($6)
+		 WHERE r.identity_id = ANY($5)
 		   AND (r.secret_kind IS NULL OR `+matchSecret("r.")+`)
 		   AND NOT (r.kind = 'pause' AND r.ended_at IS NOT NULL)
-		   AND NOT (r.kind = 'cooldown' AND r.expires_at <= $5)
 		   AND NOT (r.kind = 'block' AND EXISTS (
 		         SELECT 1 FROM credprotect_recoveries c
-		          WHERE c.identity_id = CASE WHEN r.identity_id = ANY($7) THEN r.identity_id ELSE $1 END
+		          WHERE c.identity_id = CASE WHEN r.identity_id = ANY($6) THEN r.identity_id ELSE $1 END
 		            AND r.id = ANY(c.lifted)))`,
-		t.scope, string(secret.Kind), keys, ids, now, consulted, lat)
+		t.scope, string(secret.Kind), keys, ids, consulted, lat)
 	if err != nil {
 		return state{}, fmt.Errorf("credprotect: read restrictions: %w", err)
 	}
 	for rows.Next() {
 		var r restriction
-		if err := rows.Scan(&r.id, &r.kind, &r.identity); err != nil {
+		if err := rows.Scan(&r.id, &r.kind, &r.identity, &r.expires); err != nil {
 			rows.Close()
 			return state{}, fmt.Errorf("credprotect: read restrictions: %w", err)
 		}
@@ -155,8 +179,6 @@ func readState(ctx context.Context, tx pgx.Tx, t target, secret Secret, now time
 			} else {
 				st.stuck = true // a directory's block, lateral to an unconfirmed attempt
 			}
-		case "cooldown":
-			st.cooldown = true
 		case "allowance_used":
 			st.allowance = true
 		}
@@ -176,56 +198,22 @@ func readState(ctx context.Context, tx pgx.Tx, t target, secret Secret, now time
 	return st, nil
 }
 
-// Status is a secret's mode for an attempt, and the bound on its scope's
-// transmissions: K, plus o overridden submissions not yet known to have
-// ended.
+// Status is a secret's mode for an attempt, and the bound on the
+// account's transmissions: K, plus o overridden submissions not yet known
+// to have ended that may reach the same account, counted over the
+// reservation conflict relation for every secret (spec C-19).
 type Status struct {
 	Mode  Mode
 	Class Class
 	Scope uuid.UUID
 	K     int
 	O     int
-}
-
-// Status reads the mode an attempt by credentialID on host would have now.
-func (s *Store) Status(ctx context.Context, credentialID, hostID uuid.UUID, secret Secret) (Status, error) {
-	if err := secret.valid(); err != nil {
-		return Status{}, err
-	}
-	var out Status
-	err := s.inTx(ctx, func(tx pgx.Tx) error {
-		username, err := lockCredential(ctx, tx, credentialID)
-		if err != nil {
-			return err
-		}
-		if err := checkKeyring(ctx, tx, secret); err != nil {
-			return err
-		}
-		t, err := s.resolveTarget(ctx, tx, credentialID, hostID, username)
-		if err != nil {
-			return err
-		}
-		st, err := readState(ctx, tx, t, secret, s.clock.Now())
-		if err != nil {
-			return err
-		}
-		o, err := overridesOutstanding(ctx, tx, t.scope)
-		if err != nil {
-			return err
-		}
-		out = Status{Mode: st.mode(), Class: t.class, Scope: t.scope, K: K, O: o}
-		return nil
-	})
-	return out, err
-}
-
-func overridesOutstanding(ctx context.Context, tx pgx.Tx, identity uuid.UUID) (int, error) {
-	var o int
-	if err := tx.QueryRow(ctx, `
-		SELECT count(*) FROM credprotect_submissions
-		 WHERE identity_id = $1 AND overridden_at IS NOT NULL AND ended_at IS NULL`,
-		identity).Scan(&o); err != nil {
-		return 0, fmt.Errorf("credprotect: count overrides: %w", err)
-	}
-	return o, nil
+	// Unresolved names the overridden submissions counted in O.
+	Unresolved []uuid.UUID
+	// Limit is LimitUnresolvedOverride when O is not zero: a further
+	// override recovery is unavailable while those stay unresolved, which
+	// can be permanent (spec C-20).
+	Limit string
+	// Recovery describes owner-related admission and evidence on this account.
+	Recovery RecoveryStatus
 }

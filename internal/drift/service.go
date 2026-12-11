@@ -189,7 +189,7 @@ func (s *Service) publishDrift(ctx context.Context, r Report) {
 // does not depend on where in the worker drift gets wired.
 //
 // Registered in corpus.Registry as scan_scoped.
-func (s *Service) readCurrentCounts(ctx context.Context, tx pgx.Tx, hostID, scanID uuid.UUID) (passed, failed, total int, err error) {
+func (s *Service) readCurrentCounts(ctx context.Context, tx Queryer, hostID, scanID uuid.UUID) (passed, failed, total int, err error) {
 	row := tx.QueryRow(ctx, `
 		SELECT
 			count(*) FILTER (WHERE current_status = 'pass')   AS passed,
@@ -210,7 +210,7 @@ func (s *Service) readCurrentCounts(ctx context.Context, tx pgx.Tx, hostID, scan
 //
 // For 'first_seen' transactions, the rule didn't exist in the prior
 // state (so it shouldn't count toward prior).
-func (s *Service) reconstructPriorCounts(ctx context.Context, tx pgx.Tx, hostID, scanID uuid.UUID, currentPassed, currentFailed int) (priorPassed, priorFailed int, hadPrior bool, err error) {
+func (s *Service) reconstructPriorCounts(ctx context.Context, tx Queryer, hostID, scanID uuid.UUID, currentPassed, currentFailed int) (priorPassed, priorFailed int, hadPrior bool, err error) {
 	rows, err := tx.Query(ctx, `
 		SELECT change_kind, status
 		  FROM transactions
@@ -291,7 +291,7 @@ type severityTransitions struct {
 
 // readSeverityTransitions tallies the per-severity transition counts
 // from this scan's transactions rows. Spec C-08 / AC-09.
-func (s *Service) readSeverityTransitions(ctx context.Context, tx pgx.Tx, hostID, scanID uuid.UUID) (severityTransitions, error) {
+func (s *Service) readSeverityTransitions(ctx context.Context, tx Queryer, hostID, scanID uuid.UUID) (severityTransitions, error) {
 	var out severityTransitions
 	rows, err := tx.Query(ctx, `
 		SELECT severity, status, change_kind
@@ -366,7 +366,20 @@ func (r *Report) fillTransitions(t severityTransitions) {
 // emitDriftDetected emits the compliance.drift.detected audit event.
 // Only called for non-stable kinds. Spec C-04 / AC-10.
 func (s *Service) emitDriftDetected(ctx context.Context, r Report) {
-	detail := map[string]any{
+	detail := driftDetail(r)
+	s.emit(ctx, audit.ComplianceDriftDetected, audit.Event{
+		ActorType: "system",
+		Detail:    mustJSON(detail),
+	})
+}
+
+func mustJSON(v any) []byte {
+	b, _ := json.Marshal(v)
+	return b
+}
+
+func driftDetail(r Report) map[string]any {
+	return map[string]any{
 		"host_id":       r.HostID.String(),
 		"scan_id":       r.ScanID.String(),
 		"drift_type":    TypeForAudit(r.Kind),
@@ -384,13 +397,4 @@ func (s *Service) emitDriftDetected(ctx context.Context, r Report) {
 			"low_became_passing":      r.LowBecamePassing,
 		},
 	}
-	s.emit(ctx, audit.ComplianceDriftDetected, audit.Event{
-		ActorType: "system",
-		Detail:    mustJSON(detail),
-	})
-}
-
-func mustJSON(v any) []byte {
-	b, _ := json.Marshal(v)
-	return b
 }

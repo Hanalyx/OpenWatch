@@ -1,7 +1,7 @@
 spec:
   id: api-hosts
   title: Host inventory CRUD HTTP surface + Slice B enrichments
-  version: "1.7.0"
+  version: "1.8.0"
   status: approved
   tier: 2
 
@@ -83,7 +83,7 @@ spec:
       type: technical
       enforcement: error
     - id: C-11
-      description: 'v1.4.0 — The list endpoint MUST read OS fields in the SAME query that selects the row (no follow-up query, no JOIN). The columns are denormalized onto hosts specifically so a single SELECT covers them; an N+1 fetch here would defeat the denormalization'
+      description: 'v1.4.0 — The list endpoint reads OS fields and their observation metadata in the host-row query. It validates current origins with bounded batched metadata queries in one read snapshot, never a per-host query. Unknown or changed origins mask denormalized values under C-15. Separately loaded liveness must also match the returned host revision and endpoint; a concurrent edit or A-to-B-to-A change cannot attach a new observation to an older host row'
       type: performance
       enforcement: error
     - id: C-12
@@ -97,6 +97,11 @@ spec:
     - id: C-14
       description: 'v1.7.0 — GET /hosts response items MUST include a nullable scan_state enum (queued|running) holding the host''s in-flight scan state, independent of last_scan_at/latest_scan_id (which track the latest COMPLETED run). A host with a queued run yields "queued", a running run "running", a host with only completed/failed runs or none yields null (never an error; the completed-run fields are unaffected — a running scan does not disturb last_scan_at). It MUST be loaded with ONE grouped query keyed by host_id for the whole page over the scan_runs_active partial index (scanruns.ActiveByHostIDs — no per-host N+1); a host with both a queued and a running row resolves to "running". Drives the per-host live "Running"/"Queued" indicator on the hosts-list and scans-coverage surfaces'
       type: technical
+      enforcement: error
+
+    - id: C-15
+      description: "Current host observations carry safe provenance status. Host/detail/list views mask stale-origin inventory and privilege, including denormalized OS fields. Monitoring history exposes origin disposition without treating discarded attempts as current transitions."
+      type: security
       enforcement: error
 
   acceptance_criteria:
@@ -196,3 +201,11 @@ spec:
       description: 'v1.7.0 — GET /hosts over a fleet where one host has a queued scan_run, another has a running scan_run, and a third has only a completed run (or none) returns: the first item scan_state="queued"; the second scan_state="running"; the third scan_state null with its last_scan_at/latest_scan_id still reflecting the completed run (a running scan does not disturb the completed-run fields). The states come from a single per-page grouped query over the scan_runs_active index (no N+1). The single-host GET /hosts/{id} response likewise carries scan_state (queued/running/null) plus last_scan_at (MAX host_rule_state.last_checked_at) for the detail hero: a host with a queued run returns scan_state="queued", and a host with only a completed run returns scan_state null.'
       priority: high
       references_constraints: [C-14]
+    - id: AC-26
+      description: "Actual list/detail/history handlers preserve RBAC and current-origin masks after host/account edits. Legacy observations remain unknown; old output is never relabeled with a new credential."
+      priority: critical
+      references_constraints: [C-15]
+    - id: AC-27
+      description: "History responses distinguish applied, superseded and stale_origin attempts with nullable skipped privilege. Failed history writes have no paired state change; banner and scheduled races preserve last privilege observation."
+      priority: critical
+      references_constraints: [C-15]

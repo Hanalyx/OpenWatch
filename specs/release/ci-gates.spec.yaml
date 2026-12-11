@@ -1,7 +1,7 @@
 spec:
   id: release-ci-gates
   title: CI quality + security gates
-  version: "1.73.0"
+  version: "1.74.0"
   status: approved
   tier: 1
 
@@ -391,7 +391,12 @@ spec:
         same time, each against its own PostgreSQL service: one tests every package
         except internal/server, the other tests internal/server alone, so the gate
         takes about as long as the slower one rather than their sum. Every package is
-        still tested exactly once. The "Quality + security gates" check MUST be an
+        still tested exactly once. Both test commands MUST enable
+        openwatch_adapter_fixture, including the server audit acceptance evidence
+        for system-audit-emission/AC-27. The tag MUST remain scoped to test commands;
+        production builds remain untagged. Tagged server results MUST use the same
+        go-test-server.json stream, completeness checks and Specter ingestion.
+        The "Quality + security gates" check MUST be an
         aggregate job that needs both test jobs and the path-detection job, runs under
         `if: always()`, and itself fails unless, for a Go-relevant change, both test
         jobs succeeded, or, for any other change, both were skipped. GitHub counts a
@@ -534,7 +539,10 @@ spec:
         Makefile and the guides say to run the script directly for the code.
         DATABASE ISOLATION. Hosted parallelism is not copied onto one local database:
         the Go tests run hosted CI's split (internal/server alone, then every other
-        package), one phase after the other, with -p 1. Specter coverage is evaluated
+        package), one phase after the other, with -p 1. Both test commands enable
+        openwatch_adapter_fixture without setting global build flags. The server
+        phase still runs once and writes go-test-server.json; a failed phase MUST
+        propagate failure. Specter coverage is evaluated
         only over complete test results.
         INVOCATIONS. One invocation runs at a time: a lock taken atomically refuses a
         second invocation while its owner is alive, and a lock whose owner is gone is
@@ -882,7 +890,11 @@ spec:
       description: >-
         `make test-race` runs `go test -race -p 1 ./...` and exits 0 when the
         run passes. `-p 1` tests one package at a time, because the packages
-        share one test database.
+        share one test database. v1.74.0: it passes
+        -tags=openwatch_adapter_fixture, as CI does, and both credprotect
+        test packages hold tests in that build. Every package a tagged
+        `go list ./...` finds is also in the untagged list that CI and strict
+        test, so a package of tag-only files cannot drop out of CI.
       priority: critical
       references_constraints: [C-04]
       inputs:
@@ -890,7 +902,9 @@ spec:
         go_test_exit_code: 0
       expected_output:
         exit_code: 0
-        commands_run: ["go test -race -p 1 ./..."]
+        commands_run: ["go test -tags=openwatch_adapter_fixture -race -p 1 ./..."]
+        credprotect_test_packages_with_tests: [internal/credprotect, internal/credprotect/acceptance]
+        tagged_packages_missing_from_untagged_go_list: []
     - id: AC-05
       description: >-
         `make check` runs vet, lint, vuln and test-race in that order, then
@@ -906,7 +920,7 @@ spec:
           - go vet ./...
           - golangci-lint run
           - govulncheck ./...
-          - go test -race -p 1 ./...
+          - go test -tags=openwatch_adapter_fixture -race -p 1 ./...
         last_stdout_line: "make check: all gates passed"
     - id: AC-06
       description: make help lists every gate target (vet, lint, vuln, test-race, check) with one-line descriptions so contributors discover them without reading the Makefile.
@@ -2730,7 +2744,8 @@ spec:
         limit of its own, and leaves its result stream. Between them the two
         steps test every package once: internal/server alone in the
         server-tests job, every other package in the checks job. The example
-        is the checks step.
+        is the checks step. v1.74.0: each step passes
+        -tags=openwatch_adapter_fixture to go test and to no other go command.
       priority: critical
       references_constraints: [C-06, C-16]
       inputs:
@@ -2744,10 +2759,10 @@ spec:
       expected_output:
         exit_code: 0
         go_test_command: >-
-          go test -race -json -timeout 900s -p 4
+          go test -tags=openwatch_adapter_fixture -race -json -timeout 900s -p 4
           github.com/Hanalyx/openwatch/cmd/openwatch
           github.com/Hanalyx/openwatch/packaging/tests
-        server_step_go_test_command: go test -race -json -timeout 1800s ./internal/server/
+        server_step_go_test_command: go test -tags=openwatch_adapter_fixture -race -json -timeout 1800s ./internal/server/
         stream_written: /tmp/go-test.json
         package_list_written: /tmp/go-packages.txt
         failure_report_calls: 0
@@ -2914,7 +2929,10 @@ spec:
         job's step that tests every package but internal/server, the step that
         runs packaging/tests/evidencekey. Its server-tests job sets none of
         them, and no internal/server file reads them, so setting them for the
-        local internal/server part runs the same tests.
+        local internal/server part runs the same tests. v1.74.0: both pass
+        -tags=openwatch_adapter_fixture and neither sets GOFLAGS; the server
+        part writes go-test-server.json, the other part go-test.json, and a
+        failed part makes the run fail.
       priority: critical
       references_constraints: [C-20]
       inputs:
@@ -2933,6 +2951,11 @@ spec:
           checks_step_every_package_but_internal_server: {OPENWATCH_PACKAGING_BUILD: "1", OPENWATCH_SSH_CONTAINER_TESTS: "1", OPENWATCH_CONTAINER_TESTS: "1"}
           server_tests_job_and_step: none of the three
           internal_server_files_reading_them: 0
+        build_tags_each_invocation: openwatch_adapter_fixture
+        goflags_set: false
+        server_stream: go-test-server.json
+        others_stream: go-test.json
+        exit_code_when_one_part_fails: 1
     - id: AC-71
       description: >-
         v1.40.0. The output of a complete scripts/ci-strict.py run does not

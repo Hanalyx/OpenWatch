@@ -29,15 +29,13 @@ import (
 
 func freshDB(t *testing.T) (*pgxpool.Pool, uuid.UUID) {
 	t.Helper()
-	pool := dbtest.Pool(t)
+	pool := dbtest.FreshPool(t)
 	ctx := context.Background()
 	// TRUNCATE…CASCADE delegates child cleanup to the schema. The
 	// hosts row has 11 FK-referencing children (alerts, credentials,
 	// host_intelligence_events, transactions, …); a hand-rolled list
 	// rotted every time a new FK was added.
-	_, _ = pool.Exec(ctx, "TRUNCATE TABLE hosts CASCADE")
 	_, _ = pool.Exec(ctx, "TRUNCATE TABLE audit_events")
-	_, _ = pool.Exec(ctx, "TRUNCATE TABLE users CASCADE")
 	creator, _ := uuid.NewV7()
 	hash, _ := identity.HashPassword("seed-pw-12345-aa")
 	_, _ = pool.Exec(ctx,
@@ -404,8 +402,8 @@ func TestList_MonitoringLeg_TransitionsOnly(t *testing.T) {
 		// Transition row: online → degraded with an SSH error.
 		_, err := pool.Exec(context.Background(),
 			`INSERT INTO host_monitoring_history
-			   (host_id, check_time, monitoring_state, previous_state, failed_layer, error_message)
-			 VALUES ($1, $2, 'degraded', 'online', 'ssh', 'SSH refused')`,
+			   (host_id, check_time, monitoring_state, previous_state, failed_layer, error_message, observation_disposition)
+			 VALUES ($1, $2, 'degraded', 'online', 'ssh', 'SSH refused', 'applied')`,
 			host, base.Add(-2*time.Minute))
 		if err != nil {
 			t.Fatalf("seed transition: %v", err)
@@ -414,8 +412,8 @@ func TestList_MonitoringLeg_TransitionsOnly(t *testing.T) {
 		// Non-transition row: still degraded. MUST NOT appear in the feed.
 		_, err = pool.Exec(context.Background(),
 			`INSERT INTO host_monitoring_history
-			   (host_id, check_time, monitoring_state, previous_state)
-			 VALUES ($1, $2, 'degraded', 'degraded')`,
+			   (host_id, check_time, monitoring_state, previous_state, observation_disposition)
+			 VALUES ($1, $2, 'degraded', 'degraded', 'applied')`,
 			host, base.Add(-1*time.Minute))
 		if err != nil {
 			t.Fatalf("seed steady-state: %v", err)

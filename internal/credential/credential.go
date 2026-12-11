@@ -718,3 +718,16 @@ func isUniqueViolation(err error) bool {
 	}
 	return false
 }
+
+// SelectIDWith selects metadata on the caller's transaction without decryption.
+func SelectIDWith(ctx context.Context, q Querier, hostID uuid.UUID) (uuid.UUID, error) {
+	var id uuid.UUID
+	err := q.QueryRow(ctx, `SELECT id FROM credentials WHERE scope='host' AND scope_id=$1 AND is_active ORDER BY created_at DESC LIMIT 1`, hostID).Scan(&id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		err = q.QueryRow(ctx, `SELECT id FROM credentials WHERE scope='system' AND is_default AND is_active LIMIT 1`).Scan(&id)
+	}
+	if errors.Is(err, pgx.ErrNoRows) {
+		return uuid.Nil, ErrNoCredential
+	}
+	return id, err
+}

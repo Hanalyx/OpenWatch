@@ -117,7 +117,7 @@ func TestCIGates_ServerTestsRunInParallelBehindAnAggregateCheck(t *testing.T) {
 		// The two test jobs: both depend on the verdict, both have their own
 		// database, and together they test every package exactly once.
 		goGate := "needs.changes.outputs.go == 'true'"
-		serverRun := regexp.MustCompile(`go test -race -json -timeout \d+s \./internal/server/`)
+		serverRun := regexp.MustCompile(`go test -tags=openwatch_adapter_fixture -race -json -timeout \d+s \./internal/server/`)
 		var serverJob, othersJob string
 		for id, j := range wf.Jobs {
 			sc := j.script()

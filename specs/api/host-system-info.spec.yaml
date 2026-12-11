@@ -1,7 +1,7 @@
 spec:
   id: api-host-system-info
   title: GET /hosts/{id}/system-info — last Discovery result for one host
-  version: "1.2.0"
+  version: "1.3.0"
   status: approved
   tier: 1
 
@@ -66,12 +66,17 @@ spec:
       type: security
       enforcement: error
     - id: C-04
-      description: '200 response body MUST be the existing HostSystemInfo schema (declared by api/openapi.yaml, also returned by POST /hosts/{id}/discovery:run). No new schema, no transformation — the column-for-column shape stays consistent across the synchronous Discovery result and this read path'
+      description: '200 response body MUST be the existing HostSystemInfo schema (declared by api/openapi.yaml, also returned by POST /hosts/{id}/discovery:run). Observation metadata extends the schema. Reads use one consistent database snapshot, preserve field ages and mask values with unknown or changed origin from current facts, as required by C-06'
       type: technical
       enforcement: error
     - id: C-05
       description: 'When the host_system_info row carries a category_freshness JSONB map (migration 0052; written by system-host-discovery v1.6.0), the 200 body MUST expose it as the CategoryFreshness field so operators can tell a freshly-observed value from a carried-forward (stale) one. A NULL/absent map (rows written before 0052) MUST omit the field rather than emit an empty object — the endpoint stays backward compatible'
       type: technical
+      enforcement: error
+
+    - id: C-06
+      description: "System facts expose per-field observation age and current-origin status. Later target edits make old facts historical, not current inventory."
+      type: security
       enforcement: error
 
   acceptance_criteria:
@@ -99,3 +104,7 @@ spec:
       description: 'GET /api/v1/hosts/{id}/system-info with host:read on a row whose category_freshness JSONB records a stale category returns 200 with a category_freshness object; the stale category entry carries status="stale", an observed_at earlier than attempt_at, and a reason ∈ {denied, failed, timeout} (system-host-discovery v1.7.0). A row with NULL category_freshness returns 200 with the field omitted'
       priority: high
       references_constraints: [C-05]
+    - id: AC-07
+      description: "After-save endpoint and account edits mask current facts without fabricating a new observation. Unchanged-target controls retain observed values and partial-field ages."
+      priority: critical
+      references_constraints: [C-06]

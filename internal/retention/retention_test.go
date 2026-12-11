@@ -198,32 +198,10 @@ func migratedTables(t *testing.T) map[string]string {
 // Database helpers
 // ---------------------------------------------------------------------
 
-// sweptAndSeedableTables are every table these tests write to. Truncated
-// before each database test so one test cannot see another's rows.
-var sweptAndSeedableTables = []string{
-	"idempotency_keys",
-	"sso_auth_states",
-	"auth_mfa_otp_uses",
-	"api_tokens",
-	"compliance_exceptions",
-	"sessions",
-	"refresh_tokens",
-	"auth_mfa_secrets",
-	"sso_providers",
-	"hosts",
-	"users",
-}
-
-// freshPool returns this package's isolated database with the tables
-// these tests own emptied.
+// freshPool creates an owned clone so retained rows need no cleanup bypass.
 func freshPool(t *testing.T) *pgxpool.Pool {
 	t.Helper()
-	pool := dbtest.Pool(t)
-	_, err := pool.Exec(context.Background(),
-		"TRUNCATE "+strings.Join(sweptAndSeedableTables, ", ")+" RESTART IDENTITY CASCADE")
-	if err != nil {
-		t.Fatalf("truncate: %v", err)
-	}
+	pool := dbtest.FreshPool(t)
 	return pool
 }
 
@@ -1722,7 +1700,7 @@ func TestOneBadTableDoesNotEndThePass(t *testing.T) {
 // AC-16: the undecided set is pinned by name
 // ---------------------------------------------------------------------
 
-// undecidedTables is the thirty-eight tables that carry no retention
+// undecidedTables is the exact set of tables that carry no retention
 // decision yet, pinned by name rather than counted.
 //
 // host_rule_state left this list when system-current-corpus took its
@@ -1756,6 +1734,11 @@ var undecidedTables = []string{
 	"hosts",
 	"job_queue",
 	"license_clock_watermark",
+	"mutation_actions",
+	"mutation_claims",
+	"mutation_entries",
+	"mutation_receipts",
+	"mutation_submission_links",
 	"notification_channels",
 	"notifications",
 	"policy_history",
@@ -1769,6 +1752,8 @@ var undecidedTables = []string{
 	"scan_evidence",
 	"scan_results",
 	"scan_runs",
+	"scan_read_claims",
+	"scan_terminal_receipts",
 	"ssh_known_hosts",
 	"sso_identities",
 	"sso_providers",
@@ -1786,7 +1771,7 @@ var undecidedTables = []string{
 // version of the reasoning is wrong today.
 //
 // The worry is a sweep filter written as "not never and not deferred",
-// which would take in all thirty-eight undecided tables. Sweeper.Eligible
+// which would take in all pinned undecided tables. Sweeper.Eligible
 // is written positively (State == StateSwept) so this does not happen,
 // and neither AC-04 nor AC-05 would notice if it did: each looks only at
 // the two tables it names.
