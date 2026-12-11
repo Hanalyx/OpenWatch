@@ -15,6 +15,8 @@ import (
 	"runtime"
 	"sync"
 	"testing"
+
+	"github.com/Hanalyx/openwatch/packaging/tests/internal/makelock"
 )
 
 // appDir is the repository root.
@@ -87,9 +89,15 @@ func distBinary(t *testing.T, app string) string {
 	buildMu.Lock()
 	defer buildMu.Unlock()
 	if builtDist == "" {
+		unlock, err := makelock.Lock(app)
+		if err != nil {
+			t.Fatal(err)
+		}
 		cmd := exec.Command("make", "build")
 		cmd.Dir = app
-		if out, err := cmd.CombinedOutput(); err != nil {
+		out, err := cmd.CombinedOutput()
+		unlock()
+		if err != nil {
 			t.Fatalf("make build: %v\n%s", err, tail(out))
 		}
 		builtDist = filepath.Join(app, "dist", "openwatch")
