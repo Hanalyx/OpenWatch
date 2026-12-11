@@ -36,6 +36,34 @@ type mutationOwnedFixture struct {
 	request     uuid.UUID
 	enqueued    protectedmutation.EnqueueResult
 	ctx         context.Context
+	deps        protectedmutation.MutationDependencies
+	mode        protectedmutation.AdapterFixtureMutationMode
+	config      RemediationConfig
+}
+
+// fixtureSigning composes without touching KENSA_SIGNING_KEY.
+func fixtureSigning() protectedmutation.Signing {
+	return protectedmutation.Signing{KeyID: "fixture-key", Compose: func(compose func() error) (string, error) { return "fixture-key", compose() }}
+}
+
+// workerWith builds a second protected worker on the fixture's store and
+// network whose coordinator uses signing instead of the fixture's.
+func (f *mutationOwnedFixture) workerWith(t *testing.T, signing protectedmutation.Signing) *RemediationWorker {
+	t.Helper()
+	deps := f.deps
+	deps.Signing = signing
+	coordinator, e := protectedmutation.NewAdapterFixtureMutationCoordinator(t, f.ctx, deps, f.mode)
+	if e != nil {
+		t.Fatal(e)
+	}
+	t.Cleanup(func() { _ = coordinator.Close() })
+	config := f.config
+	config.Executor = kensa.NewExecutor(nil, nil).WithMutationCoordinator(coordinator)
+	w, e := NewProtectedRemediationWorker(config, coordinator, f.store)
+	if e != nil {
+		t.Fatal(e)
+	}
+	return w
 }
 
 func newMutationOwnedFixture(t *testing.T, mode protectedmutation.AdapterFixtureMutationMode, configure ...func(*protectedmutation.MutationDependencies)) *mutationOwnedFixture {
@@ -65,16 +93,19 @@ func newMutationOwnedFixture(t *testing.T, mode protectedmutation.AdapterFixture
 		t.Fatal(e)
 	}
 	deps := protectedmutation.MutationDependencies{Store: f.store, Process: f.network.Process, KnownHosts: knownhosts.NewStore(pool), HostKeyMode: owssh.ModeTOFU, Policy: f.network.Policy, NativeStorePath: filepath.Join(t.TempDir(), "native.sqlite")}
+	deps.Signing = fixtureSigning()
 	for _, c := range configure {
 		c(&deps)
 	}
+	f.deps, f.mode = deps, mode
 	f.coordinator, e = protectedmutation.NewAdapterFixtureMutationCoordinator(t, f.ctx, deps, mode)
 	if e != nil {
 		t.Fatal(e)
 	}
 	t.Cleanup(func() { _ = f.coordinator.Close() })
 	executor := kensa.NewExecutor(nil, nil).WithMutationCoordinator(f.coordinator)
-	f.processor, e = NewProtectedRemediationWorker(RemediationConfig{Pool: pool, Executor: executor, Service: svc, Writer: writer, QueueKey: key, Clock: func() time.Time { return time.Now().Add(-remediationBusyBackoff) }}, f.coordinator, f.store)
+	f.config = RemediationConfig{Pool: pool, Executor: executor, Service: svc, Writer: writer, QueueKey: key, Clock: func() time.Time { return time.Now().Add(-remediationBusyBackoff) }}
+	f.processor, e = NewProtectedRemediationWorker(f.config, f.coordinator, f.store)
 	if e != nil {
 		t.Fatal(e)
 	}

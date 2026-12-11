@@ -33,6 +33,20 @@ func fixtureSigning() Signing {
 
 func fixtureOperation(t *testing.T, f *storeFixture, setup ...func(*credprotect.Store, uuid.UUID)) (*Coordinator, *Operation, Claim) {
 	t.Helper()
+	c := fixtureCoordinator(t, f, setup...)
+	claim, budget := f.claim(t)
+	op, e := c.Prepare(context.Background(), claim, budget)
+	if e != nil {
+		t.Fatal(e)
+	}
+	t.Cleanup(func() { _ = op.Close() })
+	return c, op, claim
+}
+
+// fixtureCoordinator builds the fixture coordinator without preparing an
+// operation, for tests that change its state before Prepare.
+func fixtureCoordinator(t *testing.T, f *storeFixture, setup ...func(*credprotect.Store, uuid.UUID)) *Coordinator {
+	t.Helper()
 	ctx := context.Background()
 	path := filepath.Join(t.TempDir(), "wrapper")
 	material := make([]byte, secretkey.KeySize)
@@ -69,13 +83,7 @@ func fixtureOperation(t *testing.T, f *storeFixture, setup ...func(*credprotect.
 	}
 	c.state.prepare = func(*Operation) error { return nil }
 	t.Cleanup(func() { _ = c.Close() })
-	claim, budget := f.claim(t)
-	op, e := c.Prepare(ctx, claim, budget)
-	if e != nil {
-		t.Fatal(e)
-	}
-	t.Cleanup(func() { _ = op.Close() })
-	return c, op, claim
+	return c
 }
 
 // @spec system-kensa-executor

@@ -42,6 +42,9 @@ type Signing struct {
 	Compose func(compose func() error) (keyID string, err error)
 	// KeyID is the key reported at startup. Compose must return it.
 	KeyID string
+	// Refused is the startup refusal when the key is unusable. Every
+	// operation then refuses with it before any host contact.
+	Refused *mutationresult.Refusal
 }
 type coordinatorState struct {
 	deps            MutationDependencies
