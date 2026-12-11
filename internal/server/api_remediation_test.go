@@ -296,18 +296,6 @@ func seedPendingRemediation(t *testing.T, pool *pgxpool.Pool, hostID, requestedB
 	return id
 }
 
-// queuedRemediationActor reads actor_id from the newest remediation job body.
-func queuedRemediationActor(t *testing.T, pool *pgxpool.Pool) string {
-	t.Helper()
-	var actor string
-	if err := pool.QueryRow(context.Background(),
-		`SELECT coalesce(payload->>'actor_id', '') FROM job_queue
-		  WHERE job_type = 'remediation' ORDER BY created_at DESC LIMIT 1`).Scan(&actor); err != nil {
-		t.Fatalf("read remediation job actor: %v", err)
-	}
-	return actor
-}
-
 // countRemediationJobs counts pending remediation jobs on the queue.
 func countRemediationJobs(t *testing.T, pool *pgxpool.Pool) int {
 	t.Helper()

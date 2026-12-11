@@ -6,7 +6,8 @@
 //	AC-05  TestAPI_Remediation_AnonymousAndReviewRBAC
 //	AC-06  TestAPI_Remediation_DryRunIsNotImplemented
 //	AC-12  TestAPI_Remediation_StepsEndpointReturnsTheJournal
-//	AC-17  TestAPI_Remediation_ActHandlersSignTheCaller
+//	AC-17  TestAPI_Remediation_ActHandlersSignTheCaller (api_remediation_actor_fixture_test.go,
+//	       tag openwatch_adapter_fixture)
 package server
 
 import (
@@ -294,41 +295,4 @@ func getPlan(t *testing.T, url string, id uuid.UUID) (*http.Response, apiPlan) {
 		}
 	}
 	return resp, p
-}
-
-// @ac AC-17
-// AC-17: both act handlers put the calling user's id in the signed job.
-func TestAPI_Remediation_ActHandlersSignTheCaller(t *testing.T) {
-	t.Run("api-remediation/AC-17", func(t *testing.T) {
-		url, pool := freshAPIServer(t)
-		hostID := seedHostForIntel(t, pool)
-		base := url + "/api/v1/remediation/requests/"
-		caller := roleUserIDs[auth.RoleSecurityAdmin].String()
-
-		approved := seedRemediationInStatus(t, pool, hostID, roleUserIDs[auth.RoleOpsLead], "rule-exec-actor", "approved")
-		ex := doReq(t, asRole(t, "POST", base+approved.String()+":execute", auth.RoleSecurityAdmin, map[string]any{}))
-		ex.Body.Close()
-		if ex.StatusCode != http.StatusAccepted {
-			t.Fatalf("execute = %d, want 202", ex.StatusCode)
-		}
-		if got := queuedRemediationActor(t, pool); got != caller {
-			t.Error("the execute job does not carry the calling user's id")
-		}
-
-		executed := seedRemediationInStatus(t, pool, hostID, roleUserIDs[auth.RoleOpsLead], "rule-rb-actor", "executed")
-		rb := doReq(t, asRole(t, "POST", base+executed.String()+":rollback", auth.RoleSecurityAdmin, map[string]any{}))
-		rb.Body.Close()
-		if rb.StatusCode != http.StatusAccepted {
-			t.Fatalf("rollback = %d, want 202", rb.StatusCode)
-		}
-		var action, actor string
-		if err := pool.QueryRow(context.Background(),
-			`SELECT payload->>'action', coalesce(payload->>'actor_id', '') FROM job_queue
-			  WHERE job_type = 'remediation' ORDER BY created_at DESC LIMIT 1`).Scan(&action, &actor); err != nil {
-			t.Fatalf("read rollback job: %v", err)
-		}
-		if action != "rollback" || actor != caller {
-			t.Error("the rollback job does not carry the calling user's id")
-		}
-	})
 }

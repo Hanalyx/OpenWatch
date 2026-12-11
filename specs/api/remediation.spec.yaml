@@ -697,10 +697,12 @@ spec:
             function: the same two jobs signed with no actor
             expected: {remediation_rolled_back_actor: {type: system, id: ""}}
           handlers:
+            test: TestAPI_Remediation_ActHandlersSignTheCaller (build tag openwatch_adapter_fixture)
             operations: [executeRemediation, rollbackRemediation]
             caller: security_admin
-            request: POST <id>:execute on an approved request, and POST <id>:rollback on an executed request
-            expected: {status: 202, queued_payload_actor_id: security_admin's user id, rollback_payload_action: rollback}
+            request: POST <id>:execute on an approved request under the protected fixture store, and POST <id>:rollback on a request with one recorded protected apply
+            note: Restated from 1.11.0, where the caller was read from the v1 job body on a server with no protected store; that server now answers 503 to both. The caller is read from the v2 mutationjob payload that verifies with the queue key.
+            expected: {status: 202, verified_payload_actor: {type: user, id: security_admin's user id}, execute_payload_kind: apply, rollback_payload_kind: rollback}
           signature:
             function: signRemediation, verifyRemediation, MarshalRemediationJob and parseRemediationPayload with one key
             payload: {rule_id: audit-sudo-log, action: execute, actor_id: alice}
