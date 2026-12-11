@@ -10,6 +10,36 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+Upgrade notes:
+
+- **Install `kensa-rules` only from the OpenWatch release that matches your
+  `openwatch`.** Kensa also publishes a package named `kensa-rules` that
+  installs to the same path, `/usr/share/kensa/rules`. It declares no
+  dependency and runs no install script, so nothing checks it against the
+  Kensa engine built into `openwatch`. This release does not change that
+  (CP `bugs/OW-081`).
+  - **0.8.0-rc.5 and earlier:** `openwatch` depends on `kensa-rules` with no
+    version and declares no engine, so a `kensa-rules` package from either
+    publisher satisfies it.
+  - **0.8.0 and later:** OpenWatch's own `kensa-rules` is refused beside an
+    `openwatch` whose engine is older than the corpus. Kensa's package still
+    satisfies `openwatch`'s dependency, and it can replace OpenWatch's corpus
+    with no check.
+  - **What happens:** if the engine cannot load the corpus, every scan fails
+    while `openwatch` keeps running and `GET /api/v1/health` still answers
+    `healthy`. A corpus newer than the engine can cause this. Measured: the
+    Kensa v0.9.0 engine, in 0.8.0-rc.5 and earlier, fails the whole 0.10.0
+    corpus.
+  - **How to detect it:** the journal says `kensa scan wiring unavailable`
+    when the service starts, and every scan ends `failed` with the reason
+    `kensa_error`. A separate `openwatch worker` does not start, and logs
+    `kensa scan wiring failed`.
+  - **How to recover:** reinstall `kensa-rules` from the OpenWatch release
+    that matches your `openwatch`, then restart the service. Remove any Kensa
+    package repository from OpenWatch hosts, so a routine upgrade cannot
+    bring Kensa's package back. The upgrade procedure gives the commands and
+    shows how to tell the two packages apart.
+
 ### Security
 
 - **Built with Go 1.26.12 and `golang.org/x/net` v0.64.0** (was Go 1.26.11

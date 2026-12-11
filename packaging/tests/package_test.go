@@ -18,6 +18,7 @@ import (
 	"testing"
 
 	"github.com/Hanalyx/openwatch/internal/isotree"
+	"github.com/Hanalyx/openwatch/packaging/tests/internal/makelock"
 )
 
 // appDir is the project root (one directory up from packaging/tests/).
@@ -56,6 +57,11 @@ func requirePackagingBuild(t *testing.T) {
 func runMake(t *testing.T, dir, target string) {
 	t.Helper()
 	requirePackagingBuild(t)
+	unlock, err := makelock.Lock(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unlock()
 	cmd := exec.Command("make", target)
 	cmd.Dir = dir
 	var stdout, stderr bytes.Buffer
