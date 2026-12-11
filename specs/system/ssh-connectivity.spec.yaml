@@ -1,7 +1,7 @@
 spec:
   id: system-ssh-connectivity
   title: SSH connectivity check against resolved credentials
-  version: "1.13.0"
+  version: "1.14.0"
   status: approved
   tier: 2
 
@@ -281,7 +281,11 @@ spec:
       description: >-
         A private compiled reviewed catalog owns source lock, entry, exact
         input, consumer, operation, form, exit meaning and mode eligibility.
-        No public raw descriptor factory or runtime registration exists.
+        No public raw descriptor factory or runtime registration exists,
+        with one exception (1.14.0, OW-96, replacing the unqualified
+        sentence): the cached-only scan read, built at run time for a
+        kensa_scan client. It has no password mode or profile, and
+        ResolveCommand, RunSudo and checkInvocation never accept it.
         Inventory cannot grant password admission. Production catalog
         validation and fixture tests use the same private validator and
         exact lookup. Unknown/stale pins, changed input, forged labels,
@@ -352,7 +356,7 @@ spec:
       type: technical
       enforcement: error
     - id: C-24
-      description: "One cancelable per-client lease covers plain, cached, password and verification work. Verify-plus-command acquires once. Plain work uses private exact compiled entries, no raw session/stdin escape. Close or poison wakes queued work without reconnect/replay. Preserve terminal evidence, nullable numeric status and raw output. Failed recording closes first and enqueues only ID/outcome once, while returning ErrNotRecorded. Queue retries only Settle. Only the separately bounded inventory consumers and fixed catalog entries are wired under C-25; no evidence issuer or Kensa consumer is enabled by this contract."
+      description: "One cancelable per-client lease covers plain, cached, password and verification work. Verify-plus-command acquires once. Plain work uses private exact compiled entries, no raw session/stdin escape, except RunScanRead on a kensa_scan client (1.14.0, OW-96), which runs Kensa's bytes without stdin under the same lease. Close or poison wakes queued work without reconnect/replay. Preserve terminal evidence, nullable numeric status and raw output. Failed recording closes first and enqueues only ID/outcome once, while returning ErrNotRecorded. Queue retries only Settle. Only the separately bounded inventory consumers and fixed catalog entries are wired under C-25; no evidence issuer or Kensa consumer is enabled by this contract."
       type: technical
       enforcement: error
 
@@ -362,7 +366,7 @@ spec:
       enforcement: error
 
     - id: C-26
-      description: "Kensa scan and preview require a same-store sealed observation origin with the exact consumer and General use. Both authentication legs use that account. Commands use exact read catalogs, chosen execution mode and complete exit evidence. Direct password checks refuse; cached denial is unavailable. Finish serializes and joins commands and retains connection poisoning and Close errors. No raw production read constructor is reachable."
+      description: "Kensa scan and preview require a same-store sealed observation origin with the exact consumer and General use. Both authentication legs use that account. Preview commands use exact read catalogs, chosen execution mode and complete exit evidence; scan commands use RunScanRead, cached only, with the same exit evidence (1.14.0, OW-96; replaces 'Commands use exact read catalogs'). Direct password checks refuse; cached denial is unavailable. Finish serializes and joins commands and retains connection poisoning and Close errors. No raw production read constructor is reachable."
       type: technical
       enforcement: error
 
@@ -788,7 +792,7 @@ spec:
       priority: critical
       references_constraints: [C-21, C-23]
     - id: AC-63
-      description: "Concurrent plain/cached/password work never overlaps on one owned connection. Queued cancel, close and poison launch nothing. Verification-plus-command owns one lease without nested acquisition. Unknown plain selections cannot escape the compiled catalog."
+      description: "Concurrent plain/cached/password work never overlaps on one owned connection. Queued cancel, close and poison launch nothing. Verification-plus-command owns one lease without nested acquisition. Unknown plain selections cannot escape the compiled catalog; RunScanRead is the one scan-only exception (1.14.0, OW-96, system-kensa-executor AC-42)."
       priority: critical
       references_constraints: [C-24]
     - id: AC-64
@@ -804,7 +808,7 @@ spec:
       priority: critical
       references_constraints: [C-25]
     - id: AC-67
-      description: "Owned plain and sudo reads use compiled catalogs, immutable limits and the original operation window. Slow prior layers and policy waits consume admission time. Later reads cannot renew it; unsupported forms and liveness password verification refuse."
+      description: "Owned plain and sudo reads use compiled catalogs, apart from RunScanRead on a kensa_scan client (1.14.0, OW-96, system-kensa-executor AC-41), immutable limits and the original operation window. Slow prior layers and policy waits consume admission time. Later reads cannot renew it; unsupported forms and liveness password verification refuse."
       priority: critical
       references_constraints: [C-25]
     - id: AC-68

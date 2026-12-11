@@ -17,8 +17,21 @@ import (
 
 // @spec system-kensa-executor
 // @ac AC-26
+// @ac AC-43
+// Preview keeps the pinned corpus and refuses a variable override. A scan
+// accepts any corpus Kensa's LoadRules accepts, applies the override, and
+// records the corpus hash and whether it is the pinned one.
 func TestKensaReadCorpusBinding(t *testing.T) {
-	t.Run("system-kensa-executor/AC-26", func(t *testing.T) {
+	for _, tc := range []struct {
+		ac   string
+		kind ReadKind
+	}{{"system-kensa-executor/AC-26", PreviewRead}, {"system-kensa-executor/AC-43", ScanRead}} {
+		t.Run(tc.ac, func(t *testing.T) { kensaReadCorpusBinding(t, tc.kind) })
+	}
+}
+
+func kensaReadCorpusBinding(t *testing.T, kind ReadKind) {
+	{
 		f := newOwnedReadFixture(t)
 		original := f.coordinator.state.deps.RulesDir
 		for _, mode := range []string{"control", "changed-comment", "extra-rule", "changed-variable"} {
@@ -67,11 +80,27 @@ func TestKensaReadCorpusBinding(t *testing.T) {
 				}
 				defer b.Close()
 				id := uuid.New()
-				op, e := c.BeginWithBudget(context.Background(), ReadRequest{ID: id, HostID: f.host, Kind: ScanRead, Lease: queue.Lease{JobID: id, Token: uuid.New()}}, b)
+				r := ReadRequest{ID: id, HostID: f.host, Kind: kind}
+				if kind == ScanRead {
+					r.Lease = queue.Lease{JobID: id, Token: uuid.New()}
+				} else {
+					r.RuleID = "sysctl-net-ipv4-ip-forward"
+				}
+				op, e := c.BeginWithBudget(context.Background(), r, b)
 				if op != nil {
 					defer op.Close()
 				}
-				if mode == "control" {
+				if kind == ScanRead {
+					if e != nil {
+						t.Fatal("scan refused a corpus LoadRules accepts", e)
+					}
+					diagnostic, e := op.Finish()
+					// A comment changes no normalized rule, so the hash stays the pinned one.
+					pinned := mode == "control" || mode == "changed-comment"
+					if e != nil || !strings.HasPrefix(diagnostic.CorpusVariant, "kensa-corpus/v1:") || diagnostic.CorpusPinned != pinned {
+						t.Fatal("scan corpus provenance", diagnostic.CorpusVariant, diagnostic.CorpusPinned, e)
+					}
+				} else if mode == "control" {
 					if e != nil {
 						t.Fatal(e)
 					}
@@ -98,7 +127,7 @@ func TestKensaReadCorpusBinding(t *testing.T) {
 				}
 			})
 		}
-	})
+	}
 }
 
 // @spec system-kensa-executor
@@ -120,8 +149,8 @@ func TestKensaReadUnreviewedVariableSnapshot(t *testing.T) {
 			t.Fatal(e)
 		}
 		defer b.Close()
-		id := uuid.New()
-		op, e := c.BeginWithBudget(context.Background(), ReadRequest{ID: id, HostID: f.host, Kind: ScanRead, Lease: queue.Lease{JobID: id, Token: uuid.New()}}, b)
+		// Preview keeps the refusal; scans apply overrides (AC-43).
+		op, e := c.BeginWithBudget(context.Background(), ReadRequest{ID: uuid.New(), HostID: f.host, Kind: PreviewRead, RuleID: "sysctl-net-ipv4-ip-forward"}, b)
 		if op != nil {
 			defer op.Close()
 		}

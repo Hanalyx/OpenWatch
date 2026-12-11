@@ -1,7 +1,7 @@
 spec:
   id: frontend-scan-detail
   title: Scan detail page + per-rule evidence/OSCAL drill-down
-  version: "1.2.0"
+  version: "1.3.0"
   status: approved
   tier: 2
 
@@ -143,5 +143,14 @@ spec:
         the scan response (the raw id when none came), as the tag title and in
         its accessible name, so an 800-171 control reads as NIST SP 800-171
         Rev 2 rather than an unlabeled green tag.
+      priority: high
+      references_constraints: [C-01]
+    - id: AC-10
+      description: >-
+        v1.3.0 (OW-96) - ScanReadNotes, under the scan's metadata, names a
+        protected scan whose rules were not the pinned corpus
+        (corpus_pinned false) and one whose command ledger was truncated,
+        with "truncated_at of total_commands". It renders nothing when
+        neither applies or when the scan has no read summary.
       priority: high
       references_constraints: [C-01]

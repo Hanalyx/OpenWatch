@@ -20,9 +20,12 @@ import (
 
 // @spec system-current-corpus
 // @ac AC-24
+// failed-check replaced unsupported-check (OW-96): a scan now runs commands
+// outside the reviewed catalog, so the incomplete check is one whose session
+// ends with no exit status.
 func TestProtectedWorkerIncompleteKeepsCurrentCorpus(t *testing.T) {
 	t.Run("system-current-corpus/AC-24", func(t *testing.T) {
-		for _, mode := range []string{"swallowed-detection", "unsupported-check"} {
+		for _, mode := range []string{"swallowed-detection", "failed-check"} {
 			t.Run(mode, func(t *testing.T) {
 				f := protectedScan(t)
 				ctx := context.Background()
@@ -57,7 +60,8 @@ func TestProtectedWorkerIncompleteKeepsCurrentCorpus(t *testing.T) {
 						_, _ = io.WriteString(s, "ID=rhel\nVERSION_ID=9\n")
 						_ = s.Exit(0)
 					default:
-						_ = s.Exit(1)
+						_ = s.Close()
+						<-s.Context().Done()
 					}
 				}}
 				joined := make(chan struct{})

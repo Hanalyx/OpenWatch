@@ -4597,6 +4597,18 @@ export interface components {
             supported: number;
             /** Format: int64 */
             unsupported: number;
+            /** @description Whether the scanned rules are the pinned Kensa corpus. Absent for a scan recorded before this was kept. */
+            corpus_pinned?: boolean;
+            /**
+             * Format: int64
+             * @description Every command the scan's ledger chained.
+             */
+            total_commands?: number;
+            /**
+             * Format: int64
+             * @description Present when the ledger stored only this many command records of total_commands.
+             */
+            truncated_at?: number;
         };
         ScanList: {
             scans: components["schemas"]["ScanSummary"][];

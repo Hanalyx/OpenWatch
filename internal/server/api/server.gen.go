@@ -4064,14 +4064,23 @@ type ProtectedMutationSummaryVersion int
 
 // ProtectedScanRead Safe stored read summary. Absent means legacy unknown. Counts describe attempted work, not compliance outcomes.
 type ProtectedScanRead struct {
-	Attempts       int64                     `json:"attempts"`
-	Commands       int64                     `json:"commands"`
+	Attempts int64 `json:"attempts"`
+	Commands int64 `json:"commands"`
+
+	// CorpusPinned Whether the scanned rules are the pinned Kensa corpus. Absent for a scan recorded before this was kept.
+	CorpusPinned   *bool                     `json:"corpus_pinned,omitempty"`
 	Coverage       ProtectedScanReadCoverage `json:"coverage"`
 	PasswordWrites int64                     `json:"password_writes"`
 
 	// Reason Closed failure category; never raw engine text
-	Reason      *string                  `json:"reason,omitempty"`
-	Supported   int64                    `json:"supported"`
+	Reason    *string `json:"reason,omitempty"`
+	Supported int64   `json:"supported"`
+
+	// TotalCommands Every command the scan's ledger chained.
+	TotalCommands *int64 `json:"total_commands,omitempty"`
+
+	// TruncatedAt Present when the ledger stored only this many command records of total_commands.
+	TruncatedAt *int64                   `json:"truncated_at,omitempty"`
 	Unsupported int64                    `json:"unsupported"`
 	Version     ProtectedScanReadVersion `json:"version"`
 }

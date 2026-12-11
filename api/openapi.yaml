@@ -7363,6 +7363,9 @@ components:
         password_writes: {type: integer, format: int64, minimum: 0}
         supported: {type: integer, format: int64, minimum: 0}
         unsupported: {type: integer, format: int64, minimum: 0}
+        corpus_pinned: {type: boolean, description: Whether the scanned rules are the pinned Kensa corpus. Absent for a scan recorded before this was kept.}
+        total_commands: {type: integer, format: int64, minimum: 0, description: Every command the scan's ledger chained.}
+        truncated_at: {type: integer, format: int64, minimum: 0, description: Present when the ledger stored only this many command records of total_commands.}
 
     ScanList:
       type: object

@@ -3,11 +3,14 @@ package kensa
 import (
 	"context"
 	"errors"
+	"github.com/google/uuid"
 	"io"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/Hanalyx/openwatch/internal/credprotect"
 	owssh "github.com/Hanalyx/openwatch/internal/ssh"
@@ -111,10 +114,15 @@ func TestProtectedKensaReadCompositionBinding(t *testing.T) {
 
 // @spec system-kensa-executor
 // @ac AC-27
+// A scan runs every command, so its check-stage cause is a transport failure:
+// the first check's session ends with no exit status. Kensa consumes it, the
+// scan still fails with that cause, and nothing launches after it.
 func TestProtectedKensaRealOSAndCheckFailures(t *testing.T) {
 	t.Run("system-kensa-executor/AC-27", func(t *testing.T) {
 		for _, stage := range []string{"os", "check"} {
 			t.Run(stage, func(t *testing.T) {
+				var failed atomic.Bool
+				var after atomic.Int64
 				f := newOwnedReadHandlerFixture(t, func(s gossh.Session) {
 					switch {
 					case strings.Contains(s.RawCommand(), "/usr/bin/id"):
@@ -129,7 +137,11 @@ func TestProtectedKensaRealOSAndCheckFailures(t *testing.T) {
 						_, _ = io.WriteString(s, "ID=rhel\nVERSION_ID=9\n")
 						_ = s.Exit(0)
 					default:
-						_ = s.Exit(1)
+						if failed.Swap(true) {
+							after.Add(1)
+						}
+						_ = s.Close()
+						<-s.Context().Done()
 					}
 				})
 				scan, _, e := NewProductionReadFuncs(f.coordinator.state.deps)
@@ -148,12 +160,39 @@ func TestProtectedKensaRealOSAndCheckFailures(t *testing.T) {
 				if stage == "os" && !errors.Is(e, owssh.ErrExecutionNotEstablished) {
 					t.Fatal("OS failure identity lost", e)
 				}
-				if stage == "check" && (!errors.Is(e, owssh.ErrUnsupportedInvocation) || d.Unsupported != 1) {
-					t.Fatal("unknown check not retained exactly once", d.Unsupported, e)
+				if stage == "check" && (!errors.Is(e, owssh.ErrExecutionNotEstablished) || d.Unsupported != 0 || !failed.Load() || after.Load() != 0) {
+					t.Fatal("check failure identity lost, or later commands launched", d.Unsupported, after.Load(), e)
 				}
 				t.Logf("stage=%s remote_commands=%d rules=%d unsupported=%d", stage, f.commands.Load(), d.Rules, d.Unsupported)
 			})
 		}
+		// Preview keeps the unknown-command cause (C-19, C-20): the real
+		// engine's plan for a rule with no reviewed capture refuses with
+		// ErrUnsupportedInvocation, counted once, and launches nothing after.
+		t.Run("preview-check", func(t *testing.T) {
+			f := newOwnedReadFixture(t)
+			_, plan, e := NewProductionReadFuncs(f.coordinator.state.deps)
+			if e != nil {
+				t.Fatal(e)
+			}
+			b, e := credprotect.NewReadBudget(context.Background(), time.Minute)
+			if e != nil {
+				t.Fatal(e)
+			}
+			defer b.Close()
+			op, e := f.coordinator.BeginWithBudget(context.Background(), ReadRequest{ID: uuid.New(), HostID: f.host, Kind: PreviewRead, RuleID: "etc-group-backup-permissions"}, b)
+			if op != nil {
+				defer op.Close()
+			}
+			if e != nil {
+				t.Fatal(e)
+			}
+			_, _, e = plan(context.Background(), op)
+			d, _ := op.Finish()
+			if !errors.Is(e, owssh.ErrUnsupportedInvocation) || d.Unsupported != 1 || f.commands.Load() != 0 {
+				t.Fatal("preview unknown capture", e, d.Unsupported, f.commands.Load())
+			}
+		})
 	})
 }
 

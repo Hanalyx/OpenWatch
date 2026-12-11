@@ -15,11 +15,14 @@ import (
 // ProtectedClient owns all use of one connection. It exposes no raw sessions,
 // stdin or callbacks and starts no background lifecycle component.
 type ProtectedClient struct {
-	budget    ownedBudget
-	raw       *cryptossh.Client
-	account   credprotect.AccountSnapshot
-	deps      ProtectedDependencies
-	use       ConnectionUse
+	budget  ownedBudget
+	raw     *cryptossh.Client
+	account credprotect.AccountSnapshot
+	deps    ProtectedDependencies
+	use     ConnectionUse
+	// scanRead admits RunScanRead. Only ConnectInventory sets it, for a
+	// kensa_scan origin with General use and a read budget.
+	scanRead  bool
 	sudo      *SudoCommandSession
 	plain     *plainCatalog
 	lease     chan struct{}

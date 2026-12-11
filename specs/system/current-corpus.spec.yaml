@@ -10,7 +10,7 @@ spec:
   # because it amends the transaction-log write path (itself tier 1) and
   # because one of the reads it corrects decides whether an operator is
   # offered a remediation that touches a host.
-  version: "2.1.0"
+  version: "2.2.0"
   status: approved
   tier: 1
 
@@ -711,9 +711,13 @@ spec:
       priority: critical
       references_constraints: [C-17]
     - id: AC-24
-      description: "A prior failing rule cannot disappear when another rule passes but the operation lacks trustworthy coverage. Error-only and empty/unavailable results preserve current membership and denominator."
+      description: "A prior failing rule cannot disappear when another rule passes but the operation lacks trustworthy coverage. Error-only and empty/unavailable results preserve current membership and denominator. Restated in 2.2.0 (OW-96): the protected worker's incomplete-check case is a check whose session ends with no exit status (failed-check); it replaces unsupported-check, an unreviewed check command, which a scan now runs (system-kensa-executor C-30). Current corpus is scan-only, so no preview or mutation path carries the old case."
       priority: critical
       references_constraints: [C-18]
+      inputs:
+        test: TestProtectedWorkerIncompleteKeepsCurrentCorpus
+        scan: "failed-check, a check session that ends with no exit status: the scan is incomplete and current membership and denominator are unchanged"
+        replaces: "2.1.0 unsupported-check case, an unreviewed check command, which a scan now runs"
     - id: AC-25
       description: "Sequence wins over reversed/tied timestamps for view, score, denominator, API label, posture and new attestation. Failed attempts preserve the pointer; legacy anchors, missing pointers, deletion refusal and one-snapshot API reads follow the contract."
       priority: critical

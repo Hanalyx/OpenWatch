@@ -8,6 +8,7 @@ import type { components } from '@/api/schema';
 import { RuleDetailPanel } from './RuleDetailPanel';
 
 type ScanDetail = components['schemas']['ScanDetail'];
+type ProtectedScanRead = components['schemas']['ProtectedScanRead'];
 type RuleResult = components['schemas']['ScanRuleResult'];
 
 // status -> {dot color, label} matching the prototype's STATUS column.
@@ -486,6 +487,11 @@ function OscalScanButton({ scanId }: { scanId: string }) {
       {busy ? 'Exporting.' : 'Export OSCAL'}
     </button>
   );
+}
+
+// ScanReadNotes names how a protected scan read its host. Not implemented yet.
+export function ScanReadNotes(_props: { read: ProtectedScanRead | undefined }) {
+  return null;
 }
 
 function Wrap({ children }: { children: React.ReactNode }) {

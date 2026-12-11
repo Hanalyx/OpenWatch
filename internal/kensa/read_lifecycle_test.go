@@ -105,10 +105,12 @@ func TestKensaReadIncompleteExit(t *testing.T) {
 
 // @spec system-kensa-executor
 // @ac AC-31
+// Preview's full ledger fails closed at its limit. A scan's ledger chains
+// without limit and never stops a launch (AC-44, the scan half below).
 func TestKensaReadLedgerOverflowStopsLaunch(t *testing.T) {
 	t.Run("system-kensa-executor/AC-31", func(t *testing.T) {
 		f := newOwnedReadFixture(t)
-		op := f.begin(t, ScanRead)
+		op := f.begin(t, PreviewRead)
 		factory, e := newReadFactory(op)
 		if e != nil {
 			t.Fatal(e)
@@ -132,6 +134,30 @@ func TestKensaReadLedgerOverflowStopsLaunch(t *testing.T) {
 		d, e := op.Finish()
 		if !errors.Is(e, ErrReadLedgerFull) || d.Reason != "evidence_limit" {
 			t.Fatal("overflow disappeared", e)
+		}
+		// Scan side (AC-44): the same writer never fills for a scan. Full
+		// entries past their cap are counted as dropped, and a launch runs.
+		g := newOwnedReadFixture(t)
+		scan := g.begin(t, ScanRead)
+		sf, e := newReadFactory(scan)
+		if e != nil {
+			t.Fatal(e)
+		}
+		sc, e := sf.Connect(context.Background(), scan.hostConfig())
+		if e != nil {
+			t.Fatal(e)
+		}
+		for i := 0; i < 5000; i++ {
+			if e = scan.state.appendEvidence(ReadCommandEvidence{InputSHA256: strings.Repeat("a", 64), Entry: strings.Repeat("e", 500)}); e != nil {
+				t.Fatal("scan ledger refused an entry", i, e)
+			}
+		}
+		if r, e := sc.Run(context.Background(), "sysctl -n 'net.ipv4.ip_forward'"); e != nil || r == nil || g.commands.Load() != 2 {
+			t.Fatal("scan launch after many entries", e, g.commands.Load())
+		}
+		sd, e := scan.Finish()
+		if e != nil || sd.Reason != "" || sd.LedgerDropped == 0 || len(sd.Ledger) > scanFullEntryCap {
+			t.Fatal("scan ledger bounds", e, sd.Reason, sd.LedgerDropped, len(sd.Ledger))
 		}
 	})
 }

@@ -1,7 +1,7 @@
 spec:
   id: system-kensa-executor
   title: Kensa executor wrapper
-  version: "2.15.0"
+  version: "2.16.0"
   status: approved
   tier: 1
 
@@ -180,11 +180,11 @@ spec:
       type: technical
       enforcement: error
     - id: C-19
-      description: "Commands resolve only through private reviewed catalog entries binding exact bytes, corpus, source provenance, execution form, limits and read intent. Preview is limited to capture entries for its selected rule. Unknown and generated variants refuse before reservation or launch. Direct password checks are unsupported; cached denial cannot become a negative verdict. Root requires the reviewed UID probe. Diagnostic reports retain coverage denominators and refuse ledger overflow at 4096 entries or one MiB."
+      description: "Scope: preview (2.16.0, OW-96; scan commands are C-30). Replaces the same text with no scope, which also bound scans. Preview commands resolve only through private reviewed catalog entries binding exact bytes, corpus, source provenance, execution form, limits and read intent. Preview is limited to capture entries for its selected rule. Unknown and generated variants refuse before reservation or launch. Direct password checks are unsupported; cached denial cannot become a negative verdict. Root requires the reviewed UID probe. Diagnostic reports retain coverage denominators and refuse ledger overflow at 4096 entries or one MiB."
       type: technical
       enforcement: error
     - id: C-20
-      description: "The first unavailable command latches failure even when Kensa ignores it. Later launches refuse. Finish joins transport and retains Close errors. Preserve errors.Is/As including cancellation, SlotBusy details and recording failures. Incomplete returned results remain data, never current compliance. Nil result and nil error is invalid."
+      description: "Restated in 2.16.0 (OW-96); replaces 'The first unavailable command latches failure even when Kensa ignores it.' The first command that cannot run or cannot be recorded latches failure, even when Kensa ignores it. For preview that includes an unavailable command. For scan it is a sudo refusal, transport, budget, recording or capture failure; an unknown command is not a failure for scan, and an output past the scan cap does not latch (C-30). Later launches refuse. Finish joins transport and retains Close errors. Preserve errors.Is/As including cancellation, SlotBusy details and recording failures. Incomplete returned results remain data, never current compliance. Nil result and nil error is invalid."
       type: technical
       enforcement: error
     - id: C-21
@@ -213,7 +213,7 @@ spec:
       type: technical
       enforcement: error
     - id: C-27
-      description: "Only an exact reviewed whole-operation artifact can enter. Wrong rule, source, purpose, mode, limits or bytes refuse. All unsupported production variants remain unavailable. Same bytes in two phases have no invented phase proof."
+      description: "Scope: preview and mutation (2.16.0, OW-96); replaces the same text with no scope. Scans are not artifacts and are governed by C-30. Only an exact reviewed whole-operation artifact can enter. Wrong rule, source, purpose, mode, limits or bytes refuse. All unsupported production variants remain unavailable. Same bytes in two phases have no invented phase proof."
       type: technical
       enforcement: error
     - id: C-28
@@ -222,6 +222,14 @@ spec:
       enforcement: error
     - id: C-29
       description: "Validation failure can compensate only within original authority. Account change, hard refusal, lost status or deadline prevents later compensation/recapture. Detached context never extends work. Deadman-dependent whole variants refuse before entry."
+      type: technical
+      enforcement: error
+    - id: C-30
+      description: "2.16.0 (OW-96). Scan commands run Kensa's rendered bytes on the operation's one owned connection without catalog admission, through RunScanRead, which only a kensa_scan client connected with a read budget can call. A root login runs them directly with no stdin. Any other login runs them in the marker shell form under sudo -n only: no scan command reserves, fences or writes a password, and a sudo that asks for one fails the scan with sudo_password_required (or sudo_refused). The reviewed UID probe still decides root. Each command's limit is the remaining scan budget, the scan stdout cap and 1 MiB of stderr; an output past the cap errors every rule whose evidence ran it and never latches, and a capped command no rule names fails the scan with output_cap. The scan ledger stores a 72-byte record per command in a SHA-256 chain up to 8000 records, then chains without storing, and keeps at most 256 full entries for the identity probe and for failed, unestablished or capped commands."
+      type: technical
+      enforcement: error
+    - id: C-31
+      description: "2.16.0 (OW-96). A scan accepts any corpus Kensa's LoadRules accepts and applies the operator's variable overrides, as v0.8 did. It records the corpus hash as kensa-corpus/v1:<sha256 of the normalized rules> and whether that hash is the pinned one (corpus_pinned). Preview keeps both refusals: an override or an off-pin corpus refuses before any command as policy_refused. Replaces the unconditional refusals for every read kind."
       type: technical
       enforcement: error
 
@@ -297,7 +305,7 @@ spec:
       priority: critical
       references_constraints: [C-13]
     - id: AC-19
-      description: "Actual protected reads establish UID before root execution, or select an exact shell-marker sudo entry. Negative answers require established execution. Password mode requires policy and separate exact command/verification evidence. Denial never triggers another mode or a legacy adapter."
+      description: "Restated in 2.16.0 (OW-96); the preview text is unchanged, and the scan clause is new. Actual protected reads establish UID before root execution. Preview selects an exact shell-marker sudo entry; scan runs its bytes in the same marker form under sudo -n and never with a password, and a cached sudo refusal is sudo_password_required or sudo_refused. Negative answers require established execution. Password mode (preview only) requires policy and separate exact command/verification evidence. Denial never triggers another mode or a legacy adapter."
       priority: critical
       references_constraints: [C-15]
     - id: AC-20
@@ -326,13 +334,18 @@ spec:
       priority: critical
       references_constraints: [C-18]
     - id: AC-26
-      description: "Real entry uses exact compiled source/corpus/variable variant. Unknown or generated text, copied labels, changed pins, forged byte matches and conflicting intent cannot launch or reserve. Supported root and shell controls do run."
+      description: "Scope: preview (2.16.0, OW-96); replaces the same text with no scope. Scans are AC-41 and AC-43. Real entry uses exact compiled source/corpus/variable variant. Unknown or generated text, copied labels, changed pins, forged byte matches and conflicting intent cannot launch or reserve. Supported root and shell controls do run."
       priority: critical
       references_constraints: [C-19]
     - id: AC-27
-      description: "Real v0.10.0 detection consumes an error as false; the outer scan must still fail with the original typed cause. Later Run calls launch nothing; no derived pass or skip becomes current state. Repeat with DetectOS and a check outcome error."
+      description: "Restated in 2.16.0 (OW-96): for a scan the typed cause is a sudo refusal or a transport failure, since an unknown command no longer fails a scan; for preview it is still an unavailable command. Real v0.10.0 detection consumes an error as false; the outer scan must still fail with the original typed cause. Later Run calls launch nothing; no derived pass or skip becomes current state. Repeat with DetectOS and a check outcome error."
       priority: critical
       references_constraints: [C-20]
+      inputs:
+        test: TestProtectedKensaRealOSAndCheckFailures, TestKensaOwnedRefusalLatch
+        preview: "the old guarantee: an unreviewed command, through the real engine (preview-check) and the owned latch, refuses with ErrUnsupportedInvocation once and launches nothing after"
+        scan: "the check case is a session that ends with no exit status, failing the scan with ErrExecutionNotEstablished; the same unreviewed input runs and latches nothing (C-30)"
+        replaces: "2.15.0 check case, an unreviewed check command failing a scan with ErrUnsupportedInvocation"
     - id: AC-28
       description: "Real Plan capture uses only the requested rule's reviewed reads. Try a mutation string, Put/Get, apply-capable service reuse and wrong-kind operation. No target mutation occurs. Legitimate uncapturable steps remain explicitly uncapturable."
       priority: critical
@@ -342,13 +355,23 @@ spec:
       priority: critical
       references_constraints: [C-22]
     - id: AC-30
-      description: "Preserve SlotBusy details, blocking IDs, cancellation, transport and recording failure through transport, engine wrapper and Executor. Cleanup or deadline errors cannot erase earlier contention. Partial-plus-error remains nonnil/incomplete; nil-plus-error invents nothing."
+      description: "Restated in 2.16.0 (OW-96): its prelaunch case, a cancellation while waiting on sudo policy, is preview's, since a scan never loads that policy. Preserve SlotBusy details, blocking IDs, cancellation, transport and recording failure through transport, engine wrapper and Executor. Cleanup or deadline errors cannot erase earlier contention. Partial-plus-error remains nonnil/incomplete; nil-plus-error invents nothing."
       priority: critical
       references_constraints: [C-20]
+      inputs:
+        test: TestKensaPrelaunchFailureKeepsCommandIdentity
+        preview: "the old guarantee: a cancellation while waiting on sudo policy refuses the command, keeps its identity and launches nothing"
+        scan: "the same cancelling policy is never consulted and the command runs (C-30)"
+        replaces: "2.15.0 prelaunch case, run as a scan"
     - id: AC-31
-      description: "Freeze full rule and variant denominators. Report supported/refused variants, attempts and password writes separately. Ledger overflow fails closed. Real negative output remains negative only with established execution and complete capture."
+      description: "Restated in 2.16.0 (OW-96); replaces 'Ledger overflow fails closed' for scans. Freeze full rule and variant denominators. Report supported/refused variants, attempts and password writes separately. Preview ledger overflow fails closed; a scan's denominators are the commands run, the chained records and the counters, and its ledger never fails the scan (AC-44). Real negative output remains negative only with established execution and complete capture."
       priority: critical
       references_constraints: [C-19]
+      inputs:
+        test: TestKensaReadLedgerOverflowStopsLaunch, TestKensaReadLedgerOwnsEvidence
+        preview: "the old guarantee: a writer that reaches its hard limit stops the next launch"
+        scan: "5000 appends never fail, the launch runs, full entries past their cap are counted in ledger_dropped, and the scan has no failure reason (AC-44)"
+        replaces: "2.15.0 overflow case, run as a scan"
     - id: AC-32
       description: "Serve and worker production paths use the shared process and new read constructor. Raw Dial, resolver, legacy sudo, aliases or wrapper escapes fail the source guard. Active reads drain before retry/database closure; Kensa ignoring Close cannot hide failure."
       priority: critical
@@ -366,7 +389,7 @@ spec:
       priority: critical
       references_constraints: [C-26]
     - id: AC-36
-      description: "Only an exact reviewed whole-operation artifact can enter. Wrong rule, source, purpose, mode, limits or bytes refuse. All unsupported production variants remain unavailable. Same bytes in two phases have no invented phase proof."
+      description: "Scope: preview and mutation (2.16.0, OW-96); replaces the same text with no scope. Only an exact reviewed whole-operation artifact can enter. Wrong rule, source, purpose, mode, limits or bytes refuse. All unsupported production variants remain unavailable. Same bytes in two phases have no invented phase proof."
       priority: critical
       references_constraints: [C-27]
     - id: AC-37
@@ -412,3 +435,98 @@ spec:
         each_variant: refused
         real_lock: every listed input matches the working tree and each pin matches its digests, with no git lookup
         real_lock_self_listed: false
+    - id: AC-41
+      description: >
+        2.16.0 (OW-96). A scan runs an input no catalog entry names. On a root
+        login it runs verbatim with no stdin and a nonzero exit stays data. On
+        a non-root login it runs under sudo -n in the marker shell form, with
+        the marker stripped from stderr, even when policy permits a credential
+        sudo password; it writes no sudo submission row and no password. A host
+        whose sudo asks for a password fails the scan with
+        sudo_password_required and launches nothing more.
+      priority: critical
+      references_constraints: [C-30, C-20]
+      inputs:
+        input: "grep -E '^PASS_MAX_DAYS' /etc/login.defs"
+        tests: [TestScanRunsUnreviewedRootCommand, TestScanRunsUnreviewedCachedSudo, TestScanSudoPasswordRequiredFailsClosed]
+      expected_output:
+        root: {exit: 1, commands: 2, unsupported: 0, attempts_beyond_login: 0, password_writes_beyond_login: 0}
+        cached: {launched_prefix: "'/usr/bin/sudo' '-n'", stderr_has_marker: false, sudo_submissions: 0}
+        password_sudo: {reason: sudo_password_required, launched: 1, attempts_beyond_login: 0, password_writes_beyond_login: 0, sudo_submissions: 0}
+    - id: AC-42
+      description: >
+        2.16.0 (OW-96). Scan admission stays on the scan path. RunScanRead
+        refuses with ErrInvalid, before the lease and with no channel, on
+        clients connected for kensa_preview, collector, discovery and
+        scheduled liveness, and on mutation clients for apply and rollback; a
+        kensa_scan client still refuses malformed input (empty, NUL, over 64
+        KiB, invalid UTF-8, unknown mode). A source guard over every non-test
+        Go file allows RunScanRead only in (*readTransport).runScan, runScan
+        only under the scan-kind test in (*readTransport).Run, and the
+        scanRead grant only in ConnectInventory, and finds one violation per
+        rule in a fixture tree.
+      priority: critical
+      references_constraints: [C-30, C-27]
+      inputs:
+        tests: [TestRunScanReadRefusesNonScanClients, TestRunScanReadRefusesMalformedInput, TestScanReadAdmissionStaysOnTheScanPath, TestPreviewRefusesUnreviewedCommand]
+      expected_output:
+        non_scan_clients: {error: credprotect.ErrInvalid, execution: not_started}
+        guard_fixture: {a: 1, b: 1, c: 1, d: 1, e: 1, f: 1}
+        guard_repository: []
+        preview: {error: ssh.ErrUnsupportedInvocation, commands: 0, unsupported: 1}
+    - id: AC-43
+      description: >
+        2.16.0 (OW-96). A scan accepts the control corpus, a comment-only
+        change, an extra rule and a changed variable default, records
+        kensa-corpus/v1:<hash> and sets corpus_pinned only where the
+        normalized rules equal the pinned ones. Preview refuses all but the
+        control, and refuses a variable override.
+      priority: critical
+      references_constraints: [C-31]
+      inputs:
+        modes: [control, changed-comment, extra-rule, changed-variable]
+        tests: [TestKensaReadCorpusBinding, TestKensaReadUnreviewedVariableSnapshot]
+      expected_output:
+        scan: {accepted: all, corpus_pinned: {control: true, changed-comment: true, extra-rule: false, changed-variable: false}}
+        preview: {accepted: [control]}
+    - id: AC-44
+      description: >
+        2.16.0 (OW-96). The scan ledger's stored records reproduce its stored
+        head: h0 = SHA-256("openwatch/kensa-scan-ledger/v1"), h_i =
+        SHA-256(h_{i-1} || record_i), with each 72-byte record the input
+        SHA-256, the output SHA-256 over (u64 len || stdout || u64 len ||
+        stderr), the stdout length (u32), the exit (u16, 0xFFFF for none),
+        the mode and the execution. One altered byte, a dropped record, a
+        changed head or a changed count fails verification. Past capacity the
+        prefix still recomputes, truncated_at is the capacity, the full head
+        commits to every command, the scan completes, full entries past their
+        cap are counted as dropped, and the worker logs one WARN, "scan command
+        ledger truncated".
+      priority: critical
+      references_constraints: [C-30]
+      inputs:
+        tests: [TestScanLedgerRecomputes, TestScanLedgerBoundary, TestScanLedgerTruncationCompletesScan, TestScanLedgerTruncationIsLogged]
+      expected_output:
+        untruncated: {ledger_recomputable: all, truncated_at: 0}
+        truncated: {ledger_recomputable: prefix, truncated_at: capacity}
+        alterations: ErrScanLedgerMismatch
+    - id: AC-45
+      description: >
+        2.16.0 (OW-96). A scan command whose output passes the scan cap
+        returns ErrScanOutputCap without latching, keeps a full ledger entry
+        with reason output_cap, and later commands still run. After Kensa
+        returns, every rule whose evidence ran a capped input becomes an
+        error, including two rules sharing one input, each override is
+        recorded on the capped command's entry, and errors stay out of the
+        score's numerator and denominator. A capped input no rule names fails
+        the scan with output_cap. The stdout cap is provisional at 4 MiB until
+        the lab measures the largest scan output.
+      priority: critical
+      references_constraints: [C-30]
+      inputs:
+        tests: [TestScanOutputCapDoesNotLatch, TestOutputCapErrorsOnlyItsRules, TestOutputCapUnattributedFailsTheScan]
+      expected_output:
+        capped_command: {error: ErrScanOutputCap, latched: false, ledger_reason: output_cap}
+        shared_input: {overrides: [{rule_id: world-writable-a, original: pass, override: error}, {rule_id: world-writable-b, original: fail, override: error}]}
+        score: {pass: 1, fail: 1, error: 2, executed: 2, value: 50}
+        unattributed: {scan_reason: output_cap}

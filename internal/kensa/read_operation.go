@@ -68,12 +68,22 @@ type ReadDiagnostics struct {
 	Bounds          credprotect.ReadBounds            `json:"bounds"`
 	CompletedAt     time.Time                         `json:"completed_at"`
 	CorpusVariant   string                            `json:"corpus_variant,omitempty"`
-	Rules           int                               `json:"rules"`
-	Commands        int64                             `json:"commands"`
-	Attempts        int64                             `json:"attempts"`
-	PasswordWrites  int64                             `json:"password_writes"`
-	Supported       int64                             `json:"supported"`
-	Unsupported     int64                             `json:"unsupported"`
+	CorpusPinned    bool                              `json:"corpus_pinned"`
+	// Scan ledger: packed records, base64, recomputable up to TruncatedAt
+	// (or every command when TruncatedAt is zero).
+	LedgerRecords      string `json:"ledger_records,omitempty"`
+	LedgerPrefixSHA256 string `json:"ledger_prefix_sha256,omitempty"`
+	LedgerSHA256       string `json:"ledger_sha256,omitempty"`
+	LedgerRecomputable string `json:"ledger_recomputable,omitempty"`
+	TotalCommands      int64  `json:"total_commands,omitempty"`
+	TruncatedAt        int64  `json:"truncated_at,omitempty"`
+	LedgerDropped      int64  `json:"ledger_dropped,omitempty"`
+	Rules              int    `json:"rules"`
+	Commands           int64  `json:"commands"`
+	Attempts           int64  `json:"attempts"`
+	PasswordWrites     int64  `json:"password_writes"`
+	Supported          int64  `json:"supported"`
+	Unsupported        int64  `json:"unsupported"`
 	// RefusedInput names the reviewed input a read was refused for before any
 	// command: "corpus" (the rules are not the reviewed corpus) or
 	// "variables" (a variable snapshot other than the default).

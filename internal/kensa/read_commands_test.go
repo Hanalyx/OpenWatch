@@ -69,10 +69,13 @@ func TestKensaOwnedRootReads(t *testing.T) {
 
 // @spec system-kensa-executor
 // @ac AC-27
+// Preview still has unreviewed commands, so its refusal latches. A scan runs
+// any command and latches nothing for it (the scan half below); its latch is a
+// sudo refusal (TestScanSudoPasswordRequiredFailsClosed).
 func TestKensaOwnedRefusalLatch(t *testing.T) {
 	t.Run("system-kensa-executor/AC-27", func(t *testing.T) {
 		f := newOwnedReadFixture(t)
-		op := f.begin(t, ScanRead)
+		op := f.begin(t, PreviewRead)
 		factory, e := newReadFactory(op)
 		if e != nil {
 			t.Fatal(e)
@@ -94,6 +97,26 @@ func TestKensaOwnedRefusalLatch(t *testing.T) {
 		if e == nil || d.Unsupported != 1 {
 			t.Fatal("refusal absent from terminal evidence", d, e)
 		}
+		// Scan side (C-30, AC-41): the same unreviewed input runs, nothing
+		// latches, and the next command runs too.
+		g := newOwnedReadFixture(t)
+		scan := g.begin(t, ScanRead)
+		sf, e := newReadFactory(scan)
+		if e != nil {
+			t.Fatal(e)
+		}
+		sc, e := sf.Connect(context.Background(), scan.hostConfig())
+		if e != nil {
+			t.Fatal(e)
+		}
+		for _, input := range []string{"unreviewed command", "sysctl -n 'net.ipv4.ip_forward'"} {
+			if r, e := sc.Run(context.Background(), input); e != nil || r == nil {
+				t.Fatal("scan refused or latched on an unreviewed input", input, e)
+			}
+		}
+		if sd, e := scan.Finish(); e != nil || sd.Unsupported != 0 || sd.Commands != 3 {
+			t.Fatal("scan evidence", sd.Unsupported, sd.Commands, e)
+		}
 	})
 }
 
@@ -107,6 +130,7 @@ func (p *cancelReadPolicy) LoadSecurity(ctx context.Context) (systemconfig.Secur
 
 // @spec system-kensa-executor
 // @ac AC-30
+// Preview's sudo path waits on policy; a scan never loads it (C-30).
 func TestKensaPrelaunchFailureKeepsCommandIdentity(t *testing.T) {
 	t.Run("system-kensa-executor/AC-30", func(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
@@ -119,7 +143,7 @@ func TestKensaPrelaunchFailureKeepsCommandIdentity(t *testing.T) {
 			_ = s.Exit(0)
 		})
 		f.coordinator.state.deps.Policy = &cancelReadPolicy{cancel: cancel}
-		op := f.begin(t, ScanRead)
+		op := f.begin(t, PreviewRead)
 		factory, e := newReadFactory(op)
 		if e != nil {
 			t.Fatal(e)
@@ -141,6 +165,28 @@ func TestKensaPrelaunchFailureKeepsCommandIdentity(t *testing.T) {
 		}
 		if f.commands.Load() != 1 || d.Commands != 1 {
 			t.Fatal("refusal counted as execution", f.commands.Load(), d.Commands)
+		}
+		// Scan side (C-30): a scan never consults sudo policy. The same
+		// canceling policy is never called, and the command runs.
+		scanCtx, scanCancel := context.WithCancel(context.Background())
+		defer scanCancel()
+		var consulted atomic.Bool
+		g := newOwnedReadHandlerFixture(t, func(s gossh.Session) { _, _ = io.WriteString(s, "1000\n"); _ = s.Exit(0) })
+		g.coordinator.state.deps.Policy = &cancelReadPolicy{cancel: func() { consulted.Store(true); scanCancel() }}
+		scan := g.begin(t, ScanRead)
+		sf, e := newReadFactory(scan)
+		if e != nil {
+			t.Fatal(e)
+		}
+		sc, e := sf.Connect(context.Background(), scan.hostConfig())
+		if e != nil {
+			t.Fatal(e)
+		}
+		if r, e := sc.Run(scanCtx, "sysctl -n 'net.ipv4.ip_forward'"); e != nil || r == nil || consulted.Load() {
+			t.Fatal("scan consulted sudo policy", e, consulted.Load())
+		}
+		if sd, e := scan.Finish(); e != nil || sd.Commands != 2 {
+			t.Fatal("scan evidence", sd.Commands, e)
 		}
 	})
 }
