@@ -1,7 +1,7 @@
 spec:
   id: frontend-scan-detail
   title: Scan detail page + per-rule evidence/OSCAL drill-down
-  version: "1.2.0"
+  version: "1.3.0"
   status: approved
   tier: 2
 
@@ -89,6 +89,17 @@ spec:
         remains a Link to /hosts/$hostId.
       type: technical
       enforcement: error
+    - id: C-09
+      description: >-
+        v1.3.0 - a scan history row on /scans MUST state the scan's status
+        beside its finish time whenever the scan finished without
+        completing (finished_at is set and status is not completed), in
+        the crit tone. A completed row shows the finish time alone, and a
+        run that has not finished shows its status in place of a time. A
+        failed scan has no rule results, so without the status its row
+        reads as a finished scan with 0 pass and 0 fail (bugs/OW-OW-224).
+      type: technical
+      enforcement: error
 
   acceptance_criteria:
     - id: AC-01
@@ -145,3 +156,13 @@ spec:
         Rev 2 rather than an unlabeled green tag.
       priority: high
       references_constraints: [C-01]
+    - id: AC-10
+      description: >-
+        v1.3.0 rendered - HostScanHistory, given a failed scan with
+        finished_at set, a completed scan and a running scan: the failed
+        row shows its finish time and a separate "failed" element in the
+        crit tone; the completed row shows its finish time and neither
+        "completed" nor "failed"; the running row shows "running" and no
+        finish time.
+      priority: high
+      references_constraints: [C-09]
