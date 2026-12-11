@@ -73,8 +73,15 @@ func TestKensaEvidenceKey_PlanWithUnusableKey(t *testing.T) {
 		if st := s.startup(); st["plan_preview"] != true {
 			t.Errorf("startup log plan_preview %v, want true", st["plan_preview"])
 		}
+		// The runtime value is read on its own and must be 0 or 1. A host
+		// that cannot read it would make "unchanged" trivially true, and is
+		// not a host the sysctl rule's preview can capture.
 		state := func() string {
-			return l.sshExec("sh", "-c", "sysctl -n net.ipv4.ip_forward; cat /etc/sysctl.conf /etc/sysctl.d/* 2>/dev/null | sha256sum")
+			v := l.sshExec("sh", "-c", "sysctl -n net.ipv4.ip_forward 2>&1 || true")
+			if v != "0" && v != "1" {
+				t.Fatalf("lab host net.ipv4.ip_forward read %q, want 0 or 1", v)
+			}
+			return v + " " + l.sshExec("sh", "-c", "cat /etc/sysctl.conf /etc/sysctl.d/* 2>/dev/null | sha256sum")
 		}
 		before := state()
 		id := l.newRequestFor(planRule)
