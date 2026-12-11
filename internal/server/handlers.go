@@ -121,6 +121,10 @@ type handlers struct {
 	// api-remediation.
 	remediationPlan kensa.PlanFunc
 	readCoordinator *kensa.ReadCoordinator
+	// remediationPlanUnavailable is the stable code for why remediationPlan
+	// is nil (system-kensa-evidence-key C-04), or "" when nothing was
+	// recorded.
+	remediationPlanUnavailable string
 
 	// Host group service (sites + OS categories). Set via
 	// (*Server).WithGroups; nil makes the group endpoints 503.
@@ -554,21 +558,32 @@ func (h *handlers) GetAuditEvents(w http.ResponseWriter, r *http.Request, params
 	limit := int32(50)
 	if params.Limit != nil {
 		// Bound BEFORE narrowing to int32 — guards against negative or
-		// > 2B inputs that would overflow the conversion.
+		// > 2B inputs that would overflow the conversion. The contract's
+		// minimum is 1: limit=0 used to reach the cursor code with no rows
+		// and panic (spec api-audit-events-query C-04/AC-32, CP
+		// bugs/OW-OW-180).
 		v := *params.Limit
-		if v < 0 || v > 200 {
+		if v < 1 || v > 200 {
 			writeError(w, http.StatusBadRequest, "pagination.limit_exceeded", "client",
-				"limit must be between 0 and 200", false)
+				"limit must be between 1 and 200", false)
 			return
 		}
 		limit = int32(v)
 	}
 
-	rows, err := h.queryEvents(r.Context(), params, limit)
+	// Ask for one row past the page. The extra row is never returned; it
+	// only tells us another page exists, so an exactly full last page gets
+	// next_cursor null instead of a cursor to an empty page (spec
+	// api-audit-events-query C-02/AC-08/AC-35, CP bugs/OW-OW-182).
+	rows, err := h.queryEvents(r.Context(), params, limit+1)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "server.internal", "server",
 			"failed to query audit events", true)
 		return
+	}
+	hasMore := len(rows) > int(limit)
+	if hasMore {
+		rows = rows[:limit]
 	}
 
 	items := make([]api.AuditEvent, 0, len(rows))
@@ -577,10 +592,10 @@ func (h *handlers) GetAuditEvents(w http.ResponseWriter, r *http.Request, params
 	}
 
 	resp := api.AuditEventsPage{Items: items}
-	if len(rows) == int(limit) {
-		// More may exist; emit the compound keyset cursor "<ts>|<id>" so the
-		// next page resumes after the exact boundary row (not just its
-		// timestamp), matching the (occurred_at, id) ORDER BY.
+	if hasMore {
+		// Emit the compound keyset cursor "<ts>|<id>" of the last returned
+		// row so the next page resumes after the exact boundary row (not
+		// just its timestamp), matching the (occurred_at, id) ORDER BY.
 		boundary := rows[len(rows)-1]
 		last := boundary.OccurredAt.Format(time.RFC3339Nano) + "|" + boundary.Id.String()
 		resp.NextCursor = &last
@@ -707,6 +722,12 @@ WHERE 1=1
 				ev.Detail = &d
 			}
 		}
+		// The column is NULL when the writer scrubbed nothing; the contract
+		// declares redactions a non-nullable array, so send [] rather than
+		// null (spec api-audit-events-query C-05/AC-34, CP bugs/OW-OW-181).
+		if redactions == nil {
+			redactions = []string{}
+		}
 		ev.Redactions = &redactions
 		out = append(out, ev)
 	}
@@ -728,16 +749,31 @@ func writeJSON(w http.ResponseWriter, status int, v interface{}) {
 }
 
 // writeError emits the canonical error envelope per api/error_codes.yaml.
+// error.correlation_id is the response's X-Correlation-Id, omitted when
+// that header is empty (spec system-http-server C-15).
 func writeError(w http.ResponseWriter, status int, code, fault, msg string, retryable bool) {
 	env := api.ErrorEnvelope{}
 	env.Error.Code = code
 	env.Error.Fault = api.ErrorEnvelopeErrorFault(fault)
 	env.Error.Retryable = retryable
 	env.Error.HumanMessage = msg
+	if id := responseCorrelationID(w); id != "" {
+		env.Error.CorrelationId = &id
+	}
 	body, _ := json.Marshal(env)
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	_, _ = w.Write(body)
+}
+
+// responseCorrelationID is the X-Correlation-Id that
+// correlation.HTTPMiddleware, first in the chain, set on the response
+// before any handler ran. The middleware sets only a value that passed
+// correlation.SanitizeOrGenerate (at most 64 of [A-Za-z0-9_-]) or one it
+// generated, so an envelope that repeats it repeats nothing unchecked.
+// Empty when the writer is reached without the middleware.
+func responseCorrelationID(w http.ResponseWriter) string {
+	return w.Header().Get(correlation.HeaderName)
 }
 
 // itoa avoids strconv for the one site we use it; small ints only.

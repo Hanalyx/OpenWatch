@@ -4893,6 +4893,9 @@ type VersionResponse struct {
 // BadRequest defines model for BadRequest.
 type BadRequest = ErrorEnvelope
 
+// BodyTooLarge defines model for BodyTooLarge.
+type BodyTooLarge = ErrorEnvelope
+
 // Forbidden defines model for Forbidden.
 type Forbidden = ErrorEnvelope
 

@@ -181,6 +181,14 @@ func (s *Server) WithProtectedRemediationPlan(reads *kensa.ReadCoordinator, p ke
 	return s
 }
 
+// WithRemediationPlanUnavailable records why the plan closure is nil, as a
+// stable code (kensa.RuleCorpusUnavailable or kensa.EngineUnavailable), so
+// the 503 names the actual cause. Spec system-kensa-evidence-key C-04.
+func (s *Server) WithRemediationPlanUnavailable(code string) *Server {
+	s.handlers.remediationPlanUnavailable = code
+	return s
+}
+
 // WithGroups threads the host group service (sites + OS categories)
 // into the API handlers so /api/v1/groups and its sub-routes are
 // routable. Nil makes the group endpoints 503. Spec api-groups.
@@ -292,6 +300,13 @@ func New(cfg *config.Config, pool *pgxpool.Pool) *Server {
 	// + API from one origin, so this is the hardening an edge proxy would
 	// otherwise add. Spec system-http-server C-12.
 	r.Use(securityHeaders)
+
+	// Bound every request body (1 MiB) before any later middleware or handler
+	// reads it. An over-limit body gets 413 and reaches nothing else. It runs
+	// after the two layers above, which only set response headers, so the
+	// 413 carries the correlation id and the security headers. Spec
+	// system-http-server C-17.
+	r.Use(limitRequestBody(maxRequestBodyBytes))
 
 	// Throttle the authentication endpoints (login + MFA verify) per client
 	// IP against online password/OTP guessing. Per-server-instance so it is

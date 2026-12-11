@@ -205,8 +205,10 @@ stored state).
 
 CI runs one gate, `scripts/specter-gate.py`, which `make spec-check` runs too so
 the two cannot drift. It pins the Specter version from `.specter-version`,
-rejects every annotation ERROR and WARNING (info is not blocking), and requires
-100% **structural** coverage. Do not gate on `specter check --test`'s exit
+fails a spec file whose id no domain in `specter.yaml` lists and a listed id
+with no spec file (an unlisted spec's criteria are ungated), rejects every
+annotation ERROR and WARNING (info is not blocking), and requires 100%
+**structural** coverage. Do not gate on `specter check --test`'s exit
 status alone: it exits 0 with warnings present. Do not gate on the reported
 counts alone either: a failed run can still print zeroed counters. Outcome coverage stays a separate CI step
 (`specter sync`; the annotated test must pass). Run `make spec-check` locally

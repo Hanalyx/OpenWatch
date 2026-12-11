@@ -440,7 +440,7 @@ def run_go_tests(probe, rundir):
     others = [p for p in pkgs.splitlines() if p and p != SERVER_PKG]
     rc, kensa = probe.capture(["go", "list", "-m", "-f", "{{.Dir}}", "github.com/Hanalyx/kensa"])
     env = {"OPENWATCH_PACKAGING_BUILD": "1", "OPENWATCH_KENSA_RULES_DIR": kensa + "/rules",
-           "OPENWATCH_SSH_CONTAINER_TESTS": "1"}
+           "OPENWATCH_SSH_CONTAINER_TESTS": "1", "OPENWATCH_CONTAINER_TESTS": "1"}
     # The fixture tag belongs only to tests, never production build flags.
     a = probe.run(["go", "test", "-tags=openwatch_adapter_fixture", "-race", "-json", "-timeout", "1800s", "./internal/server/"],
                   env=env, stdout=rundir / "go-test-server.json")

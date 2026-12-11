@@ -24,6 +24,24 @@ type Config struct {
 	Logging  LoggingConfig  `toml:"logging"`
 	Identity IdentityConfig `toml:"identity"`
 	Reports  ReportsConfig  `toml:"reports"`
+	Kensa    KensaConfig    `toml:"kensa"`
+}
+
+// KensaConfig governs the Kensa remediation engine's evidence signing key
+// (OW-106, spec system-kensa-evidence-key).
+type KensaConfig struct {
+	// EvidenceSigningKeyFile points at a PEM PKCS#8 Ed25519 private key,
+	// mode 0600, that Kensa signs every remediation evidence envelope with.
+	// KENSA_SIGNING_KEY in the environment takes precedence, so a key an
+	// operator configured before OpenWatch provisioned one keeps signing.
+	// With neither set, remediation is not wired: there is no fallback to a
+	// generated key, whose signatures nobody could verify.
+	EvidenceSigningKeyFile string `toml:"evidence_signing_key_file"`
+	// EvidencePublicKeyDir holds <key id>.pub for every key OpenWatch has
+	// signed evidence with. Operators copy it to an auditor's kensa verify
+	// trust directory. Remediation is not wired unless it holds the public
+	// key of the signing key.
+	EvidencePublicKeyDir string `toml:"evidence_public_key_dir"`
 }
 
 // ReportsConfig governs report-snapshot signing.
@@ -98,6 +116,10 @@ func Defaults() *Config {
 			JWTPrivateKey:     "/etc/openwatch/keys/jwt_private.pem",
 			CredentialKeyFile: "/etc/openwatch/keys/credential.key",
 		},
+		Kensa: KensaConfig{
+			EvidenceSigningKeyFile: "/etc/openwatch/keys/kensa-evidence.key",
+			EvidencePublicKeyDir:   "/etc/openwatch/keys/kensa-evidence-public",
+		},
 	}
 }
 
@@ -121,6 +143,9 @@ func (c *Config) Summary() string {
 	b.WriteString("\n[identity]\n")
 	fmt.Fprintf(&b, "  jwt_private_key     = %s\n", c.Identity.JWTPrivateKey)
 	fmt.Fprintf(&b, "  credential_key_file = %s\n", c.Identity.CredentialKeyFile)
+	b.WriteString("\n[kensa]\n")
+	fmt.Fprintf(&b, "  evidence_signing_key_file = %s\n", c.Kensa.EvidenceSigningKeyFile)
+	fmt.Fprintf(&b, "  evidence_public_key_dir   = %s\n", c.Kensa.EvidencePublicKeyDir)
 	return b.String()
 }
 

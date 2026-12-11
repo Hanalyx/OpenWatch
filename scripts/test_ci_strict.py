@@ -220,6 +220,8 @@ class Verdicts(unittest.TestCase):
         self.assertTrue(all(e.get("OPENWATCH_PACKAGING_BUILD") == "1" for e in envs))
         self.assertTrue(all(e.get("OPENWATCH_SSH_CONTAINER_TESTS") == "1" for e in envs),
                         "the sshd container tests run in hosted CI, so they run here")
+        self.assertTrue(all(e.get("OPENWATCH_CONTAINER_TESTS") == "1" for e in envs),
+                        "the Kensa evidence key container tests run in hosted CI, so they run here")
 
     def test_node_modules_drift_ignores_only_absent_optional_packages(self):
         fe = self.root / "frontend"

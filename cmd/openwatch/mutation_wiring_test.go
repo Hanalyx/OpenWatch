@@ -24,7 +24,7 @@ func TestMutationProductionComposition(t *testing.T) {
 						t.Errorf("%s missing %s", path, required)
 					}
 				}
-				for _, forbidden := range []string{"NewProductionRemediateFunc(", "WithRemediateFunc(", "worker.NewRemediationWorker("} {
+				for _, forbidden := range []string{"NewProductionRemediateFunc(", "NewProductionRemediation(", "WithRemediateFunc(", "worker.NewRemediationWorker("} {
 					if strings.Contains(src, forbidden) {
 						t.Errorf("%s retains unsafe mutation fallback %s", path, forbidden)
 					}

@@ -14,7 +14,7 @@ import (
 
 // legacyDialConstructors build TransportFactory, whose Connect calls the
 // unprotected owssh.Dial. They stay unwired; only this package may name them.
-var legacyDialConstructors = map[string]bool{"NewProductionScanFunc": true, "NewProductionRemediateFunc": true}
+var legacyDialConstructors = map[string]bool{"NewProductionScanFunc": true, "NewProductionRemediation": true}
 
 const kensaImportPath = "github.com/Hanalyx/openwatch/internal/kensa"
 
@@ -99,7 +99,7 @@ func TestLegacyDialConstructorsStayUnwired(t *testing.T) {
 		fixture := t.TempDir()
 		for name, src := range map[string]string{
 			"cmd/a/main.go":      "package main\n\nimport k \"" + kensaImportPath + "\"\n\nvar _ = k.NewProductionScanFunc\n",
-			"cmd/b/main.go":      "package main\n\nimport . \"" + kensaImportPath + "\"\n\nvar _ = NewProductionRemediateFunc\n",
+			"cmd/b/main.go":      "package main\n\nimport . \"" + kensaImportPath + "\"\n\nvar _ = NewProductionRemediation\n",
 			"cmd/c/main_test.go": "package main\n\nimport \"" + kensaImportPath + "\"\n\nvar _ = kensa.NewProductionScanFunc\n",
 		} {
 			path := filepath.Join(fixture, filepath.FromSlash(name))

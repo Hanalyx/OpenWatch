@@ -200,8 +200,9 @@ check-generated: generate-api generate-api-types
 	       exit 1; }
 	@echo "check-generated: server.gen.go and schema.d.ts are in sync"
 
-# spec-check: run the Specter gate CI enforces (pinned version + annotation
-# hygiene + structural coverage) so spec drift is caught before pushing. The
+# spec-check: run the Specter gate CI enforces (pinned version + specter.yaml
+# registry + annotation hygiene + structural coverage) so spec drift is caught
+# before pushing. The
 # policy lives in scripts/specter-gate.py and NOT here: this target and the
 # workflow used to carry their own greps over specter's text output, which is
 # two policies that drift apart in silence. Skips cleanly if specter is

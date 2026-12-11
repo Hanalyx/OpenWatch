@@ -20,6 +20,7 @@ import api from '@/api/client';
 import { apiErrorMessage } from '@/api/errors';
 import { useDefaultLens } from '@/api/useDefaultLens';
 import { HostActionsMenu } from '@/components/hosts/HostActionsMenu';
+import { SelectionScanBar } from '@/components/hosts/SelectionScanBar';
 import { useAuthStore } from '@/store/useAuthStore';
 import { useBreadcrumbStore } from '@/store/useBreadcrumbStore';
 import { osDisplayLabel } from '@/utils/osLabel';
@@ -238,6 +239,45 @@ export function HostsListPage() {
   // v1.7.0 — partition the sorted list into labeled sections when a Group
   // is active (None yields a single anonymous section). Spec C-10.
   const groups = useMemo(() => groupHosts(sorted, group), [sorted, group]);
+
+  // Selected-host scan (spec frontend-host-selection-scan). The ticked set
+  // is kept by id; what is counted and sent is only the ticked hosts the
+  // page currently shows, in the order it shows them, so a host a search or
+  // filter hides is never sent. No selection exists without host:write.
+  const [ticked, setTicked] = useState<ReadonlySet<string>>(() => new Set());
+  const selectedIds = useMemo(
+    () =>
+      canWrite
+        ? groups.flatMap((g) => g.hosts.map((h) => h.id)).filter((id) => ticked.has(id))
+        : [],
+    [canWrite, groups, ticked],
+  );
+  const selection: HostSelection | undefined = canWrite
+    ? {
+        has: (id) => ticked.has(id),
+        toggle: (id) =>
+          setTicked((prev) => {
+            const next = new Set(prev);
+            if (next.has(id)) next.delete(id);
+            else next.add(id);
+            return next;
+          }),
+        setAll: (ids, on) =>
+          setTicked((prev) => {
+            const next = new Set(prev);
+            for (const id of ids) {
+              if (on) next.add(id);
+              else next.delete(id);
+            }
+            return next;
+          }),
+      }
+    : undefined;
+  const nameOf = (id: string) => {
+    const h = hosts.find((x) => x.id === id);
+    if (!h) return id;
+    return h.hostname === '—' ? h.ip_address : h.hostname;
+  };
 
   // Scan-queue KPI: live queued+running counts from scan_runs.
   // Spec api-host-compliance AC-07 (endpoint) + frontend-hosts-list.
@@ -503,6 +543,14 @@ export function HostsListPage() {
         />
       </div>
 
+      {canWrite && (
+        <SelectionScanBar
+          selectedIds={selectedIds}
+          nameOf={nameOf}
+          onClear={() => setTicked(new Set())}
+        />
+      )}
+
       {hostsQuery.isError && (
         <ErrorRegion
           message={apiErrorMessage(hostsQuery.error, 'Failed to load hosts')}
@@ -519,16 +567,20 @@ export function HostsListPage() {
       {sorted.length > 0 &&
         (group === 'none' ? (
           view === 'cards' ? (
-            <HostsCards hosts={sorted} />
+            <HostsCards hosts={sorted} selection={selection} />
           ) : (
-            <HostsTable hosts={sorted} />
+            <HostsTable hosts={sorted} selection={selection} />
           )
         ) : (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 22 }}>
             {groups.map((g) => (
               <section key={g.key}>
                 <GroupHeader label={g.label} count={g.hosts.length} />
-                {view === 'cards' ? <HostsCards hosts={g.hosts} /> : <HostsTable hosts={g.hosts} />}
+                {view === 'cards' ? (
+                  <HostsCards hosts={g.hosts} selection={selection} />
+                ) : (
+                  <HostsTable hosts={g.hosts} selection={selection} />
+                )}
               </section>
             ))}
           </div>
@@ -1139,7 +1191,16 @@ function FiltersControl({
 // Cards view — matches prototype `.card` block
 // ─────────────────────────────────────────────────────────────────────────
 
-function HostsCards({ hosts }: { hosts: DevHost[] }) {
+// HostSelection is the page's ticked-host state, handed to the cards and
+// table. Undefined means the caller cannot scan (no host:write), and then no
+// checkbox renders at all. Spec frontend-host-selection-scan C-03.
+interface HostSelection {
+  has(id: string): boolean;
+  toggle(id: string): void;
+  setAll(ids: string[], on: boolean): void;
+}
+
+function HostsCards({ hosts, selection }: { hosts: DevHost[]; selection?: HostSelection }) {
   // Prototype renders ~4 cards per row at 1900px wide; let the grid
   // auto-fit at a minimum that keeps 4 cards on a typical 1440-1900px
   // viewport without crowding card content.
@@ -1152,7 +1213,7 @@ function HostsCards({ hosts }: { hosts: DevHost[] }) {
       }}
     >
       {hosts.map((host) => (
-        <HostCard key={host.id} host={host} />
+        <HostCard key={host.id} host={host} selection={selection} />
       ))}
     </div>
   );
@@ -1277,7 +1338,7 @@ function ViewReportButton({ latestScanId }: { latestScanId: string | null }) {
   );
 }
 
-function HostCard({ host }: { host: DevHost }) {
+function HostCard({ host, selection }: { host: DevHost; selection?: HostSelection }) {
   const tier = complianceTier(host.compliance);
   const isDown = host.status === 'down';
   const displayName = host.hostname === '—' ? host.ip_address : host.hostname;
@@ -1307,7 +1368,15 @@ function HostCard({ host }: { host: DevHost }) {
     >
       {/* Card head */}
       <div style={{ display: 'flex', alignItems: 'flex-start', gap: 10 }}>
-        <input type="checkbox" aria-label={`Select ${displayName}`} style={{ marginTop: 4 }} />
+        {selection && (
+          <input
+            type="checkbox"
+            aria-label={`Select ${displayName}`}
+            checked={selection.has(host.id)}
+            onChange={() => selection.toggle(host.id)}
+            style={{ marginTop: 4 }}
+          />
+        )}
         <div
           style={{
             position: 'relative',
@@ -1518,7 +1587,10 @@ function HostCard({ host }: { host: DevHost }) {
 // Table view (alternate)
 // ─────────────────────────────────────────────────────────────────────────
 
-function HostsTable({ hosts }: { hosts: DevHost[] }) {
+function HostsTable({ hosts, selection }: { hosts: DevHost[]; selection?: HostSelection }) {
+  const ids = hosts.map((h) => h.id);
+  const allTicked = !!selection && ids.length > 0 && ids.every((id) => selection.has(id));
+  const someTicked = !!selection && ids.some((id) => selection.has(id));
   return (
     <div
       style={{
@@ -1546,7 +1618,17 @@ function HostsTable({ hosts }: { hosts: DevHost[] }) {
         <thead>
           <tr style={{ background: 'var(--ow-bg-2)' }}>
             <th style={{ ...th, width: 36 }}>
-              <input type="checkbox" aria-label="Select all" />
+              {selection && (
+                <input
+                  type="checkbox"
+                  aria-label="Select all"
+                  checked={allTicked}
+                  ref={(el) => {
+                    if (el) el.indeterminate = someTicked && !allTicked;
+                  }}
+                  onChange={() => selection.setAll(ids, !allTicked)}
+                />
+              )}
             </th>
             <th style={th}>Host</th>
             <th style={th}>Status</th>
@@ -1558,7 +1640,7 @@ function HostsTable({ hosts }: { hosts: DevHost[] }) {
         </thead>
         <tbody>
           {hosts.map((host) => (
-            <HostRow key={host.id} host={host} />
+            <HostRow key={host.id} host={host} selection={selection} />
           ))}
         </tbody>
       </table>
@@ -1566,7 +1648,7 @@ function HostsTable({ hosts }: { hosts: DevHost[] }) {
   );
 }
 
-function HostRow({ host }: { host: DevHost }) {
+function HostRow({ host, selection }: { host: DevHost; selection?: HostSelection }) {
   const tier = complianceTier(host.compliance);
   const isDown = host.status === 'down';
   const displayName = host.hostname === '—' ? host.ip_address : host.hostname;
@@ -1576,7 +1658,14 @@ function HostRow({ host }: { host: DevHost }) {
   return (
     <tr style={{ borderTop: '1px solid var(--ow-line)' }}>
       <td style={td}>
-        <input type="checkbox" aria-label={`Select ${displayName}`} />
+        {selection && (
+          <input
+            type="checkbox"
+            aria-label={`Select ${displayName}`}
+            checked={selection.has(host.id)}
+            onChange={() => selection.toggle(host.id)}
+          />
+        )}
       </td>
       <td style={td}>
         <div style={{ display: 'flex', gap: 10, alignItems: 'center' }}>

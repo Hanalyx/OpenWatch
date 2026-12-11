@@ -30,10 +30,11 @@ type ghStep struct {
 }
 
 type ghJob struct {
-	If          string    `yaml:"if"`
-	Needs       yaml.Node `yaml:"needs"`
-	Permissions yaml.Node `yaml:"permissions"`
-	Steps       []ghStep  `yaml:"steps"`
+	If          string            `yaml:"if"`
+	Env         map[string]string `yaml:"env"`
+	Needs       yaml.Node         `yaml:"needs"`
+	Permissions yaml.Node         `yaml:"permissions"`
+	Steps       []ghStep          `yaml:"steps"`
 }
 
 type ghWorkflow struct {

@@ -1,18 +1,9 @@
 // @spec system-http-server
-//
-// AC traceability:
-//   AC-02  (TestServer_TimeoutsLocked)
-//   AC-03  (TestServer_TLSMinVersion)
-//   AC-08  (TestServer_CorrelationMiddlewareMounted)
-//   AC-09  (TestServer_CorrelationHeaderEchoed)
-//
-//   AC-01  (real bind; graceful shutdown, error propagation)
-// require live TLS listener tests and are exercised in main.go integration
-// via the Day-4 acceptance scenarios.
 
 package server
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -23,14 +14,17 @@ import (
 	"encoding/pem"
 	"errors"
 	"io"
+	"io/fs"
 	"math/big"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"strings"
+	"reflect"
+	"regexp"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -150,18 +144,30 @@ func TestServer_TLSMinVersion(t *testing.T) {
 }
 
 // @ac AC-08
-// AC-08: chi router has correlation middleware mounted first;
-// every response carries X-Correlation-Id.
+// AC-08: correlation.HTTPMiddleware is the first middleware on the chi
+// router, and the handler sees on its context the same correlation id the
+// response carries.
 func TestServer_CorrelationHeaderEchoed(t *testing.T) {
 	t.Run("system-http-server/AC-08", func(t *testing.T) {
 
 		cfg := config.Defaults()
 		s := New(cfg, nil)
+
+		mws := s.router.Middlewares()
+		if len(mws) == 0 {
+			t.Fatal("the router has no middleware")
+		}
+		if reflect.ValueOf(mws[0]).Pointer() != reflect.ValueOf(correlation.HTTPMiddleware).Pointer() {
+			t.Error("the first middleware is not correlation.HTTPMiddleware")
+		}
+
+		var seen string
 		s.Routes().Get("/probe", func(w http.ResponseWriter, r *http.Request) {
-			// Handler depends on correlation being in ctx — proves middleware ran.
-			if _, ok := correlation.From(r.Context()); !ok {
+			id, ok := correlation.From(r.Context())
+			if !ok {
 				t.Error("correlation middleware did not run before handler")
 			}
+			seen = id
 			w.WriteHeader(http.StatusNoContent)
 		})
 
@@ -173,8 +179,8 @@ func TestServer_CorrelationHeaderEchoed(t *testing.T) {
 		if got == "" {
 			t.Fatal("response missing X-Correlation-Id")
 		}
-		if !strings.HasPrefix(got, "req-") {
-			t.Errorf("response X-Correlation-Id = %q, want req- prefix", got)
+		if seen != got {
+			t.Error("the handler's context id is not the response's X-Correlation-Id")
 		}
 	})
 }
@@ -229,9 +235,23 @@ func TestServer_RunBindsAndAcceptsHTTPS(t *testing.T) {
 		if resp.StatusCode != http.StatusNoContent {
 			t.Errorf("status = %d, want 204", resp.StatusCode)
 		}
+		// The handshake presents the certificate in TLSCert, byte for byte.
+		pemBytes, err := os.ReadFile(certPath)
+		if err != nil {
+			t.Fatalf("read the TLSCert file: %v", err)
+		}
+		block, _ := pem.Decode(pemBytes)
+		if block == nil {
+			t.Fatal("the TLSCert file holds no PEM block")
+		}
+		if resp.TLS == nil || len(resp.TLS.PeerCertificates) == 0 {
+			t.Error("the response has no peer certificate: the connection was not TLS")
+		} else if !bytes.Equal(resp.TLS.PeerCertificates[0].Raw, block.Bytes) {
+			t.Error("the handshake presented a certificate other than the one in TLSCert")
+		}
 		cancel()
 		if err := <-runDone; err != nil {
-			t.Errorf("Run returned %v on graceful shutdown; want nil", err)
+			t.Errorf("Run returned an error on graceful shutdown; want nil")
 		}
 	})
 }
@@ -251,12 +271,20 @@ func TestServer_RunHandlesInflightDuringShutdown(t *testing.T) {
 		cfg.Server.TLSKey = keyPath
 		s := New(cfg, nil)
 		// Slow handler; ctx cancellation must not break it.
+		// reached closes when the measured request enters the handler, so
+		// the test cancels while it is in flight rather than after a guess.
+		reached := make(chan struct{})
+		var inflight sync.Once
 		s.Routes().Get("/slow", func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Query().Get("measured") == "1" {
+				inflight.Do(func() { close(reached) })
+			}
 			time.Sleep(100 * time.Millisecond)
 			w.WriteHeader(http.StatusOK)
 		})
 
 		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
 		runDone := make(chan error, 1)
 		go func() { runDone <- s.Run(ctx) }()
 
@@ -280,14 +308,18 @@ func TestServer_RunHandlesInflightDuringShutdown(t *testing.T) {
 		respCh := make(chan *http.Response, 1)
 		errCh := make(chan error, 1)
 		go func() {
-			r, err := client.Get("https://127.0.0.1:" + port + "/slow")
+			r, err := client.Get("https://127.0.0.1:" + port + "/slow?measured=1")
 			if err != nil {
 				errCh <- err
 				return
 			}
 			respCh <- r
 		}()
-		time.Sleep(30 * time.Millisecond) // let the request reach the handler
+		select {
+		case <-reached:
+		case <-time.After(5 * time.Second):
+			t.Fatal("the measured request never reached its handler")
+		}
 		cancel()
 
 		select {
@@ -297,13 +329,20 @@ func TestServer_RunHandlesInflightDuringShutdown(t *testing.T) {
 			if r.StatusCode != http.StatusOK {
 				t.Errorf("inflight status = %d, want 200 (served-to-completion path)", r.StatusCode)
 			}
-		case err := <-errCh:
-			// Connection reset / refused — also acceptable per AC-10 ("rejected cleanly").
-			t.Logf("inflight rejected cleanly: %v", err)
+		case <-errCh:
+			// Connection closed: also acceptable per AC-10 ("rejected cleanly").
+			t.Log("in-flight request rejected cleanly")
 		case <-time.After(3 * time.Second):
 			t.Error("inflight request neither completed nor errored within 3s")
 		}
-		_ = <-runDone // ensure goroutine exits — value not asserted here
+		select {
+		case err := <-runDone:
+			if err != nil {
+				t.Errorf("Run returned an error after cancellation; want nil")
+			}
+		case <-time.After(5 * time.Second):
+			t.Error("Run did not return within 5 s of cancellation")
+		}
 	})
 }
 
@@ -426,32 +465,66 @@ func TestServer_ShutdownEndsSSEStreams(t *testing.T) {
 }
 
 // @ac AC-11
-// AC-11: Run returns the first non-nil error from ListenAndServeTLS
-// that is not http.ErrServerClosed.
+// AC-11: Run returns the listener's own error, not http.ErrServerClosed,
+// and returns it at once rather than when its context ends. Two named
+// cases: the listen address is already in use, and the certificate file
+// is missing.
 func TestServer_RunReturnsListenerError(t *testing.T) {
 	t.Run("system-http-server/AC-11", func(t *testing.T) {
-		cfg := config.Defaults()
-		// Bind to an address that ListenAndServeTLS cannot use.
-		cfg.Server.Listen = "127.0.0.1:1" // privileged port; bind will fail
-		cfg.Server.TLSCert = "/nonexistent/cert.pem"
-		cfg.Server.TLSKey = "/nonexistent/key.pem"
-		s := New(cfg, nil)
+		dir := t.TempDir()
+		certPath, keyPath := mintSelfSignedCert(t, dir)
 
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		defer cancel()
-		err := s.Run(ctx)
-		if err == nil {
-			t.Error("Run returned nil; expected error from failed bind")
+		busy, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatalf("listen: %v", err)
 		}
-		// Whatever the error class, it must NOT be http.ErrServerClosed.
-		if errors.Is(err, http.ErrServerClosed) {
-			t.Errorf("Run returned ErrServerClosed; want underlying listener error")
+		defer busy.Close()
+
+		cases := []struct {
+			name             string
+			listen           string
+			cert, key        string
+			wantErrIs        error
+			wantErrIsMessage string
+		}{
+			{"address_in_use", busy.Addr().String(), certPath, keyPath,
+				syscall.EADDRINUSE, "the address-in-use error"},
+			{"cert_file_missing", "127.0.0.1:" + pickFreePort(t), filepath.Join(dir, "absent-cert.pem"), keyPath,
+				fs.ErrNotExist, "a file-not-found error"},
+		}
+		for _, c := range cases {
+			t.Run(c.name, func(t *testing.T) {
+				cfg := config.Defaults()
+				cfg.Server.Listen = c.listen
+				cfg.Server.TLSCert = c.cert
+				cfg.Server.TLSKey = c.key
+				s := New(cfg, nil)
+
+				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				defer cancel()
+				err := s.Run(ctx)
+				if err == nil {
+					t.Fatal("Run returned nil; want the listener's error")
+				}
+				if errors.Is(err, http.ErrServerClosed) {
+					t.Errorf("Run returned ErrServerClosed; want the listener's error")
+				}
+				if !errors.Is(err, c.wantErrIs) {
+					t.Errorf("Run's error does not wrap %s", c.wantErrIsMessage)
+				}
+				if ctx.Err() != nil {
+					t.Errorf("Run returned only when its context ended; want it to return the listener error at once")
+				}
+			})
 		}
 	})
 }
 
 // @ac AC-09
-// AC-09: (companion): valid client header is echoed unchanged through chi.
+// AC-09: a response to any path carries X-Correlation-Id: a fresh req- id
+// when the request sent none, and the client's own id when it sent a valid
+// one. Four named cases, on a registered route, an unmatched /api/ path and
+// an SPA path.
 func TestServer_CorrelationClientEcho(t *testing.T) {
 	t.Run("system-http-server/AC-09", func(t *testing.T) {
 
@@ -460,14 +533,36 @@ func TestServer_CorrelationClientEcho(t *testing.T) {
 		s.Routes().Get("/probe", func(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusNoContent)
 		})
+		generated := regexp.MustCompile(`^req-[0-9a-f]{16}$`)
 
-		req := httptest.NewRequest(http.MethodGet, "/probe", nil)
-		req.Header.Set(correlation.HeaderName, "my-client-001")
-		rec := httptest.NewRecorder()
-		s.router.ServeHTTP(rec, req)
-
-		if got := rec.Header().Get(correlation.HeaderName); got != "my-client-001" {
-			t.Errorf("response X-Correlation-Id = %q, want my-client-001", got)
+		cases := []struct {
+			name, path, client string
+			status             int
+		}{
+			{"route_without_header", "/probe", "", http.StatusNoContent},
+			{"route_with_client_header", "/probe", "my-client-001", http.StatusNoContent},
+			{"unmatched_api_path_without_header", "/api/v1/definitely-not-a-route", "", http.StatusNotFound},
+			{"spa_path_with_client_header", "/hosts", "my-client-002", http.StatusOK},
+		}
+		for _, c := range cases {
+			t.Run(c.name, func(t *testing.T) {
+				req := httptest.NewRequest(http.MethodGet, c.path, nil)
+				if c.client != "" {
+					req.Header.Set(correlation.HeaderName, c.client)
+				}
+				rec := httptest.NewRecorder()
+				s.router.ServeHTTP(rec, req)
+				if rec.Code != c.status {
+					t.Fatalf("status = %d, want %d", rec.Code, c.status)
+				}
+				got := rec.Header().Get(correlation.HeaderName)
+				switch {
+				case c.client != "" && got != c.client:
+					t.Error("X-Correlation-Id is not the client's id")
+				case c.client == "" && !generated.MatchString(got):
+					t.Error("X-Correlation-Id is not a generated req- id (req- and 16 hex digits)")
+				}
+			})
 		}
 	})
 }

@@ -39,3 +39,21 @@ format = "json"
 #   credential_key_file: 32 raw bytes (AES-256), mode 0600 openwatch:openwatch
 jwt_private_key     = "/etc/openwatch/keys/jwt_private.pem"
 credential_key_file = "/etc/openwatch/keys/credential.key"
+
+[kensa]
+# Key Kensa signs remediation evidence envelopes with, so an auditor can
+# check a signed record later with `kensa verify`. The package's post-install step generates it
+# on first install (generate-if-absent; upgrades never replace it) and writes
+# its public key as <key id>.pub into evidence_public_key_dir. Remediation
+# stays unavailable, with an error naming the file, if the key is missing or
+# unusable or its public key is not in that directory; it never signs with a
+# throwaway key. KENSA_SIGNING_KEY in /etc/openwatch/secrets.env, if set,
+# takes precedence. Give auditors the whole public key directory and keep
+# every file in it; see docs/runbooks/SECRET_ROTATION.md for rotation.
+# A relative path resolves in the process's working directory, which is
+# /var/lib/openwatch for the packaged service; run `openwatch worker` there
+# too, or use absolute paths.
+#   evidence_signing_key_file: Ed25519 PEM (PKCS#8), mode 0600 openwatch:openwatch,
+#   one block whose BEGIN line starts a line
+evidence_signing_key_file = "/etc/openwatch/keys/kensa-evidence.key"
+evidence_public_key_dir   = "/etc/openwatch/keys/kensa-evidence-public"

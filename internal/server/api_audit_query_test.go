@@ -44,7 +44,7 @@ func emitSensitiveAuditEvent(t *testing.T, _ *pgxpool.Pool, corrID string) {
 // api-audit-events-query/AC-01: GET /audit/events returns up to 50 newest events DESC.
 func TestAPI_AuditEvents_DefaultNewestFirst(t *testing.T) {
 	t.Run("api-audit-events-query/AC-01", func(t *testing.T) {
-		url, _ := freshAPIServer(t)
+		url, pool := freshAPIServer(t)
 		// Make a few mutating calls to generate audit events.
 		for i := 0; i < 3; i++ {
 			body := strings.NewReader(`{"message":"e` + string(rune('A'+i)) + `"}`)
@@ -77,6 +77,25 @@ func TestAPI_AuditEvents_DefaultNewestFirst(t *testing.T) {
 					i, page.Items[i-1].OccurredAt, page.Items[i].OccurredAt)
 			}
 		}
+
+		// v1.6.0 concrete cases. Each case clears the table first.
+		t.Run("three_events", func(t *testing.T) {
+			clearAuditEvents(t, pool)
+			seedAuditRows(t, pool,
+				storedAuditEvent{ID: fixtureID(101), Action: "fixture.list.default", OccurredAt: fixtureTime(t, "2026-02-01T10:00:00Z")},
+				storedAuditEvent{ID: fixtureID(102), Action: "fixture.list.default", OccurredAt: fixtureTime(t, "2026-02-01T11:00:00Z")},
+				storedAuditEvent{ID: fixtureID(103), Action: "fixture.list.default", OccurredAt: fixtureTime(t, "2026-02-01T11:00:00Z")},
+			)
+			items, _ := auditPage(t, url, auth.RoleAuditor, "")
+			wantIDsInOrder(t, "three_events", itemIDs(t, "three_events", items),
+				[]string{fixtureID(103), fixtureID(102), fixtureID(101)})
+		})
+		t.Run("sixty_events", func(t *testing.T) {
+			clearAuditEvents(t, pool)
+			seedAuditRows(t, pool, fixtureRange(1000, 60, fixtureTime(t, "2026-02-01T00:00:00Z"), time.Minute, "fixture.list.default")...)
+			items, _ := auditPage(t, url, auth.RoleAuditor, "")
+			wantIDsInOrder(t, "sixty_events", itemIDs(t, "sixty_events", items), fixtureIDsDesc(1000, 60, 11))
+		})
 	})
 }
 
@@ -93,6 +112,16 @@ func TestAPI_AuditEvents_LimitExceeded(t *testing.T) {
 		b, _ := io.ReadAll(resp.Body)
 		if !strings.Contains(string(b), "pagination.limit_exceeded") {
 			t.Errorf("body lacks pagination.limit_exceeded: %s", b)
+		}
+
+		// v1.6.0 concrete cases: the whole envelope, for both values above
+		// the maximum.
+		for _, limit := range []string{"201", "500"} {
+			t.Run("limit_"+limit, func(t *testing.T) {
+				resp, body := fetch(t, asRole(t, "GET", url+"/api/v1/audit/events?limit="+limit, auth.RoleAuditor, nil))
+				wantEnvelope(t, "GET /api/v1/audit/events limit="+limit, resp, body,
+					http.StatusBadRequest, "pagination.limit_exceeded", "client", nil)
+			})
 		}
 	})
 }
@@ -122,7 +151,7 @@ func generateEvents(t *testing.T, url string, n int, corrPrefix string) {
 // api-audit-events-query/AC-02: ?limit=10 returns at most 10 events.
 func TestAPI_AuditEvents_LimitHonored(t *testing.T) {
 	t.Run("api-audit-events-query/AC-02", func(t *testing.T) {
-		url, _ := freshAPIServer(t)
+		url, pool := freshAPIServer(t)
 		generateEvents(t, url, 15, "limit-test")
 		resp := doReq(t, asRole(t, "GET", url+"/api/v1/audit/events?limit=10", auth.RoleAuditor, nil))
 		defer resp.Body.Close()
@@ -132,6 +161,23 @@ func TestAPI_AuditEvents_LimitHonored(t *testing.T) {
 		_ = json.NewDecoder(resp.Body).Decode(&page)
 		if len(page.Items) > 10 {
 			t.Errorf("items = %d, want <= 10", len(page.Items))
+		}
+
+		// v1.6.0 concrete cases on 15 stored events.
+		for _, tc := range []struct {
+			name  string
+			limit string
+			want  []string
+		}{
+			{"limit_10", "10", fixtureIDsDesc(200, 15, 6)},
+			{"limit_200", "200", fixtureIDsDesc(200, 15, 1)},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				clearAuditEvents(t, pool)
+				seedAuditRows(t, pool, fixtureRange(200, 15, fixtureTime(t, "2026-02-02T00:00:00Z"), time.Minute, "fixture.list.limit")...)
+				items, _ := auditPage(t, url, auth.RoleAuditor, "limit="+tc.limit)
+				wantIDsInOrder(t, tc.name, itemIDs(t, tc.name, items), tc.want)
+			})
 		}
 	})
 }
@@ -144,7 +190,7 @@ func TestAPI_AuditEvents_LimitHonored(t *testing.T) {
 // the action that's actually emitted.
 func TestAPI_AuditEvents_ActionFilter(t *testing.T) {
 	t.Run("api-audit-events-query/AC-04", func(t *testing.T) {
-		url, _ := freshAPIServer(t)
+		url, pool := freshAPIServer(t)
 		generateEvents(t, url, 3, "action-test")
 		resp := doReq(t, asRole(t, "GET", url+"/api/v1/audit/events?action=integration.plugin.executed", auth.RoleAuditor, nil))
 		defer resp.Body.Close()
@@ -162,6 +208,18 @@ func TestAPI_AuditEvents_ActionFilter(t *testing.T) {
 				t.Errorf("got action %q, want only integration.plugin.executed", item.Action)
 			}
 		}
+
+		// v1.6.0 concrete case: exactly the matching fixtures, newest first.
+		t.Run("seeded", func(t *testing.T) {
+			clearAuditEvents(t, pool)
+			seedAuditRows(t, pool,
+				storedAuditEvent{ID: fixtureID(401), Action: "fixture.filter.match", OccurredAt: fixtureTime(t, "2026-05-01T00:01:00Z")},
+				storedAuditEvent{ID: fixtureID(402), Action: "fixture.filter.match", OccurredAt: fixtureTime(t, "2026-05-01T00:02:00Z")},
+				storedAuditEvent{ID: fixtureID(403), Action: "fixture.filter.other", OccurredAt: fixtureTime(t, "2026-05-01T00:03:00Z")},
+			)
+			items, _ := auditPage(t, url, auth.RoleAuditor, "action=fixture.filter.match")
+			wantIDsInOrder(t, "action filter", itemIDs(t, "action filter", items), []string{fixtureID(402), fixtureID(401)})
+		})
 	})
 }
 
@@ -169,7 +227,7 @@ func TestAPI_AuditEvents_ActionFilter(t *testing.T) {
 // api-audit-events-query/AC-05: ?correlation_id filter narrows to that ID.
 func TestAPI_AuditEvents_CorrelationIdFilter(t *testing.T) {
 	t.Run("api-audit-events-query/AC-05", func(t *testing.T) {
-		url, _ := freshAPIServer(t)
+		url, pool := freshAPIServer(t)
 		generateEvents(t, url, 3, "corr-test")
 		resp := doReq(t, asRole(t, "GET", url+"/api/v1/audit/events?correlation_id=corr-test-A", auth.RoleAuditor, nil))
 		defer resp.Body.Close()
@@ -187,6 +245,18 @@ func TestAPI_AuditEvents_CorrelationIdFilter(t *testing.T) {
 		if len(page.Items) < 1 {
 			t.Error("expected at least one row for correlation_id=corr-test-A")
 		}
+
+		// v1.6.0 concrete case: exactly the matching fixtures, newest first.
+		t.Run("seeded", func(t *testing.T) {
+			clearAuditEvents(t, pool)
+			seedAuditRows(t, pool,
+				storedAuditEvent{ID: fixtureID(501), CorrelationID: "fixture-corr-x", Action: "fixture.filter.corr", OccurredAt: fixtureTime(t, "2026-05-02T00:01:00Z")},
+				storedAuditEvent{ID: fixtureID(502), CorrelationID: "fixture-corr-x", Action: "fixture.filter.corr", OccurredAt: fixtureTime(t, "2026-05-02T00:02:00Z")},
+				storedAuditEvent{ID: fixtureID(503), CorrelationID: "fixture-corr-y", Action: "fixture.filter.corr", OccurredAt: fixtureTime(t, "2026-05-02T00:03:00Z")},
+			)
+			items, _ := auditPage(t, url, auth.RoleAuditor, "correlation_id=fixture-corr-x")
+			wantIDsInOrder(t, "correlation_id filter", itemIDs(t, "correlation_id filter", items), []string{fixtureID(502), fixtureID(501)})
+		})
 	})
 }
 
@@ -195,7 +265,7 @@ func TestAPI_AuditEvents_CorrelationIdFilter(t *testing.T) {
 // since and exclusively on until.
 func TestAPI_AuditEvents_TimeWindow(t *testing.T) {
 	t.Run("api-audit-events-query/AC-06", func(t *testing.T) {
-		url, _ := freshAPIServer(t)
+		url, pool := freshAPIServer(t)
 		before := time.Now().UTC()
 		generateEvents(t, url, 2, "window-test")
 		after := time.Now().UTC()
@@ -218,6 +288,15 @@ func TestAPI_AuditEvents_TimeWindow(t *testing.T) {
 				t.Errorf("event at %v older than since bound", item.OccurredAt)
 			}
 		}
+
+		// v1.6.0 concrete case: an event at since is in, one at until is
+		// out, and one before since is out.
+		t.Run("boundaries", func(t *testing.T) {
+			clearAuditEvents(t, pool)
+			seedAuditRows(t, pool, fixtureRange(600, 4, fixtureTime(t, "2026-05-02T23:00:00Z"), time.Hour, "fixture.filter.window")...)
+			items, _ := auditPage(t, url, auth.RoleAuditor, "since=2026-05-03T01:00:00Z&until=2026-05-03T03:00:00Z")
+			wantIDsInOrder(t, "time window", itemIDs(t, "time window", items), []string{fixtureID(603), fixtureID(602)})
+		})
 	})
 }
 
@@ -227,7 +306,7 @@ func TestAPI_AuditEvents_TimeWindow(t *testing.T) {
 // with no overlap.
 func TestAPI_AuditEvents_CursorPagination(t *testing.T) {
 	t.Run("api-audit-events-query/AC-07", func(t *testing.T) {
-		url, _ := freshAPIServer(t)
+		url, pool := freshAPIServer(t)
 		generateEvents(t, url, 6, "cursor-test")
 		resp := doReq(t, asRole(t, "GET", url+"/api/v1/audit/events?limit=3", auth.RoleAuditor, nil))
 		defer resp.Body.Close()
@@ -259,6 +338,20 @@ func TestAPI_AuditEvents_CursorPagination(t *testing.T) {
 				t.Errorf("page 2 includes ID %q seen on page 1 (overlap)", it.ID)
 			}
 		}
+
+		// v1.6.0 concrete case: five stored events, limit=3, then the cursor.
+		t.Run("five_events", func(t *testing.T) {
+			clearAuditEvents(t, pool)
+			seedAuditRows(t, pool, fixtureRange(700, 5, fixtureTime(t, "2026-03-01T00:00:00Z"), time.Minute, "fixture.list.cursor")...)
+			items, page := auditPage(t, url, auth.RoleAuditor, "limit=3")
+			wantIDsInOrder(t, "first page", itemIDs(t, "first page", items), fixtureIDsDesc(700, 5, 3))
+			cursor, ok := page["next_cursor"].(string)
+			if !ok || cursor == "" {
+				t.Fatalf("first page next_cursor is %s, want a non-empty string", jsonKind(page["next_cursor"]))
+			}
+			items, _ = auditPage(t, url, auth.RoleAuditor, "limit=3&cursor="+neturl.QueryEscape(cursor))
+			wantIDsInOrder(t, "second page", itemIDs(t, "second page", items), fixtureIDsDesc(700, 2, 1))
+		})
 	})
 }
 
@@ -267,7 +360,7 @@ func TestAPI_AuditEvents_CursorPagination(t *testing.T) {
 // matching rows, next_cursor is null.
 func TestAPI_AuditEvents_LastPageNullCursor(t *testing.T) {
 	t.Run("api-audit-events-query/AC-08", func(t *testing.T) {
-		url, _ := freshAPIServer(t)
+		url, pool := freshAPIServer(t)
 		generateEvents(t, url, 2, "last-page-test")
 		resp := doReq(t, asRole(t, "GET", url+"/api/v1/audit/events?limit=200", auth.RoleAuditor, nil))
 		defer resp.Body.Close()
@@ -279,6 +372,29 @@ func TestAPI_AuditEvents_LastPageNullCursor(t *testing.T) {
 		if page.NextCursor != nil && *page.NextCursor != "" {
 			t.Errorf("next_cursor = %q, want null on last page", *page.NextCursor)
 		}
+
+		// v1.6.0 concrete case: the required key is present and JSON null.
+		t.Run("two_events", func(t *testing.T) {
+			clearAuditEvents(t, pool)
+			seedAuditRows(t, pool, fixtureRange(800, 2, fixtureTime(t, "2026-03-02T00:00:00Z"), time.Minute, "fixture.list.last")...)
+			items, page := auditPage(t, url, auth.RoleAuditor, "limit=200")
+			wantIDsInOrder(t, "two_events", itemIDs(t, "two_events", items), fixtureIDsDesc(800, 2, 1))
+			if page["next_cursor"] != nil {
+				t.Errorf("next_cursor is %s, want null", jsonKind(page["next_cursor"]))
+			}
+		})
+
+		// v1.6.0 (CP bugs/OW-OW-182): a last page that exactly fills the
+		// limit also carries next_cursor null, not a cursor to an empty page.
+		t.Run("exactly_full", func(t *testing.T) {
+			clearAuditEvents(t, pool)
+			seedAuditRows(t, pool, fixtureRange(810, 3, fixtureTime(t, "2026-03-02T01:00:00Z"), time.Minute, "fixture.list.full")...)
+			items, page := auditPage(t, url, auth.RoleAuditor, "limit=3")
+			wantIDsInOrder(t, "exactly_full", itemIDs(t, "exactly_full", items), fixtureIDsDesc(810, 3, 1))
+			if page["next_cursor"] != nil {
+				t.Errorf("next_cursor is %s, want null; the page holds the last matching events", jsonKind(page["next_cursor"]))
+			}
+		})
 	})
 }
 
@@ -288,7 +404,7 @@ func TestAPI_AuditEvents_LastPageNullCursor(t *testing.T) {
 // redactions.
 func TestAPI_AuditEvents_ItemShape(t *testing.T) {
 	t.Run("api-audit-events-query/AC-09", func(t *testing.T) {
-		url, _ := freshAPIServer(t)
+		url, pool := freshAPIServer(t)
 		generateEvents(t, url, 1, "shape-test")
 		resp := doReq(t, asRole(t, "GET", url+"/api/v1/audit/events?limit=1", auth.RoleAuditor, nil))
 		defer resp.Body.Close()
@@ -309,6 +425,55 @@ func TestAPI_AuditEvents_ItemShape(t *testing.T) {
 				t.Errorf("item missing field %q", k)
 			}
 		}
+
+		// v1.6.0 concrete case: one event with every column set comes back
+		// with the stored values and the contract's JSON types.
+		t.Run("every_column_set", func(t *testing.T) {
+			clearAuditEvents(t, pool)
+			occurred := fixtureTime(t, "2026-05-04T05:06:07Z")
+			seedAuditRows(t, pool, storedAuditEvent{
+				ID: fixtureID(901), CorrelationID: "fixture-corr-shape", Action: "host.deleted",
+				Severity: "warning", ActorType: "user", ActorID: "u-0901", ActorLabel: "carol@example.org",
+				ResourceType: "host", ResourceID: "res-0901", Detail: []byte(`{"reason":"retired"}`),
+				Redactions: []string{"token"}, OccurredAt: occurred,
+			})
+			items, _ := auditPage(t, url, auth.RoleAuditor, "correlation_id=fixture-corr-shape")
+			if len(items) != 1 {
+				t.Fatalf("%d items, want 1", len(items))
+			}
+			it := items[0]
+			for _, kv := range [][2]string{
+				{"id", fixtureID(901)}, {"correlation_id", "fixture-corr-shape"}, {"action", "host.deleted"},
+				{"severity", "warning"}, {"actor_type", "user"},
+			} {
+				got, ok := it[kv[0]].(string)
+				if !ok {
+					t.Errorf("item.%s is %s, want a string", kv[0], jsonKind(it[kv[0]]))
+				} else if got != kv[1] {
+					t.Errorf("item.%s is not %s", kv[0], kv[1])
+				}
+			}
+			if s, ok := it["occurred_at"].(string); !ok {
+				t.Errorf("item.occurred_at is %s, want a string", jsonKind(it["occurred_at"]))
+			} else if ts, err := time.Parse(time.RFC3339Nano, s); err != nil || !ts.Equal(occurred) {
+				t.Errorf("item.occurred_at is not the stored instant 2026-05-04T05:06:07Z")
+			}
+			if s, ok := it["recorded_at"].(string); !ok {
+				t.Errorf("item.recorded_at is %s, want a string", jsonKind(it["recorded_at"]))
+			} else if _, err := time.Parse(time.RFC3339Nano, s); err != nil {
+				t.Errorf("item.recorded_at is not an RFC 3339 date-time")
+			}
+			if d, ok := it["detail"].(map[string]any); !ok {
+				t.Errorf("item.detail is %s, want an object", jsonKind(it["detail"]))
+			} else if len(d) != 1 || d["reason"] != "retired" {
+				t.Errorf("item.detail has %d keys, want exactly reason: retired", len(d))
+			}
+			if r, ok := it["redactions"].([]any); !ok {
+				t.Errorf("item.redactions is %s, want an array", jsonKind(it["redactions"]))
+			} else if len(r) != 1 || r[0] != "token" {
+				t.Errorf("item.redactions has %d entries, want exactly [token]", len(r))
+			}
+		})
 	})
 }
 
@@ -350,6 +515,42 @@ func TestAPI_AuditEvents_RedactionVisible(t *testing.T) {
 		if !found {
 			t.Errorf("redactions = %v, want to include 'password'", item.Redactions)
 		}
+
+		// v1.6.0: exactly one item, the other detail key unchanged,
+		// redactions exactly [password], and the secret nowhere in the body.
+		t.Run("exact_values", func(t *testing.T) {
+			resp, body := fetch(t, asRole(t, "GET", url+"/api/v1/audit/events?correlation_id=redaction-test-corr", auth.RoleAuditor, nil))
+			if resp.StatusCode != http.StatusOK {
+				t.Fatalf("GET /api/v1/audit/events status = %d, want 200", resp.StatusCode)
+			}
+			if strings.Contains(string(body), "should-be-redacted") {
+				t.Errorf("the response body carries the secret detail value")
+			}
+			items, _ := auditPage(t, url, auth.RoleAuditor, "correlation_id=redaction-test-corr")
+			if len(items) != 1 {
+				t.Fatalf("%d items, want 1", len(items))
+			}
+			d, ok := items[0]["detail"].(map[string]any)
+			if !ok {
+				t.Fatalf("item.detail is %s, want an object", jsonKind(items[0]["detail"]))
+			}
+			if len(d) != 2 {
+				t.Errorf("item.detail has %d keys, want 2 (method, password)", len(d))
+			}
+			if d["method"] != "password" {
+				t.Errorf("item.detail.method is not the unchanged value password")
+			}
+			if d["password"] != "<REDACTED>" {
+				t.Errorf("item.detail.password is not <REDACTED>")
+			}
+			r, ok := items[0]["redactions"].([]any)
+			if !ok {
+				t.Fatalf("item.redactions is %s, want an array", jsonKind(items[0]["redactions"]))
+			}
+			if len(r) != 1 || r[0] != "password" {
+				t.Errorf("item.redactions has %d entries, want exactly [password]", len(r))
+			}
+		})
 	})
 }
 
@@ -379,6 +580,13 @@ func TestAPI_AuditEvents_RequiresAuditRead(t *testing.T) {
 		if ok.StatusCode != http.StatusOK {
 			t.Errorf("auditor GET /audit/events = %d, want 200", ok.StatusCode)
 		}
+
+		// v1.6.0: the whole 401 envelope, naming audit:read, and no items.
+		t.Run("anonymous_envelope", func(t *testing.T) {
+			resp, body := fetch(t, asRole(t, "GET", url+"/api/v1/audit/events", "", nil))
+			wantEnvelope(t, "anonymous GET /api/v1/audit/events", resp, body,
+				http.StatusUnauthorized, "auth.required", "client", map[string]string{"required_permission": "audit:read"})
+		})
 	})
 }
 
@@ -436,6 +644,39 @@ func TestAPI_AuditEvents_MessageAndResourceFilter(t *testing.T) {
 				t.Errorf("resource_id = %q, want only %q (hostB leaked)", it.ResourceID, hostA)
 			}
 		}
+
+		// v1.6.0 concrete cases, one stored event each, differing in actor
+		// and action. The resource-filter assertions above are AC-22's
+		// promise, tested exactly in TestAPI_AuditEvents_ListResourceFilters.
+		for _, tc := range []struct {
+			name, id, label, action, resType, at, want string
+		}{
+			{"alice_host_created", fixtureID(1201), "alice@example.com", "host.created", "host", "2026-05-05T00:01:00Z", "alice@example.com created a host"},
+			{"bob_credential_updated", fixtureID(1202), "bob@example.org", "credential.updated", "credential", "2026-05-05T00:02:00Z", "bob@example.org updated a credential"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				clearAuditEvents(t, pool)
+				seedAuditRows(t, pool, storedAuditEvent{
+					ID: tc.id, ActorType: "user", ActorLabel: tc.label, Action: tc.action,
+					ResourceType: tc.resType, OccurredAt: fixtureTime(t, tc.at),
+				})
+				items, _ := auditPage(t, url, auth.RoleAuditor, "")
+				wantIDsInOrder(t, tc.name, itemIDs(t, tc.name, items), []string{tc.id})
+				if len(items) != 1 {
+					return
+				}
+				if msg, ok := items[0]["message"].(string); !ok {
+					t.Errorf("item.message is %s, want a string", jsonKind(items[0]["message"]))
+				} else if msg != tc.want {
+					t.Errorf("item.message is not %q", tc.want)
+				}
+				if label, ok := items[0]["actor_label"].(string); !ok {
+					t.Errorf("item.actor_label is %s, want a string", jsonKind(items[0]["actor_label"]))
+				} else if label != tc.label {
+					t.Errorf("item.actor_label is not %s", tc.label)
+				}
+			})
+		}
 	})
 }
 
@@ -462,12 +703,13 @@ func getAuditPage(t *testing.T, url, query string) []auditItem {
 	return page.Items
 }
 
-// @ac AC-13
-// api-audit-events-query/AC-13 (v1.3.0): the export endpoint streams the
-// filtered trail as a CSV (default) or JSON attachment with the readable
-// message column, scoped by the resource filters, audit:read gated.
+// @ac AC-19
+// api-audit-events-query/AC-19 (v1.3.0, AC-13 through 1.5.0): the export
+// endpoint streams the filtered trail as a CSV (default) or JSON attachment
+// with the readable message column, scoped by the resource filters, and
+// denies an anonymous caller.
 func TestAPI_AuditEvents_Export(t *testing.T) {
-	t.Run("api-audit-events-query/AC-13", func(t *testing.T) {
+	t.Run("api-audit-events-query/AC-19", func(t *testing.T) {
 		url, pool := freshAPIServer(t)
 		ctx := context.Background()
 		host := uuid.Must(uuid.NewV7()).String()
@@ -556,6 +798,41 @@ func TestAPI_AuditEvents_Export(t *testing.T) {
 		if an.StatusCode != http.StatusUnauthorized && an.StatusCode != http.StatusForbidden {
 			t.Errorf("anonymous export status = %d, want 401/403", an.StatusCode)
 		}
+
+		// v1.6.0 concrete case for AC-19: no format parameter gives CSV,
+		// and every cell of the one data row is the stored value. The
+		// formula, JSON, resource-filter and anonymous checks above are
+		// AC-23, AC-13, AC-24 and AC-25, each with its own test.
+		t.Run("default_csv_every_cell", func(t *testing.T) {
+			clearAuditEvents(t, pool)
+			occurred := fixtureTime(t, "2026-05-10T00:01:00Z")
+			seedAuditRows(t, pool, storedAuditEvent{
+				ID: fixtureID(1901), CorrelationID: "fixture-corr-1901", Action: "host.created",
+				Severity: "info", ActorType: "user", ActorLabel: "alice@example.com", ActorID: "u-1901",
+				ResourceType: "host", ResourceID: "res-1901", OccurredAt: occurred,
+			})
+			sent := time.Now()
+			resp, body := exportAs(t, url, auth.RoleAuditor, "correlation_id=fixture-corr-1901")
+			checkExportHeaders(t, resp, "text/csv", "csv", sent)
+			if ct := resp.Header.Get("Content-Type"); ct != "text/csv; charset=utf-8" {
+				t.Errorf("Content-Type is not exactly text/csv; charset=utf-8")
+			}
+			rows := exportCSVRows(t, "default export", body)
+			if len(rows) != 1 {
+				t.Fatalf("CSV has %d data rows, want 1", len(rows))
+			}
+			row := rows[0]
+			if ts, err := time.Parse(time.RFC3339, row[0]); err != nil || !ts.Equal(occurred) {
+				t.Errorf("occurred_at cell is not the stored instant 2026-05-10T00:01:00Z")
+			}
+			want := []string{"", "host.created", "alice@example.com created a host", "info", "user",
+				"alice@example.com", "u-1901", "host", "res-1901", "fixture-corr-1901"}
+			for i := 1; i < len(want); i++ {
+				if row[i] != want[i] {
+					t.Errorf("%s cell is not %q", exportCSVColumns[i], want[i])
+				}
+			}
+		})
 	})
 }
 
@@ -598,6 +875,22 @@ func TestAPI_AuditEvents_CursorBoundaryTie(t *testing.T) {
 			}
 			if pg.NextCursor == nil || *pg.NextCursor == "" {
 				break
+			}
+			// v1.6.0: the cursor is "<RFC3339Nano occurred_at>|<id>" of
+			// this page's last item (C-02).
+			tsPart, idPart, found := strings.Cut(*pg.NextCursor, "|")
+			if !found {
+				t.Errorf("page %d next_cursor has no | separator", page)
+			} else {
+				cts, err := time.Parse(time.RFC3339Nano, tsPart)
+				if err != nil {
+					t.Errorf("page %d next_cursor time part is not RFC 3339", page)
+				} else if !cts.Equal(ts) {
+					t.Errorf("page %d next_cursor time part is not the shared instant", page)
+				}
+				if n := len(pg.Items); n == 0 || idPart != pg.Items[n-1].ID {
+					t.Errorf("page %d next_cursor id part is not the last item's id", page)
+				}
 			}
 			cursor = *pg.NextCursor
 		}
@@ -646,6 +939,18 @@ func TestAPI_AuditEvents_ExportRequiresAuditExport(t *testing.T) {
 		viewer.Body.Close()
 		if viewer.StatusCode != http.StatusForbidden {
 			t.Errorf("viewer GET /audit/events/export = %d, want 403", viewer.StatusCode)
+		}
+
+		// v1.6.0: the whole 403 envelope for both roles without
+		// audit:export, and no attachment. The 200 outcomes above are
+		// AC-20 (list) and AC-21 (export).
+		for _, role := range []auth.RoleID{auth.RoleOpsLead, auth.RoleViewer} {
+			t.Run(string(role)+"_envelope", func(t *testing.T) {
+				resp, body := exportAs(t, url, role, "")
+				noAttachment(t, string(role), resp)
+				wantEnvelope(t, string(role)+" GET /api/v1/audit/events/export", resp, body,
+					http.StatusForbidden, "authz.permission_denied", "policy", map[string]string{"required_permission": "audit:export"})
+			})
 		}
 	})
 }
@@ -731,14 +1036,57 @@ func TestAPI_AuditEvents_ExportFilterParityAndNoSilentWidening(t *testing.T) {
 		if resp.StatusCode != http.StatusOK {
 			t.Errorf("list with unknown parameter status = %d, want 200 (lenient)", resp.StatusCode)
 		}
+
+		// v1.6.0 concrete cases on fixed fixtures. The refusal and the
+		// lenient list above are AC-27 and AC-28, tested in
+		// TestAPI_AuditEvents_ExportRefusesUndeclaredParameter and
+		// TestAPI_AuditEvents_ListIgnoresUndeclaredParameter.
+		clearAuditEvents(t, pool)
+		seedAuditRows(t, pool,
+			storedAuditEvent{ID: fixtureID(1701), CorrelationID: "fixture-corr-a", ActorType: "user", Action: "fixture.export.parity", OccurredAt: fixtureTime(t, "2026-05-11T00:01:00Z")},
+			storedAuditEvent{ID: fixtureID(1702), CorrelationID: "fixture-corr-a", ActorType: "system", Action: "fixture.export.parity", OccurredAt: fixtureTime(t, "2026-05-11T00:02:00Z")},
+			storedAuditEvent{ID: fixtureID(1703), CorrelationID: "fixture-corr-b", ActorType: "user", Action: "fixture.export.parity", OccurredAt: fixtureTime(t, "2026-05-11T00:03:00Z")},
+		)
+		for _, tc := range []struct {
+			name, query string
+			want        []string
+		}{
+			{"correlation_id_json", "format=json&correlation_id=fixture-corr-a", []string{fixtureID(1702), fixtureID(1701)}},
+			{"actor_type_json", "format=json&actor_type=user", []string{fixtureID(1703), fixtureID(1701)}},
+			{"since_until_json", "format=json&since=2026-05-11T00:02:00Z&until=2026-05-11T00:03:00Z", []string{fixtureID(1702)}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				sent := time.Now()
+				resp, body := exportAs(t, url, auth.RoleAuditor, tc.query)
+				checkExportHeaders(t, resp, "application/json", "json", sent)
+				wantIDsInOrder(t, tc.name, exportJSONIDs(t, tc.name, body), tc.want)
+			})
+		}
+		t.Run("correlation_id_csv", func(t *testing.T) {
+			sent := time.Now()
+			resp, body := exportAs(t, url, auth.RoleAuditor, "format=csv&correlation_id=fixture-corr-b")
+			checkExportHeaders(t, resp, "text/csv", "csv", sent)
+			rows := exportCSVRows(t, "correlation_id_csv", body)
+			if len(rows) != 1 {
+				t.Fatalf("CSV has %d data rows, want 1 (fixture 1703)", len(rows))
+			}
+			if rows[0][9] != "fixture-corr-b" {
+				t.Errorf("correlation_id cell is not fixture-corr-b")
+			}
+			if ts, err := time.Parse(time.RFC3339, rows[0][0]); err != nil || !ts.Equal(fixtureTime(t, "2026-05-11T00:03:00Z")) {
+				t.Errorf("occurred_at cell is not fixture 1703's instant")
+			}
+		})
 	})
 }
 
+// @ac AC-27
 // auditExportParams must equal the query parameters getAuditEventsExport
 // declares, or the unknown-parameter guard would reject a declared filter
 // or admit an undeclared one. Read from the contract, not remembered.
+// Bound to AC-17 through 1.5.0; AC-27 holds the refusal from 1.6.0.
 func TestAPI_AuditEvents_ExportParamGuardMatchesContract(t *testing.T) {
-	t.Run("api-audit-events-query/AC-17", func(t *testing.T) {
+	t.Run("api-audit-events-query/AC-27", func(t *testing.T) {
 		raw, err := os.ReadFile(filepath.Join("..", "..", "api", "openapi.yaml"))
 		if err != nil {
 			t.Fatal(err)

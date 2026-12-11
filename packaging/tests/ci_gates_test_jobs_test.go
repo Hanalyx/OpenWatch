@@ -539,7 +539,11 @@ func TestCIGates_StrictLocalCIIncomplete(t *testing.T) {
 // AC-70: the local Go tests run hosted CI's split one part after the other:
 // internal/server alone, then every other package with -p 1. Both parts pass
 // -tags=openwatch_adapter_fixture without GOFLAGS, route to their own stream
-// and propagate a failed part (scripts/test_adapter_ci.py).
+// and propagate a failed part (scripts/test_adapter_ci.py). Hosted CI sets
+// the test opt-ins on the step that runs every package but internal/server,
+// packaging/tests/evidencekey among them; its internal/server job sets none,
+// and no internal/server file reads them, so the local runner setting them
+// for both parts runs the same tests.
 func TestCIGates_StrictLocalCIRunsTheSplitInTurn(t *testing.T) {
 	t.Run("release-ci-gates/AC-70", func(t *testing.T) {
 		strictVerdictCases(t, "Verdicts", "test_local_go_tests_run_one_phase_at_a_time_with_p_1")
@@ -547,6 +551,49 @@ func TestCIGates_StrictLocalCIRunsTheSplitInTurn(t *testing.T) {
 		cmd.Dir = appDir(t)
 		if out, err := cmd.CombinedOutput(); err != nil {
 			t.Fatalf("adapter CI selection, routing and accounting: %v\n%s", err, out)
+		}
+
+		optIns := []string{"OPENWATCH_PACKAGING_BUILD", "OPENWATCH_SSH_CONTAINER_TESTS", "OPENWATCH_CONTAINER_TESTS"}
+		w := readWorkflow(t, "go-ci.yml")
+		step := func(job, name string) ghStep {
+			t.Helper()
+			for _, s := range w.Jobs[job].Steps {
+				if s.Name == name {
+					return s
+				}
+			}
+			t.Fatalf("go-ci.yml job %s has no step %q", job, name)
+			return ghStep{}
+		}
+		others := step("checks", "go test (race + json), every package except internal/server")
+		for _, o := range optIns {
+			if others.Env[o] != "1" {
+				t.Errorf("hosted step for every package but internal/server: %s = %q, want \"1\"", o, others.Env[o])
+			}
+		}
+		server := step("server-tests", "go test (race + json), internal/server")
+		for _, o := range optIns {
+			if _, set := server.Env[o]; set {
+				t.Errorf("hosted internal/server step sets %s; AC-70 says only the other step does", o)
+			}
+			if _, set := w.Jobs["server-tests"].Env[o]; set {
+				t.Errorf("hosted internal/server job sets %s; AC-70 says only the other step does", o)
+			}
+		}
+		files, err := filepath.Glob(filepath.Join(appDir(t), "internal", "server", "*.go"))
+		if err != nil || len(files) == 0 {
+			t.Fatalf("list internal/server: %v", err)
+		}
+		for _, f := range files {
+			b, err := os.ReadFile(f)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, o := range optIns {
+				if strings.Contains(string(b), o) {
+					t.Errorf("%s reads %s; the local runner sets it for internal/server but hosted CI does not", filepath.Base(f), o)
+				}
+			}
 		}
 	})
 }
