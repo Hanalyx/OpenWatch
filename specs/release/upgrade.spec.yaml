@@ -1,7 +1,7 @@
 spec:
   id: release-upgrade
   title: One-command package upgrade with auto-migrate + backup
-  version: "1.2.0"
+  version: "1.2.1"
   status: approved
   tier: 2
 
@@ -147,7 +147,20 @@ spec:
       priority: critical
       references_constraints: [C-03]
     - id: AC-05
-      description: packaging/common/openwatch-upgrade.sh stops the service, runs `openwatch migrate --backup-dir`, starts on success, and on failure leaves the service stopped and exits non-zero with the restore path (source-inspection).
+      description: >
+        packaging/common/openwatch-upgrade.sh stops the service, runs
+        `openwatch migrate --backup-dir`, starts on success, and on failure
+        leaves the service stopped and exits non-zero with the restore path.
+        v1.2.1 - checked by running the helper, not by reading it: against a
+        stub systemctl and a stub openwatch that record their calls, with no
+        Kensa store and a sentinel database DSN in secrets.env and in the
+        helper's environment. A migrate that exits non-zero makes the helper
+        exit 1 with the service stopped and never started, report "MIGRATION
+        FAILED", "STOPPED" and the restore path (BACKUP_DIR/openwatch-pre-upgrade-*.sql)
+        on stderr, keep the pre-upgrade dump migrate wrote, and print the DSN
+        on neither stdout nor stderr. A migrate that succeeds makes it exit 0
+        after stop, the status check, the migrate with --env-file and
+        --backup-dir, then start, in that order.
       priority: critical
       references_constraints: [C-04]
     - id: AC-06
