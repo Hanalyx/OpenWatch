@@ -22,12 +22,8 @@ import (
 // accepts any corpus Kensa's LoadRules accepts, applies the override, and
 // records the corpus hash and whether it is the pinned one.
 func TestKensaReadCorpusBinding(t *testing.T) {
-	for _, tc := range []struct {
-		ac   string
-		kind ReadKind
-	}{{"system-kensa-executor/AC-26", PreviewRead}, {"system-kensa-executor/AC-43", ScanRead}} {
-		t.Run(tc.ac, func(t *testing.T) { kensaReadCorpusBinding(t, tc.kind) })
-	}
+	t.Run("system-kensa-executor/AC-26", func(t *testing.T) { kensaReadCorpusBinding(t, PreviewRead) })
+	t.Run("system-kensa-executor/AC-43", func(t *testing.T) { kensaReadCorpusBinding(t, ScanRead) })
 }
 
 func kensaReadCorpusBinding(t *testing.T, kind ReadKind) {
