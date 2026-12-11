@@ -38,6 +38,21 @@ func (r Receipt) Decision() TerminalDisposition {
 	return r.state.decision
 }
 
+// Reason is the stable code the receipt recorded with its decision, or "" for
+// a completed scan or a receipt whose effects do not decode. It is read from
+// the committed effects, so it is the code scan_runs.failure_reason holds,
+// after any change finalization made (superseded, account_changed).
+func (r Receipt) Reason() string {
+	if r.state == nil {
+		return ""
+	}
+	var effects publicationEffects
+	if json.Unmarshal(r.state.effects, &effects) != nil {
+		return ""
+	}
+	return effects.Reason
+}
+
 type FinalizeResult struct {
 	Receipt  Receipt
 	Replayed bool

@@ -49,6 +49,7 @@ func (w *ScanWorker) ProcessScan(scope *JobReadScope, j *queue.Job) {
 	var replay bool
 	var recordedNew bool
 	var cause error
+	var diagnostics kensa.ReadDiagnostics
 	var stopGuard context.CancelFunc
 	var guardJoined chan struct{}
 	defer func() {
@@ -58,7 +59,7 @@ func (w *ScanWorker) ProcessScan(scope *JobReadScope, j *queue.Job) {
 			slog.ErrorContext(ctx, "protected scan execution panicked", "scan_id", j.ID)
 		}
 		if operation != nil {
-			_, _ = operation.Finish()
+			diagnostics, _ = operation.Finish()
 		}
 		if stopGuard != nil {
 			stopGuard()
@@ -98,6 +99,11 @@ func (w *ScanWorker) ProcessScan(scope *JobReadScope, j *queue.Job) {
 		}
 		if recordedNew {
 			w.completedCount.Add(1)
+			var ruleID string
+			if operation != nil {
+				ruleID = operation.Request().RuleID
+			}
+			warnScanRefused(ctx, j.ID, claim.HostID(), ruleID, receipt, diagnostics)
 		}
 		// Claim before any in-process effect. The signal contains committed values;
 		// consumers invalidate their views instead of applying a stale current state.

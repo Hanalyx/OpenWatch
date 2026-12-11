@@ -18,6 +18,10 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   a known OpenWatch condition. It never carries the connection string. The
   reconcile warning repeats a cause at most once a minute and says how many
   repeats it held back.
+- A protected scan that is refused now logs one warning naming the scan,
+  the host, the rule when known, the refusal code, what kind of refusal it
+  was, and how many commands were refused. It never logs a command or a
+  variable's value.
 
 ## [0.8.6] Eyrie (2026-11-13)
 
