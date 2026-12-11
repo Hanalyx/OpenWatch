@@ -39,7 +39,9 @@ Upgrade notes:
   it up with the database. To undo such a change by hand, run, as the
   `openwatch` user:
   `kensa rollback --txn <kensa-transaction-id> -H <host> -u <ssh-user> --sudo --db /var/lib/openwatch/kensa/remediation.db`.
-  <!-- TODO(OW-98): verify against the Kensa v0.14.0 CLI before release; written to v0.12.0. -->
+  If kensa refuses, its message names the flag and value to re-run with; read
+  it before accepting, since each one confirms a risk.
+  <!-- TODO(OW-98): verify against the Kensa v0.14.0 CLI and CHANGELOG before release; written to v0.12.0. -->
   The upgrade procedure, "Changes applied before the upgrade", has the
   details.
 

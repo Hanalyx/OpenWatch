@@ -241,6 +241,15 @@ sudo -u openwatch kensa rollback --txn <kensa-transaction-id> \
   --db /var/lib/openwatch/kensa/remediation.db
 ```
 
+If kensa refuses, its message names the flag and value to re-run with; read it
+before accepting, since each one confirms a risk.
+
+<!-- TODO(OW-98): verify against the v0.14.0 CLI and CHANGELOG. Kensa's lead
+reports v0.14 can refuse where v0.13 did not, naming --accept-target <token>
+(host identity differs from the recorded one), --accept-unrestorable <ids>
+(newer transactions hold changes no rollback restores) or
+--accept-kept-outputs <id> (agentless, after an audit-output-only partial). -->
+
 OpenWatch does not learn of a manual rollback: the request stays executed.
 Scan the host afterwards so its compliance results show the host as it is.
 
