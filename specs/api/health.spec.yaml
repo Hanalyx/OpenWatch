@@ -1,7 +1,7 @@
 spec:
   id: api-health
   title: HTTP health endpoint
-  version: "1.1.0"
+  version: "1.1.1"
   status: approved
   tier: 3
 
@@ -112,6 +112,13 @@ spec:
         engine_unavailable. A missing rule corpus or an unusable evidence key
         records nothing, and a wired composition is healthy (AC-02). The body
         carries no cause: not Kensa's text, not the store path, not the code.
+        v1.1.1 - also checked through serve itself, booted as a child process
+        with a usable evidence key: a Kensa store that will not open makes
+        the boot log record kensa_store_unavailable and health answer
+        "degraded" with no cause, no code and no key material, and leaves
+        the store as it was; a store that opens (Kensa creates it) is
+        healthy and the boot log names the loaded key's ID
+        (system-kensa-evidence-key C-03).
       priority: high
       references_constraints: [C-01, C-02]
       inputs:
@@ -122,6 +129,14 @@ spec:
           store: {remediation_unavailable: kensa_store_unavailable}
           engine: {remediation_unavailable: engine_unavailable}
           cleared: {remediation_unavailable: ""}
+        serve_boot:
+          process: openwatch serve, a child process of the test binary, on the package's test database at the binary's newest schema
+          evidence_key: a usable Ed25519 key with its kept public key
+          cases:
+            corrupt_store: {store: a file that is not a SQLite database, status: degraded, boot_log_contains: kensa_store_unavailable, store_unchanged: true}
+            store_opens: {store: absent (Kensa creates it), status: healthy, boot_log_contains: "kensa evidence signing key loaded with the key's ID", store_created: SQLite file}
+          body_contains_any_of: {values: [the code, "kensa", "remediation.db", "store", "engine", the key's path, the key's ID, the private key's bytes], expected: false}
+          log_contains_private_key_bytes: false
         wiring_codes:
           function: kensa.RemediationWiring.ServiceUnavailableCode
           unavailable_codes: [kensa_store_unavailable, engine_unavailable, rule_corpus_unavailable, evidence_key_missing, evidence_key_not_configured, evidence_public_key_missing, ""]

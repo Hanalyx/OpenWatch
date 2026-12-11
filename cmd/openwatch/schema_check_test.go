@@ -95,6 +95,15 @@ type gateEnv struct {
 
 func newGateEnv(t *testing.T) *gateEnv {
 	t.Helper()
+	dir := t.TempDir()
+	return newGateEnvWithKey(t, filepath.Join(dir, "absent-evidence.key"), filepath.Join(dir, "absent-evidence-public"))
+}
+
+// newGateEnvWithKey is newGateEnv with the evidence signing key file and
+// public key directory the child's config names (api-health AC-07 boots
+// serve with a usable key, so remediation composes as far as Kensa's store).
+func newGateEnvWithKey(t *testing.T, evidenceKey, evidencePublicDir string) *gateEnv {
+	t.Helper()
 	dsn := dbtest.DSN(t)
 	pool, err := pgxpool.New(context.Background(), dsn)
 	if err != nil {
@@ -135,7 +144,7 @@ credential_key_file = %q
 [kensa]
 evidence_signing_key_file = %q
 evidence_public_key_dir = %q
-`, listen, cert, key, dsn, jwt, dek, filepath.Join(dir, "absent-evidence.key"), filepath.Join(dir, "absent-evidence-public"))
+`, listen, cert, key, dsn, jwt, dek, evidenceKey, evidencePublicDir)
 	cfgPath := filepath.Join(dir, "openwatch.toml")
 	if err := os.WriteFile(cfgPath, []byte(cfg), 0o600); err != nil {
 		t.Fatal(err)
@@ -150,7 +159,9 @@ evidence_public_key_dir = %q
 }
 
 // start runs `openwatch --config <cfg> <subcommand>` as a child process.
-func (e *gateEnv) start(t *testing.T, subcommand string) (*exec.Cmd, *bytes.Buffer) {
+// extraEnv entries come last, so one overrides a default here (os/exec keeps
+// the last value of a duplicate key).
+func (e *gateEnv) start(t *testing.T, subcommand string, extraEnv ...string) (*exec.Cmd, *bytes.Buffer) {
 	t.Helper()
 	cmd := exec.Command(os.Args[0])
 	var out bytes.Buffer
@@ -168,6 +179,7 @@ func (e *gateEnv) start(t *testing.T, subcommand string) (*exec.Cmd, *bytes.Buff
 		"OPENWATCH_KENSA_STORE_PATH="+filepath.Join(cmd.Dir, "remediation.db"),
 		"OPENWATCH_KENSA_RULES_DIR="+e.rules,
 	)
+	cmd.Env = append(cmd.Env, extraEnv...)
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
