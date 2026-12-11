@@ -538,32 +538,44 @@ spec:
         operation: getRemediationPlan
         request: {method: GET, path: "/api/v1/remediation/requests/<id>/plan"}
         caller: {role: viewer, permission: "remediation:read"}
-        remediation_request: {rule_id: sshd-permit-root-no, status: approved}
+        server: >
+          Restated from 1.11.0, whose cases ran on the removed unprotected plan
+          seam (WithRemediationPlan). The planned, second_read and
+          engine_failure cases run on the protected endpoint, linux only:
+          WithProtectedRemediationPlan over a loopback gliderlabs SSH host that
+          answers the three reviewed preview commands, so every read
+          establishes its execution. The plan function runs the real preview
+          and then returns plan_from_engine for its call n.
+        remediation_request: {rule_id: sysctl-net-ipv4-ip-forward, status: pending_approval}
         plan_from_engine:
-          rule_id: sshd-permit-root-no
+          plan_id: a new UUIDv7 per call
+          rule_id: sysctl-net-ipv4-ip-forward
           steps:
-            - {index: 0, mechanism: config_set, summary: set PermitRootLogin no, capturable: true}
-            - {index: 1, mechanism: command_exec, summary: reload sshd, capturable: false}
-          checks: [{name: sshd_config, summary: PermitRootLogin is no}]
-          undo: [{index: 0, mechanism: config_set, summary: restore PermitRootLogin yes}]
+            - {index: 0, mechanism: config_set, summary: "set net.ipv4.ip_forward = 0 (preview n)", capturable: true}
+            - {index: 1, mechanism: command_exec, summary: "sysctl --system (preview n)", capturable: false}
+          checks: [{name: sysctl_value, summary: "net.ipv4.ip_forward is 0 (preview n)"}]
+          undo: [{index: 0, mechanism: config_set, summary: "remove /etc/sysctl.d/99-kensa_net.ipv4.ip_forward.conf (preview n)"}]
           can_undo: 1
           transactional: true
           control_channel_sensitive: true
         cases:
-          no_plan_closure: {plan_closure: nil}
-          planned: {plan_closure: returns plan_from_engine}
-          second_read: {plan_closure: returns plan_from_engine with step 0 summary "set PermitRootLogin no (second read)" on its second call}
+          no_plan_closure: {test: TestRemediationPlan_FailsHonestly, plan_closure: nil}
+          planned: {test: TestProtectedPlanIsLive, reads: 2}
+          second_read: {test: TestProtectedPlanIsLive, plan_closure: returns plan_from_engine for call 2 on the second read}
+          engine_failure: {test: TestProtectedPlanFailureIsClosed, plan_closure: 'runs the real preview, then returns reason kensa_error and an error whose text names an engine path'}
           planning_timed_out: {plan_closure: returns reason timeout and an error}
-        source_inspection: GetRemediationPlan and planFailureMessage in internal/server/remediation_handlers.go
+        source_inspection: GetRemediationPlan in internal/server/remediation_handlers.go (TestProtectedPlanGateAndNoCache), and planFailureMessage
       expected_output:
         no_plan_closure: {status: 503, error_code: remediation.plan_unavailable}
         planned:
           status: 200
           schema: RemediationPlan
-          body: {rule_id: sshd-permit-root-no, reversible_steps: 1, transactional: true, control_channel_sensitive: true, steps: [{summary: set PermitRootLogin no, capturable: true}, {summary: reload sshd, capturable: false}], checks: [{name: sshd_config, summary: PermitRootLogin is no}], undo: [{summary: restore PermitRootLogin yes}]}
-        second_read: {plan_closure_calls: 2, "steps[0].summary": "set PermitRootLogin no (second read)"}
+          body_per_read: {rule_id: sysctl-net-ipv4-ip-forward, plan_id: present, reversible_steps: 1, transactional: true, control_channel_sensitive: true, steps: 'both, with index, mechanism, summary verbatim and capturable true then false', checks: '[{name: sysctl_value, summary verbatim}]', undo: '[{index: 0, mechanism: config_set, summary verbatim}]'}
+          host_commands: 6 for two reads
+        second_read: {plan_closure_calls: 2, summaries: those of call 2, plan_id: differs from the first read}
+        engine_failure: {status: 502, error_code: remediation.plan_failed, detail.reason: kensa_error, body_excludes_error_text: true}
         planning_timed_out: {status: 502, error_code: remediation.plan_failed, human_message: "planning timed out reaching the host, so its current state is unknown"}
-        source_inspection: {enforces: auth.RemediationRead, contains_none_of: [cache, memo, ttl], failure_sentences_for: [not trusted, could not be decrypted, already running, timed out], default_branch_prefix: "could not plan against the host: "}
+        source_inspection: {enforces: 'auth.RemediationRead, before the request is read', contains_none_of: [cache, memo, ttl], failure_sentences_for: [not trusted, could not be decrypted, already running, timed out], default_branch_prefix: "could not plan against the host: "}
     - id: AC-14
       description: >
         An already-compliant run is never reported as a change. Kensa returns
@@ -630,16 +642,18 @@ spec:
             function: remediation.Service.RecordExecution on an executing request
             transaction: {status: committed, kensa_version: v0.13.0, mechanism: config_set, pre_state: [{index: 0, mechanism: config_set, capturable: true, data: {line: PermitRootLogin yes}, summary: PermitRootLogin was yes}]}
           plan_preview:
-            operation: getRemediationPlan
+            test: TestProtectedPlanSummariesAreNeverStored (linux only)
+            operation: getRemediationPlan on the protected endpoint of AC-13's planned case
             caller: viewer
+            note: Restated from 1.11.0, which ran on the removed unprotected plan seam.
             plan_closure:
-              returns_before: [{index: 0, mechanism: config_set, summary: PermitRootLogin was yes}]
+              runs the real preview, then returns_before: [{index: 0, mechanism: config_set, summary: "/etc/sysctl.d/99-kensa_net.ipv4.ip_forward.conf was absent (preview 1)"}]
       expected_output:
         mapping: {non_capturable_summary: non-empty marker, non_capturable_capturable: false, capturable_data_path: /etc/shadow, capturable_summary: non-empty}
         go_source: {forbidden_reads_found: []}
         frontend_source: {files_scanned_at_least: 1, files_decoding: []}
         persisted: {kensa_version: v0.13.0, "pre_state[0].summary": PermitRootLogin was yes, "pre_state[0].data.line": PermitRootLogin yes}
-        plan_preview: {status: 200, "before[0].summary": PermitRootLogin was yes, remediation_transactions_rows_written: 0}
+        plan_preview: {status: 200, "before[0]": {index: 0, mechanism: config_set, summary: "/etc/sysctl.d/99-kensa_net.ipv4.ip_forward.conf was absent (preview 1)"}, remediation_transactions_rows_written: 0}
     - id: AC-16
       description: >
         The terminal audit outcome mirrors the six-outcome status. Driven through

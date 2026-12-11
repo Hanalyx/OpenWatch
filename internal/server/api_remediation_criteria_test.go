@@ -14,14 +14,12 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
-	"sync/atomic"
 	"testing"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/Hanalyx/openwatch/internal/auth"
-	"github.com/Hanalyx/openwatch/internal/kensa"
 )
 
 // apiErrCode decodes the error envelope's code.
@@ -232,67 +230,4 @@ func TestAPI_Remediation_StepsEndpointReturnsTheJournal(t *testing.T) {
 			t.Error("a non-capturable pre-state must come back as an empty marker")
 		}
 	})
-}
-
-// stubPlan returns plans in sequence and counts calls, so a test can tell a
-// live call from a remembered one.
-type stubPlan struct {
-	calls atomic.Int64
-	plans []*kensa.RemediationPlan
-}
-
-func (s *stubPlan) fn(_ context.Context, _ uuid.UUID, _ string) (*kensa.RemediationPlan, kensa.FailureReason, error) {
-	n := s.calls.Add(1)
-	return s.plans[int(n-1)%len(s.plans)], "", nil
-}
-
-func samplePlan(ruleID, stepSummary string) *kensa.RemediationPlan {
-	return &kensa.RemediationPlan{
-		RuleID: ruleID,
-		Steps: []kensa.PlanStep{
-			{Index: 0, Mechanism: "config_set", Summary: stepSummary, Capturable: true},
-			{Index: 1, Mechanism: "command_exec", Summary: "reload sshd", Capturable: false},
-		},
-		Checks:                  []kensa.PlanCheck{{Name: "sshd_config", Summary: "PermitRootLogin is no"}},
-		Undo:                    []kensa.PlanUndo{{Index: 0, Mechanism: "config_set", Summary: "restore PermitRootLogin yes"}},
-		CanUndo:                 1,
-		Transactional:           true,
-		ControlChannelSensitive: true,
-		Before:                  []kensa.PlanCapture{{Index: 0, Mechanism: "config_set", Summary: "PermitRootLogin was yes"}},
-	}
-}
-
-type apiPlan struct {
-	RuleID                  string `json:"rule_id"`
-	ReversibleSteps         int    `json:"reversible_steps"`
-	Transactional           bool   `json:"transactional"`
-	ControlChannelSensitive bool   `json:"control_channel_sensitive"`
-	Steps                   []struct {
-		Index      int    `json:"index"`
-		Mechanism  string `json:"mechanism"`
-		Summary    string `json:"summary"`
-		Capturable *bool  `json:"capturable"`
-	} `json:"steps"`
-	Checks []struct {
-		Name    string `json:"name"`
-		Summary string `json:"summary"`
-	} `json:"checks"`
-	Undo []struct {
-		Summary string `json:"summary"`
-	} `json:"undo"`
-	Before []struct {
-		Summary string `json:"summary"`
-	} `json:"before"`
-}
-
-func getPlan(t *testing.T, url string, id uuid.UUID) (*http.Response, apiPlan) {
-	t.Helper()
-	resp := doReq(t, asRole(t, "GET", url+"/api/v1/remediation/requests/"+id.String()+"/plan", auth.RoleViewer, nil))
-	var p apiPlan
-	if resp.StatusCode == http.StatusOK {
-		if err := json.NewDecoder(resp.Body).Decode(&p); err != nil {
-			t.Fatalf("decode plan: %v", err)
-		}
-	}
-	return resp, p
 }
