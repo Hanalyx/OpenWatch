@@ -101,6 +101,10 @@ HOSTED_SKIPS = (
     "set OPENWATCH_LIVE_HOSTS (csv) and OPENWATCH_LIVE_KEY (private key) to run live-host SSH tests",
     "set OPENWATCH_ROLLBACK_IMAGE (for example postgres:16) to run the rollback blocks against PostgreSQL",
     "set OPENWATCH_KENSA_COMPAT_{IMAGE,KIND,OLD_DIR,NEW_DIR} to run the container pairing test",
+    # Added after that run, with the test: a generator gated by an env var,
+    # like the report fixture above. Hosted CI runs the worker package with
+    # openwatch_adapter_fixture and never sets OW_CAPTURE_TERMINAL_V1.
+    "set OW_CAPTURE_TERMINAL_V1=1 to recapture the version 1 terminal documents",
 )
 
 LOGGED = re.compile(r"^\s*[\w./-]+_test\.go:\d+: (.*?)\s*$")

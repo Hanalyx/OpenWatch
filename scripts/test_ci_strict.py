@@ -173,6 +173,14 @@ class Verdicts(unittest.TestCase):
         self.assertEqual((r["verdict"], r["exit"]), ("complete", 0))
         self.assertIn("LOCAL CI COMPLETE", self.lines[-1])
 
+    def test_the_terminal_capture_generator_skip_is_a_hosted_skip(self):
+        # Hosted CI runs the worker package tagged and never sets the env var,
+        # so it skips this generator too.
+        msg = "set OW_CAPTURE_TERMINAL_V1=1 to recapture the version 1 terminal documents"
+        others = stream(PKGS[0], [("TestA", "pass", None), ("TestCaptureTerminalV1", "skip", msg)])
+        rc = self.strict(FakeProbe(self.root, others=others))
+        self.assertEqual(rc, cs.EXIT_COMPLETE, "\n".join(self.lines))
+
     def test_a_failing_gate_or_test_exits_1(self):
         self.assertEqual(self.strict(FakeProbe(self.root, gate_rc={"make vet": 2})), cs.EXIT_FAILED)
         others = stream(PKGS[0], [("TestA", "fail", None)])
