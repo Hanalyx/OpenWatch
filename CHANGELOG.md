@@ -18,6 +18,23 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   a known OpenWatch condition. It never carries the connection string. The
   reconcile warning repeats a cause at most once a minute and says how many
   repeats it held back.
+- Protected scans run Kensa's commands without the reviewed-command list,
+  as v0.8 did. Remediation previews and fixes still use only reviewed
+  commands. A scan never sends a sudo password: on a host whose sudo asks
+  for one, the scan fails with `sudo_password_required` and the host's
+  earlier results stay current.
+- Scans honor a custom rules directory and saved scan-variable overrides
+  again. The scan detail page says when the rules were not the pinned Kensa
+  corpus. A saved scan-variable override disables remediation previews and
+  fixes in v0.9.0.
+- A scan command whose output is larger than the scan limit no longer fails
+  the scan: the rules that ran it are recorded as errors, which count
+  neither for nor against the score. If no rule ran it, the scan fails with
+  `output_cap`.
+- A scan's command evidence is now a chained, recomputable record of every
+  command. After 8000 commands, records are chained but no longer stored;
+  the scan still completes, the scan detail page says the ledger was
+  truncated, and the worker logs one warning.
 - A protected scan that is refused now logs one warning naming the scan,
   the host, the rule when known, the refusal code, what kind of refusal it
   was, and how many commands were refused. It never logs a command or a
