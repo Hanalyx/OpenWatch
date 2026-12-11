@@ -42,11 +42,11 @@ Content hashes identify the inputs without a date that changes on each run.
 
 | Input | SHA-256 |
 |---|---|
-| `go.mod` | `ba20ceee01c1a0377698a5efda7d5e65d17f6132b1a83ba5a939b3e064e6017f` |
-| `go.sum` | `b0b7a614cb444d0f260355379b68a6570ec8c4abd3556a674c34be4648015951` |
+| `go.mod` | `a473a122427e6962e5b94595bb8aeec445eda0c89ba0ade884366aa2cce6b69f` |
+| `go.sum` | `396a042b5d3143b16ecc21588597f1c9b096aad46f5763a2078faef4cb149dc0` |
 | `frontend/package.json` | `e6540953c7768c1f9d2e3095d5a0bef9512de2053cbcfc189e9b56c564e503f7` |
 | `frontend/package-lock.json` | `648935775727fe7145294f9780decd8c961e3821fee3a53b8190ce58a27cea19` |
-| `packaging/third-party-go-licenses.json` | `da51b471ac7f5116774e835a4e20754a13fcef427cdced91483236b456400bb4` |
+| `packaging/third-party-go-licenses.json` | `604f56105823732faedeb0d9423609998b6858b0bd1a7ff47c4f502889b114b1` |
 
 ## Go modules
 
@@ -76,11 +76,11 @@ Content hashes identify the inputs without a date that changes on each run.
 | `github.com/swaggest/swgui` | v1.8.7 | Apache-2.0 |
 | `github.com/vearutop/statigz` | v1.4.0 | MIT |
 | `go.uber.org/multierr` | v1.11.0 | MIT |
-| `golang.org/x/crypto` | v0.57.0 | BSD-3-Clause |
-| `golang.org/x/net` | v0.60.0 | BSD-3-Clause |
-| `golang.org/x/sync` | v0.23.0 | BSD-3-Clause |
-| `golang.org/x/sys` | v0.48.0 | BSD-3-Clause |
-| `golang.org/x/text` | v0.42.0 | BSD-3-Clause |
+| `golang.org/x/crypto` | v0.60.0 | BSD-3-Clause |
+| `golang.org/x/net` | v0.64.0 | BSD-3-Clause |
+| `golang.org/x/sync` | v0.25.0 | BSD-3-Clause |
+| `golang.org/x/sys` | v0.50.0 | BSD-3-Clause |
+| `golang.org/x/text` | v0.44.0 | BSD-3-Clause |
 | `gopkg.in/yaml.v3` | v3.0.1 | MIT AND Apache-2.0 |
 | `modernc.org/libc` | v1.73.4 | BSD-3-Clause |
 | `modernc.org/mathutil` | v1.7.1 | BSD-3-Clause |
