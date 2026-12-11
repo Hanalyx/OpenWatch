@@ -1,7 +1,7 @@
 spec:
   id: api-remediation
   title: Remediation governance - request/approve lifecycle, projected lift, and queued single-rule execute/rollback (OpenWatch Core, free)
-  version: "1.12.0"
+  version: "1.12.1"
   status: approved
   tier: 1
 
@@ -629,7 +629,9 @@ spec:
             expected: {reason_contains: declined}
           readers_of_the_field:
             source_scan: every non-test .go file under internal/ and cmd/ that mentions AlreadyCompliant
-            expected: {files_outside_remediation_path: [], still_read_in: [internal/kensa/remediatefunc.go, internal/worker/remediation_worker.go]}
+            remediation_path: [internal/remediation/, internal/kensa/remediatefunc.go, internal/worker/remediation_worker.go, internal/mutationresult/types.go, internal/protectedmutation/native.go]
+            replaces: '#992 named only internal/remediation/, internal/kensa/remediatefunc.go and internal/worker/remediation_worker.go as the remediation path, and still_read_in [internal/kensa/remediatefunc.go, internal/worker/remediation_worker.go]'
+            expected: {files_outside_remediation_path: [], still_read_in: [internal/kensa/remediatefunc.go, internal/worker/remediation_worker.go, internal/protectedmutation/native.go]}
       expected_output:
         result: $expected
         not_applied_differs_from: [executed, staged]
