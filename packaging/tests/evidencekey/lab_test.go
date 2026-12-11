@@ -1,6 +1,7 @@
 // Harness for the system-kensa-evidence-key process tests: the real
 // openwatch binary (serve and worker) against PostgreSQL and the local SSH
-// fixture (internal/ssh/testdata/sshd-faillock), with keys provisioned by the
+// fixture (internal/ssh/testdata/sshd-faillock, with sysctl added; see
+// startSSHFixture), with keys provisioned by the
 // real provision-identity-keys.sh and records checked by the released kensa
 // verify.
 //
@@ -46,7 +47,7 @@ import (
 
 const (
 	labRule      = "etc-group-backup-permissions"
-	labSSHImage  = "openwatch-test/sshd-faillock"
+	labSSHImage  = "openwatch-test/evidencekey-host"
 	labProvImage = "openwatch-test/provision"
 )
 
@@ -125,6 +126,39 @@ func runOut(t *testing.T, name string, args ...string) string {
 		t.Fatalf("%s %s: %v\n%s", name, firstArg(args), err, redact(string(tail(out))))
 	}
 	return strings.TrimSpace(string(out))
+}
+
+// imageIDPattern is the image ID docker build -q prints.
+var imageIDPattern = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
+
+// labHostPackages is what the lab host adds to the SSH fixture: procps-ng
+// gives it sysctl, which every real host has and AC-08's sysctl rule reads.
+const labHostPackages = "\nRUN dnf -y -q install procps-ng && dnf clean all\n"
+
+// dockerBuildHost builds the SSH fixture's Dockerfile with labHostPackages
+// appended, in the fixture's directory, under the lab's own tag, and returns
+// the image ID from stdout alone. The fixture's Dockerfile and its tags are
+// shared with other packages and with other checkouts on the same docker
+// host, so the lab neither changes that file nor runs a shared tag.
+func dockerBuildHost(t *testing.T, dir string) string {
+	t.Helper()
+	base, err := os.ReadFile(filepath.Join(dir, "Dockerfile"))
+	if err != nil {
+		t.Fatalf("read the SSH fixture's Dockerfile: %v", err)
+	}
+	var stderr bytes.Buffer
+	cmd := exec.Command("docker", "build", "-q", "-t", labSSHImage, "-f", "-", dir)
+	cmd.Stdin = strings.NewReader(string(base) + labHostPackages)
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("docker build: %v\n%s", err, redact(string(tail(stderr.Bytes()))))
+	}
+	id := strings.TrimSpace(string(out))
+	if !imageIDPattern.MatchString(id) {
+		t.Fatalf("docker build printed %q on stdout, not an image ID", redact(string(tail([]byte(id)))))
+	}
+	return id
 }
 
 // containerIDPattern is the full container ID docker run -d prints.
@@ -372,8 +406,10 @@ func keyIDOf(t *testing.T, path string) string {
 
 func (l *lab) startSSHFixture() {
 	t := l.t
-	runOut(t, "docker", "build", "-q", "-t", labSSHImage, filepath.Join(l.app, "internal", "ssh", "testdata", "sshd-faillock"))
-	l.sshID = dockerRunDetached(t, "--rm", "-p", "127.0.0.1::22", labSSHImage)
+	// Run by ID: a concurrent build that retags labSSHImage cannot change
+	// the image this lab starts.
+	image := dockerBuildHost(t, filepath.Join(l.app, "internal", "ssh", "testdata", "sshd-faillock"))
+	l.sshID = dockerRunDetached(t, "--rm", "-p", "127.0.0.1::22", image)
 	t.Cleanup(func() { _ = exec.Command("docker", "rm", "-f", l.sshID).Run() })
 	port := runOut(t, "docker", "port", l.sshID, "22/tcp")
 	p, err := strconv.Atoi(port[strings.LastIndex(port, ":")+1:])
