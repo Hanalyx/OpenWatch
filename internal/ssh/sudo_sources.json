@@ -4,8 +4,8 @@
       "kind": "openwatch",
       "version": "",
       "module_h1": "",
-      "commit": "4bae1d10072ac00226cebd9ecd2a28a15981069f",
-      "pin": "openwatch:4bae1d10072ac00226cebd9ecd2a28a15981069f:commands-sha256:e63da3da46d21131ddf3ef4e8f8ad4d3af628b295ef3a207b5a8bbfa6eb976e4",
+      "commit": "a5ff956576a74adf4ef85cb7ed8a5ed1d335e2ce",
+      "pin": "openwatch:a5ff956576a74adf4ef85cb7ed8a5ed1d335e2ce:commands-sha256:0c1b2c491cbe67543982c832756e7937f60117aa42c3399e15467bfb2f334581",
       "files": [
         {
           "path": "api/openapi.yaml",
@@ -89,11 +89,11 @@
         },
         {
           "path": "internal/credprotect/observation_merge.go",
-          "sha256": "390af14bf3061364c51ec6bc3f4527a0413ea6a6bdde493eb0762c12413b5fdf"
+          "sha256": "9f31a7f0b6a1ed175b6db51ddb61813773654fc64269b162120ab40f4d41227e"
         },
         {
           "path": "internal/credprotect/observation_origin.go",
-          "sha256": "b88b27d5ff8b1fcb30a2c3ef47e4eee0841d350c1a6c09a46ebe8ee1651ccd2a"
+          "sha256": "15ed05cee2e2be92b57290c8f65f1d641fdef17880ee708fb8718ecc185c386b"
         },
         {
           "path": "internal/credprotect/observation_view.go",
