@@ -54,6 +54,7 @@ them.
 | [Backup and recovery](runbooks/BACKUP_RECOVERY.md) | PostgreSQL backup, restore and disaster recovery |
 | [Secret rotation](runbooks/SECRET_ROTATION.md) | Rotating database, session and encryption keys |
 | [Upgrade procedure](runbooks/UPGRADE_PROCEDURE.md) | Upgrading OpenWatch, with the rollback path |
+| [Kensa remediation store](runbooks/KENSA_REMEDIATION_STORE.md) | Clearing a held host, the pre-upgrade store check, and the downgrade cost |
 | [Releasing](runbooks/RELEASING.md) | The gated pre-release process and signing-key setup |
 
 ## Incident response runbooks

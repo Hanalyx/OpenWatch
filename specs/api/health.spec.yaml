@@ -1,7 +1,7 @@
 spec:
   id: api-health
   title: HTTP health endpoint
-  version: "1.0.0"
+  version: "1.1.0"
   status: approved
   tier: 3
 
@@ -13,7 +13,13 @@ spec:
       cheap (one DB ping with short timeout), high-frequency-friendly.
       Returns 200 with {status, db_connected, version} when healthy; 503
       with the canonical error envelope when the service cannot serve
-      traffic.
+      traffic. v1.1.0 - when the service serves but remediation cannot run
+      because Kensa's remediation service did not start at boot (its
+      remediation store would not open, or its engine could not start), it
+      returns 200 with status "degraded": scans, reads and the UI still
+      work, so a probe keeps the service in rotation, and an operator can
+      see the fault. The cause is logged at boot, never put in this
+      anonymous body.
     related_specs:
       - system-correlation
       - system-http-server
@@ -31,7 +37,7 @@ spec:
         - Canonical error envelope on degraded
       excludes:
         - Authentication (anonymous by design)
-        - Deep dependency checks (DB only for Stage 0)
+        - Deep dependency checks (DB only, plus the boot-time remediation availability of v1.1.0)
 
   constraints:
     - id: C-01
@@ -95,3 +101,34 @@ spec:
         The endpoint MUST NOT emit an audit event per request (high-volume
         probe traffic would drown the signal); reads are not audit-emitting.
       priority: high
+
+    - id: AC-07
+      description: >
+        v1.1.0 - When Kensa's remediation service did not start at boot,
+        GET /api/v1/health returns 200 with status "degraded", db_connected
+        true and a non-empty version. serve records the stable code
+        (Server.WithRemediationUnavailable with
+        RemediationWiring.ServiceUnavailableCode): kensa_store_unavailable or
+        engine_unavailable. A missing rule corpus or an unusable evidence key
+        records nothing, and a wired composition is healthy (AC-02). The body
+        carries no cause: not Kensa's text, not the store path, not the code.
+      priority: high
+      references_constraints: [C-01, C-02]
+      inputs:
+        server: a test API server on the package's test database
+        request: GET /api/v1/health with no auth headers
+        cases:
+          nothing_recorded: {remediation_unavailable: ""}
+          store: {remediation_unavailable: kensa_store_unavailable}
+          engine: {remediation_unavailable: engine_unavailable}
+          cleared: {remediation_unavailable: ""}
+        wiring_codes:
+          function: kensa.RemediationWiring.ServiceUnavailableCode
+          unavailable_codes: [kensa_store_unavailable, engine_unavailable, rule_corpus_unavailable, evidence_key_missing, evidence_key_not_configured, evidence_public_key_missing, ""]
+      expected_output:
+        status_code: 200
+        db_connected: true
+        version: non-empty
+        status: {nothing_recorded: healthy, store: degraded, engine: degraded, cleared: healthy}
+        body_contains_any_of: {values: [the code, "kensa", "remediation.db", "store", "engine"], expected: false}
+        wiring_codes: {kensa_store_unavailable: kensa_store_unavailable, engine_unavailable: engine_unavailable, others: ""}

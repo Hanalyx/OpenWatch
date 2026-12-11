@@ -1,7 +1,7 @@
 spec:
   id: system-notifications
   title: Notification channels — encrypted store + SSRF-guarded delivery
-  version: "1.11.0"
+  version: "1.12.0"
   status: approved
   tier: 2
 
@@ -356,3 +356,25 @@ spec:
         v1.11.0 - With a valid API token, GET /notifications/feed, POST /notifications/feed:read-all and POST /notifications/feed/{id}:read on the owner's item each answer 403 auth.api_token_not_allowed, no feed item is returned, and the owner's item stays unread.
       priority: high
       references_constraints: [C-10]
+    - id: AC-25
+      description: >-
+        v1.12.0 - GovernanceProjector.RemediationFailed takes the failure's
+        reason and the notification body carries it: the fixed guidance, then
+        "Reason: " and the reason, presented and never parsed. An empty
+        reason leaves the guidance alone. A reason longer than 1000 runes is
+        cut to its first 1000 runes followed by "...". The row is the same
+        remediation_failed row per host and rule, so a repeat replaces the
+        body.
+      priority: high
+      references_constraints: [C-08]
+      inputs:
+        function: GovernanceProjector.RemediationFailed(ctx, host, rule, "execute", "failed", reason), read back from the ops_lead recipient's feed by group_key
+        guidance: "An automated fix did not complete successfully. Review the host and re-run or remediate manually."
+        route: "host web-07 holds unfinished transaction 0193a5c2-0000-7000-8000-000000000359: run `kensa recover --host web-07` to finish it before new work"
+        cases:
+          held_host_route: {rule: rule.audit-sudo-log, reason: $route, expected_body: "$guidance Reason: $route"}
+          no_reason: {rule: rule.auditd-enabled, reason: "", expected_body: $guidance}
+          overlong_reason: {rule: rule.sshd-banner, reason: "1200 x characters", expected_body: "$guidance Reason: followed by 1000 x characters and ..."}
+      expected_output:
+        notification_received_by_ops_lead: true
+        body: $expected_body

@@ -37,7 +37,9 @@ spec:
   # AC-04, AC-25, AC-26, AC-28). AC-26 then compared /srv and the fixture's
   # service directory before and after each refusal, with checks that an
   # unexpected k.key, pub/ or mode change is reported (owner, 2026-12-05).
-  version: "1.0.0"
+  # 1.1.0 (OW-114, 2026-12-10): C-04 adds kensa_store_unavailable, a Kensa
+  # remediation store that will not open; C-05 is unchanged.
+  version: "1.1.0"
   status: draft
   tier: 1
 
@@ -167,8 +169,10 @@ spec:
         it, but OpenWatch keeps only the plan closure, and planning signs no
         evidence. The operator's KENSA_SIGNING_KEY is restored after that
         composition. Other setup failures map to the stable codes
-        rule_corpus_unavailable and engine_unavailable; raw dependency error
-        text appears only in logs.
+        rule_corpus_unavailable, engine_unavailable and, since 1.1.0 (OW-114),
+        kensa_store_unavailable for a Kensa remediation store that will not
+        open (api-remediation AC-28); raw dependency error text appears only
+        in logs.
       type: technical
       enforcement: error
     - id: C-05

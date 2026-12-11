@@ -1,7 +1,7 @@
 spec:
   id: api-remediation
   title: Remediation governance - request/approve lifecycle, projected lift, and queued single-rule execute/rollback (OpenWatch Core, free)
-  version: "1.10.0"
+  version: "1.11.0"
   status: approved
   tier: 1
 
@@ -130,16 +130,22 @@ spec:
         changed. Every Kensa TransactionStatus maps to exactly one request
         status: committed->executed, staged->staged, rolled_back->reverted,
         recovered->reverted, partially_applied->partially_applied,
-        rollback_failed->partially_applied, errored->failed. v1.9.0 - refused
-        (Kensa v0.14.0 on, KN-OW-014: the engine declined at its first step,
-        e.g. the audit-rule duplicate-action guard) maps to not_applied when
-        HostUnchanged is true and to partially_applied when it is false.
-        HostUnchanged drives severity for refused alone: OpenWatch never
-        synthesizes a refused transaction, and Kensa's contract requires
-        HostUnchanged=true on one, so false is a contradiction from the engine
-        and escalates. For every other status HostUnchanged is evidence only,
-        because OpenWatch synthesizes errored transactions with it unset.
-        not_applied is never rollback-eligible. staged means the persist
+        rollback_failed->partially_applied. v1.9.0 - refused (Kensa v0.14.0
+        on, KN-OW-014: the engine declined at its first step, e.g. the
+        audit-rule duplicate-action guard) maps to not_applied when
+        HostUnchanged is true and to partially_applied when it is false;
+        Kensa's contract requires HostUnchanged=true on refused, so false is a
+        contradiction from the engine and escalates. v1.11.0 - errored maps to
+        failed when HostUnchanged is true and to partially_applied when it is
+        false, with a reason that tells the operator to inspect the host and
+        carries Kensa's error text. Kensa defines false as "not provably
+        unchanged" and sets true on every errored path it can prove harmless
+        (KN-359, Kensa 4623e651; also v0.12.0), and OpenWatch never
+        synthesizes an errored or refused transaction, so the value is always
+        Kensa's own. The earlier rule that HostUnchanged was evidence only for
+        errored rested on errored transactions arriving with it unset, which
+        does not happen. For every other status HostUnchanged is evidence
+        only. not_applied is never rollback-eligible. staged means the persist
         layer was written but the runtime has NOT converged: the host IS
         mutated, so the rule MUST NOT be flipped to pass in host_rule_state,
         and rollback MUST remain reachable. reverted means Kensa auto-restored
@@ -432,10 +438,11 @@ spec:
         status, marks it recognized, reports HostMutated as listed, and
         phaseResult journals the matching phase_result rather than the
         skipped catch-all. rolled_back and recovered (Kensa restored pre-state,
-        host untouched) are reverted, never failed. errored is failed whatever
-        HostUnchanged says. rollback_failed is partially_applied. v1.9.0 - the
-        refusal case moved to AC-19 and AC-20, because Kensa now reports it as
-        its own status.
+        host untouched) are reverted, never failed. errored with
+        HostUnchanged=true is failed. rollback_failed is partially_applied.
+        v1.9.0 - the refusal case moved to AC-19 and AC-20, because Kensa now
+        reports it as its own status. v1.11.0 - errored with
+        HostUnchanged=false is no longer failed and moved to AC-25.
       priority: critical
       references_constraints: [C-09]
       inputs:
@@ -447,7 +454,6 @@ spec:
           recovered: {status: recovered, host_unchanged: true, expected_status: reverted, expected_phase_result: reverted, expected_host_mutated: false}
           partially_applied: {status: partially_applied, host_unchanged: false, expected_status: partially_applied, expected_phase_result: partially_applied, expected_host_mutated: true}
           errored_host_unchanged: {status: errored, host_unchanged: true, expected_status: failed, expected_phase_result: skipped, expected_host_mutated: false}
-          errored_host_unchanged_unset: {status: errored, host_unchanged: false, expected_status: failed, expected_phase_result: skipped, expected_host_mutated: false}
           rollback_failed: {status: rollback_failed, host_unchanged: false, expected_status: partially_applied, expected_phase_result: partially_applied, expected_host_mutated: true}
       expected_output:
         recognized: true
@@ -886,3 +892,273 @@ spec:
             fault: server
             retryable: true
             human_message: planning timed out reaching the host, so its current state is unknown
+    - id: AC-25
+      description: >
+        v1.11.0 - errored with HostUnchanged=false is partially_applied. Kensa
+        defines false as "not provably unchanged" and reports it on errored
+        when the engine may have changed the host before failing, for example
+        a signing failure after apply. OutcomeOf marks it recognized and maps
+        it to partially_applied, a possible host mutation that is not
+        rollback-eligible; phaseResult journals partially_applied; and the
+        roll-up leads with the instruction to inspect the host, then appends
+        Kensa's error text when there is one. Through the worker, a real Kensa
+        result of that shape passes the production mapping (mapTxns, then
+        mapExecTxns), RecordExecution and finishExecute: the request ends
+        partially_applied with that reason as its review note, exactly one
+        remediation-failure notification is raised, no rule is flipped, and no
+        reversible transaction is offered for rollback.
+      priority: critical
+      references_constraints: [C-09]
+      inputs:
+        inspect_copy: "Remediation did not complete, and Kensa could not confirm the host was left unchanged. Inspect this host."
+        kensa_text: "audit-sudo-log: signer: key unavailable"
+        cases:
+          no_steps_with_error:
+            function: remediation.OutcomeOf, Status.HostMutated, Status.RollbackEligible, remediation.phaseResult and remediation.rollUpOutcome
+            transaction: {status: errored, host_unchanged: false, err: $kensa_text, steps: none}
+            expected_reason: "$inspect_copy Kensa reported: $kensa_text"
+          steps_with_error:
+            function: the same five
+            transaction: {status: errored, host_unchanged: false, err: $kensa_text, mechanism: file_content, steps: [{index: 0, mechanism: file_content, success: true}]}
+            expected_reason: "$inspect_copy Kensa reported: $kensa_text"
+          no_error_text:
+            function: the same five
+            transaction: {status: errored, host_unchanged: false, err: ""}
+            expected_reason: $inspect_copy
+          worker:
+            function: RemediationWorker.ProcessJob on one HMAC-signed execute job for an approved request on rule audit-sudo-log
+            executor: Kensa remediate stubbed to return kensa.NewRemediationRunResult over one kensaapi.TransactionResult with Status errored, HostUnchanged false, no steps and Error $kensa_text
+            governance_notifier: a recorder of RemediationFailed calls
+            expected_reason: "$inspect_copy Kensa reported: $kensa_text"
+      expected_output:
+        recognized: true
+        request_status: partially_applied
+        host_mutated: true
+        rollback_eligible: false
+        phase_result: partially_applied
+        roll_up_status: partially_applied
+        roll_up_reason: $expected_reason
+        worker:
+          request_status: partially_applied
+          review_note: $expected_reason
+          failure_notifications: [{action: execute, final_status: failed, host: the request's host, rule: audit-sudo-log}]
+          host_rule_state_row_for_rule: absent
+          first_reversible_txn: none
+          job_status: completed
+    - id: AC-26
+      description: >
+        v1.11.0 - a success that carries an Error is still a success. Kensa
+        can commit or stage a change and report an issue beside it. The
+        roll-up keeps the success copy for executed or staged and appends
+        Kensa's text after it, rather than replacing the copy with the text;
+        without an Error the success copy stands alone. Through the worker, a
+        real Kensa result committed with an Error ends executed, flips the
+        rule to pass, carries both texts in the review note, and raises no
+        failure notification.
+      priority: high
+      references_constraints: [C-09]
+      inputs:
+        notice: "deadman: the timer record could not be cleared"
+        cases:
+          committed:
+            function: remediation.rollUpOutcome
+            transaction: {status: committed, err: $notice}
+            expected_status: executed
+            expected_reason: "Fix applied and validated on the host. Kensa reported: $notice"
+          staged:
+            function: remediation.rollUpOutcome
+            transaction: {status: staged, err: $notice}
+            expected_status: staged
+            expected_reason: "Change written and staged. It takes effect after the host reboots; a re-scan reports this rule as still failing until then. You can roll it back. Kensa reported: $notice"
+          committed_without_error:
+            function: remediation.rollUpOutcome
+            transaction: {status: committed, err: ""}
+            expected_status: executed
+            expected_reason: "Fix applied and validated on the host."
+          worker:
+            function: RemediationWorker.ProcessJob on one HMAC-signed execute job for an approved request on rule auditd-enabled
+            executor: Kensa remediate stubbed to return kensa.NewRemediationRunResult over one kensaapi.TransactionResult with Status committed, CommittedAt set and Error $notice
+            governance_notifier: a recorder of RemediationFailed calls
+            expected_status: executed
+            expected_reason: "Fix applied and validated on the host. Kensa reported: $notice"
+      expected_output:
+        roll_up_status: $expected_status
+        roll_up_reason: $expected_reason
+        worker:
+          request_status: executed
+          review_note: $expected_reason
+          host_rule_state_for_rule: pass
+          failure_notifications: []
+    - id: AC-27
+      description: >
+        v1.11.0 - the remediation-failure notification carries a fixed reason
+        per outcome, never Kensa's or the engine's own text, which can name
+        host paths and internals and would reach every remediation:execute
+        holder's bell. An execute that ends partially_applied gets "$exec_partial";
+        any other failed execute gets "$exec_failed"; an execute refused
+        because remediation is unavailable gets "Remediation did not start: ",
+        the refusal code's fixed notice (kensa.UnavailableNotice), and ". No
+        host change was made.". A rollback that did not restore gets
+        "$rollback_partial" when it restored only part of the host and
+        "$rollback_failed" otherwise; a rollback refused because remediation
+        is unavailable (system-kensa-evidence-key C-06) gets "rollback did
+        not start: " and the code's fixed notice. A refusal's message
+        (system-kensa-evidence-key C-05) can name the server's key path, key
+        ID or public key directory, so the notice names none of them, and
+        every refusal code has its own notice. Kensa's text and the full
+        refusal message stay where they are read on purpose: the request's
+        review note for an execute (AC-25, the held-host route; C-05) and
+        the job's last_error for a rollback. Checked with a sentinel in the engine error and the
+        result's Err, read back from the stored notification row. One
+        notification per attempt; repeats are not suppressed (Kensa A1 or
+        A2 first).
+      priority: high
+      references_constraints: [C-08, C-09]
+      inputs:
+        function: RemediationWorker.ProcessJob, notifying through notifyfeed.GovernanceProjector to a remediation:execute holder, or a recorder of GovernanceNotifier.RemediationFailed calls
+        exec_failed: "Remediation did not complete. Open the request for the reason."
+        exec_partial: "Remediation did not complete, and the host may have been changed. Inspect this host and open the request for the reason."
+        rollback_failed: "rollback did not restore the host. The request stays executed; the job's error has the reason."
+        rollback_partial: "rollback restored the host only in part. Inspect this host. The request stays executed; the job's error has the reason."
+        sentinel: "SENTINEL-kensa-internal-/etc/x"
+        key_path: "/srv/SENTINEL-server-key-dir/evidence.key"
+        stable_message: "the Kensa remediation store could not be opened on this server; see docs/runbooks/KENSA_REMEDIATION_STORE.md"
+        route_text: "host web-07 holds unfinished transaction 0193a5c2-0000-7000-8000-000000000359: run `kensa recover --host web-07` to finish it before new work"
+        kensa_text: "audit-sudo-log: signer: key unavailable"
+        restore_detail: "restore of /etc/audit/rules.d/50-sudo.rules failed: permission denied"
+        cases:
+          execute_held_host:
+            kensa_result: {status: errored, host_unchanged: true, error: $sentinel}
+            expected_reason: $exec_failed
+          execute_unconfirmed_host:
+            kensa_result: {status: errored, host_unchanged: false, error: $sentinel}
+            expected_reason: $exec_partial
+          execute_engine_error:
+            remediate_error: $sentinel
+            expected_reason: $exec_failed
+          execute_did_not_start:
+            executor: remediation unavailable with code kensa_store_unavailable and message "$stable_message $sentinel"
+            expected_reason: "Remediation did not start: $stable_message. No host change was made."
+          rollback_did_not_start:
+            executor: remediation unavailable with code kensa_store_unavailable and message "$stable_message $sentinel"
+            expected_reason: "rollback did not start: $stable_message"
+          execute_key_missing:
+            executor: remediation unavailable with code evidence_key_missing and the EvidenceKeyError message for $key_path
+            expected_reason: "Remediation did not start: the Kensa evidence signing key does not exist. No host change was made."
+            review_note: "Remediation did not start: the Kensa evidence signing key $key_path does not exist. No host change was made."
+          rollback_key_missing:
+            executor: remediation unavailable with code evidence_key_missing and the EvidenceKeyError message for $key_path
+            expected_reason: "rollback did not start: the Kensa evidence signing key does not exist"
+            job_last_error: "rollback did not start: the Kensa evidence signing key $key_path does not exist"
+          every_refusal_code:
+            function: kensa.UnavailableNotice(code) for each evidence-key, rule-corpus, engine and store code
+            expected: its own fixed text, distinct per code, naming no path, key ID or directory; an unknown code gets "remediation is unavailable on this server"
+          rollback_failed_with_detail:
+            rollback_result: {status: failed, err: $sentinel}
+            expected_reason: $rollback_failed
+            job_last_error_contains: $sentinel
+          rollback_partially_restored:
+            rollback_result: {status: partially_restored, err: $sentinel}
+            expected_reason: $rollback_partial
+            job_last_error_contains: $sentinel
+          rollback_engine_error:
+            rollback_error: $sentinel
+            expected_reason: $rollback_failed
+          held_host_review_note:
+            kensa_result: {status: errored, host_unchanged: true, error: $route_text}
+            expected_reason: $exec_failed
+            review_note: $route_text
+          unconfirmed_review_note:
+            kensa_result: {status: errored, host_unchanged: false, error: $kensa_text}
+            expected_reason: $exec_partial
+            review_note: "Remediation did not complete, and Kensa could not confirm the host was left unchanged. Inspect this host. Kensa reported: $kensa_text"
+          rollback_job_error:
+            rollback_result: {status: failed, err: $restore_detail}
+            expected_reason: $rollback_failed
+            job_last_error: "rollback did not restore: failed: $restore_detail"
+      expected_output:
+        notifications: 1
+        notification_body: "An automated fix did not complete successfully. Review the host and re-run or remediate manually. Reason: $expected_reason"
+        notification_contains_sentinel: false
+        notification_contains_key_path: false
+    - id: AC-28
+      description: >
+        v1.11.0 - a Kensa remediation store that will not open refuses
+        remediation with its own stable code, kensa_store_unavailable, and a
+        fixed message that names the runbook, never Kensa's text. When the
+        rule corpus loads and the evidence key is usable but Kensa reports
+        that its store would not open (its "kensa: open store: " wrap),
+        NewProductionRemediation wires no apply, rollback or plan closure,
+        sets UnavailableCode kensa_store_unavailable with the fixed message,
+        keeps Kensa's text and the store path in UnavailableDetail, and gives
+        the plan preview engine_unavailable (planning composes the same
+        service). Classification happens in composeFailure alone, on the
+        error exactly as pkg/kensa returns it (pkg/kensa/kensa.go:257 in
+        v0.12.0), until Kensa exports a typed store-open error (KN-OW-209).
+        The failed open leaves the store byte-identical, with its
+        mode and nothing new beside it (no -wal, -shm or lock file). Any
+        other compose failure stays engine_unavailable. At
+        boot, applyRemediationWiring logs one ERROR with the code and Kensa's
+        text in its detail; the refusal Remediate and Rollback return carries
+        only the code and the fixed message. Through the worker, an execute
+        fails before any host contact through system-kensa-evidence-key C-05:
+        the review note and the failure notification read "Remediation did
+        not start: $message. No host change was made.", no journal row is
+        written, the job completes and the audit event carries the code.
+        The Kensa v0.12.0 schema-3 store holding an orphan recover_journal
+        row, which Kensa v0.14.0 refuses to migrate, replaces the
+        corrupt-file fixture when OW-98 moves go.mod to v0.14.0.
+      priority: critical
+      references_constraints: [C-08]
+      inputs:
+        message: "the Kensa remediation store could not be opened on this server; see docs/runbooks/KENSA_REMEDIATION_STORE.md"
+        cases:
+          boot_positive_control:
+            function: kensa.NewProductionRemediation with a usable evidence key
+            rules_dir: internal/kensa/testdata/evidencekey (one rule)
+            store: a fresh path in an empty temp dir
+          boot_store_will_not_open:
+            function: kensa.NewProductionRemediation with a usable evidence key
+            rules_dir: internal/kensa/testdata/evidencekey (one rule)
+            store: a file of 1216 bytes, "not a sqlite store " repeated 64 times
+          classification:
+            function: kensa.composeFailure
+            store_errors: ["kensa: open store: store: migrate: file is not a database", "kensa: open store: store: ensure parent dir /x: permission denied"]
+            engine_errors: ["kensa: new: engine option rejected", "kensa: KENSA_SIGNING_KEY=/k: bad key", "wrapped: kensa: open store: x", "kensa: open store"]
+          boot_log:
+            function: applyRemediationWiring, then Executor.Remediate and Executor.Rollback
+            wiring: {code: kensa_store_unavailable, message: $message, detail: "open Kensa remediation store /var/lib/openwatch/kensa/remediation.db: kensa: open store: store: migrate: file is not a database"}
+          worker:
+            function: RemediationWorker.ProcessJob on one HMAC-signed execute job for an approved request on rule audit-sudo-log
+            executor: remediation unavailable with code kensa_store_unavailable and $message, over a remediate seam that counts host contacts
+            governance_notifier: a recorder of RemediationFailed calls
+      expected_output:
+        boot_positive_control: {code: "", remediate: wired, rollback: wired, plan: wired}
+        boot_store_will_not_open:
+          remediate: nil
+          rollback: nil
+          plan: nil
+          code: kensa_store_unavailable
+          message: $message
+          plan_code: engine_unavailable
+          detail_contains: ["kensa: open store:", the store path]
+          message_contains_any_of: {values: ["kensa:", "open store", the store path, "database"], expected: false}
+          store_file_byte_identical: true
+          store_mode: "0600"
+          store_dir_entries: [remediation.db]
+        classification: {store_errors: kensa_store_unavailable, engine_errors: engine_unavailable, plan_code: engine_unavailable, detail_contains: the error text}
+        boot_log:
+          log_lines: 1
+          level: ERROR
+          code: kensa_store_unavailable
+          detail_contains: "kensa: open store: store: migrate: file is not a database"
+          refusal: {code: kensa_store_unavailable, message: $message}
+          refusal_text_contains_any_of: {values: ["open store", "remediation.db"], expected: false}
+        worker:
+          host_contacts: 0
+          request_status: failed
+          review_note: "Remediation did not start: $message. No host change was made."
+          notification_reason: the review note
+          journal_rows: 0
+          job_status: completed
+          audit: {code: remediation.executed, outcome: failed, reason_code: kensa_store_unavailable}

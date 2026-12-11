@@ -195,6 +195,19 @@ type RemediationWiring struct {
 	PlanUnavailableCode string
 }
 
+// ServiceUnavailableCode is UnavailableCode when Kensa's remediation service
+// itself did not start (its store would not open, or its engine could not
+// start), and "" otherwise. serve reports degraded readiness for it
+// (api-health AC-07); a missing rule corpus or an unusable evidence key
+// keeps its own refusal without it.
+func (w RemediationWiring) ServiceUnavailableCode() string {
+	switch w.UnavailableCode {
+	case KensaStoreUnavailable, EngineUnavailable:
+		return w.UnavailableCode
+	}
+	return ""
+}
+
 // NewProductionRemediation composes the apply-enabled Kensa service for
 // remediation, rollback and plan preview.
 //
@@ -224,12 +237,6 @@ func NewProductionRemediation(ctx context.Context, deps RemediateFuncDeps, keyFi
 		// control-channel-sensitive (apply) operations.
 		Apply: true,
 	}
-	engineDown := func(err error) RemediationWiring {
-		return RemediationWiring{
-			UnavailableCode: EngineUnavailable, UnavailableMessage: EngineUnavailableMessage,
-			UnavailableDetail: "compose remediation service: " + err.Error(), PlanUnavailableCode: EngineUnavailable,
-		}
-	}
 
 	var svc *pkgkensa.Service
 	var composeErr error
@@ -251,11 +258,11 @@ func NewProductionRemediation(ctx context.Context, deps RemediateFuncDeps, keyFi
 		}
 	}
 	if composeErr != nil {
-		return engineDown(composeErr)
+		return composeFailure(composeErr, deps.StorePath)
 	}
 	var kerr *EvidenceKeyError
 	if !errors.As(err, &kerr) {
-		return engineDown(err)
+		return composeFailure(err, deps.StorePath)
 	}
 	out := RemediationWiring{UnavailableCode: kerr.Code, UnavailableMessage: kerr.Message(), UnavailableDetail: kerr.Detail}
 	// Preview only: a read-only composition for the plan closure. With
@@ -273,6 +280,42 @@ func NewProductionRemediation(ctx context.Context, deps RemediateFuncDeps, keyFi
 	}
 	out.Plan = makePlan(deps, corpus, preview)
 	return out
+}
+
+// kensaStoreOpenPrefix is how Kensa's pkg/kensa wraps every failure to
+// open its remediation store: github.com/Hanalyx/kensa v0.12.0
+// pkg/kensa/kensa.go:257, in defaultService,
+// `return nil, fmt.Errorf("kensa: open store: %w", err)`, the same text
+// from v0.1.1 through v0.13.0. Kensa's store package is internal and
+// returns no typed error, so this wrap is the only signal OpenWatch can
+// read. A Kensa that rewords it fails
+// TestNewProductionRemediation_StoreThatWillNotOpen; at run time such a
+// failure falls back to engine_unavailable, still a stable code. Switch to
+// errors.Is once Kensa exports a typed store-open error (features/KN-OW-209).
+const kensaStoreOpenPrefix = "kensa: open store: "
+
+// composeFailure is the wiring for a Kensa service that could not be
+// composed. It is the only place a store failure is classified, on err
+// exactly as pkg/kensa returned it: OpenWatch adds no wrapping before this
+// call, and an error OpenWatch wrapped does not match the prefix, so it
+// stays the engine's. A store that will not open gets
+// kensa_store_unavailable, whose fixed message names the runbook; anything
+// else is an engine that could not start. Either way Kensa's text goes only
+// to UnavailableDetail, which the boot log reads (api-remediation AC-28,
+// system-kensa-evidence-key C-04). Planning composes the same service, so
+// the preview reports the engine in both cases.
+func composeFailure(err error, storePath string) RemediationWiring {
+	if strings.HasPrefix(err.Error(), kensaStoreOpenPrefix) {
+		return RemediationWiring{
+			UnavailableCode: KensaStoreUnavailable, UnavailableMessage: KensaStoreUnavailableMessage,
+			UnavailableDetail:   "open Kensa remediation store " + storePath + ": " + err.Error(),
+			PlanUnavailableCode: EngineUnavailable,
+		}
+	}
+	return RemediationWiring{
+		UnavailableCode: EngineUnavailable, UnavailableMessage: EngineUnavailableMessage,
+		UnavailableDetail: "compose remediation service: " + err.Error(), PlanUnavailableCode: EngineUnavailable,
+	}
 }
 
 func makeRemediate(deps RemediateFuncDeps, corpus *corpusCache, svc remediateService) RemediateFunc {
@@ -293,13 +336,23 @@ func makeRemediate(deps RemediateFuncDeps, corpus *corpusCache, svc remediateSer
 			}
 			return nil, classifyScanError(err), err
 		}
-		return &RemediationRunResult{
-			HostID:       hostID,
-			RuleID:       ruleID,
-			Transactions: mapTxns(res.Transactions),
-			StartedAt:    started,
-			CompletedAt:  time.Now().UTC(),
-		}, "", nil
+		return NewRemediationRunResult(hostID, ruleID, started, time.Now().UTC(), res), "", nil
+	}
+}
+
+// NewRemediationRunResult converts one Kensa remediation result into the
+// OpenWatch run shape, through the same mapTxns the production closure uses.
+// It is exported so a caller outside this package, the worker's tests above
+// all, can drive a real kensaapi result down the production path instead of
+// hand-building the already-mapped shape and skipping the mapping under test.
+func NewRemediationRunResult(hostID uuid.UUID, ruleID string, started, completed time.Time,
+	res *kensaapi.RemediationResult) *RemediationRunResult {
+	return &RemediationRunResult{
+		HostID:       hostID,
+		RuleID:       ruleID,
+		Transactions: mapTxns(res.Transactions),
+		StartedAt:    started,
+		CompletedAt:  completed,
 	}
 }
 

@@ -1,7 +1,7 @@
 spec:
   id: release-package-build
   title: Native RPM and DEB packaging
-  version: "1.9.0"
+  version: "1.10.0"
   status: approved
   tier: 2
 
@@ -269,6 +269,25 @@ spec:
       type: security
       enforcement: error
 
+    - id: C-20
+      description: >
+        v1.10.0 - packaging/common/openwatch.service MUST set TimeoutStopSec
+        to 30min. On stop, openwatch stops claiming jobs and waits for the
+        running ones, and a remediation job's context is not canceled, so
+        the wait is the rest of its Kensa transaction. The longest corpus
+        remediations run a full filesystem walk or hash (aide --init, find
+        /) or a package transaction, minutes to tens of minutes; systemd's
+        default 90s would SIGKILL one mid-apply and leave an interrupted
+        transaction in Kensa's store, which holds the host and which Kensa
+        v0.14.0 refuses to migrate. Kensa's post-cancel tail (55 + 30 x N
+        seconds, plus 5 with a deadman; 270 s for the widest corpus rule,
+        N = 7) is smaller and applies only if openwatch cancels, which it
+        does not. The bound stays finite because Kensa has no per-command
+        timeout. KillMode stays control-group. The figure is an estimate to
+        replace with Kensa's release-fleet measurements when they arrive.
+      type: technical
+      enforcement: error
+
   acceptance_criteria:
     - id: AC-01
       description: scripts/build-rpm.sh produces a single .rpm file under app/dist/ on a system with rpmbuild installed.
@@ -487,3 +506,17 @@ spec:
         RPM, a missing RPM, an absent KEYS and GPG_PASSPHRASE unset.
       priority: critical
       references_constraints: [C-19]
+    - id: AC-31
+      description: >
+        v1.10.0 - Source-inspection of packaging/common/openwatch.service:
+        TimeoutStopSec is set exactly once, to 30min, and KillMode is not
+        none or process.
+      priority: high
+      references_constraints: [C-20]
+      inputs:
+        unit: packaging/common/openwatch.service
+        patterns: {timeout: "^TimeoutStopSec=(\\S+)$", kill_mode: "^KillMode=(none|process)$"}
+      expected_output:
+        timeout_stop_sec_lines: 1
+        timeout_stop_sec: 30min
+        kill_mode_none_or_process: false

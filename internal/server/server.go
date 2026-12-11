@@ -168,6 +168,17 @@ func (s *Server) WithRemediationPlanUnavailable(code string) *Server {
 	return s
 }
 
+// WithRemediationUnavailable records that Kensa's remediation service did
+// not start at boot, as its stable code (kensa.KensaStoreUnavailable or
+// kensa.EngineUnavailable; see kensa.RemediationWiring.ServiceUnavailableCode).
+// The health probe then reports degraded readiness. "" means remediation is
+// wired, or refused for a reason that is not the service (a missing rule
+// corpus, an unusable evidence key). Spec api-health AC-07.
+func (s *Server) WithRemediationUnavailable(code string) *Server {
+	s.handlers.remediationUnavailable = code
+	return s
+}
+
 // WithGroups threads the host group service (sites + OS categories)
 // into the API handlers so /api/v1/groups and its sub-routes are
 // routable. Nil makes the group endpoints 503. Spec api-groups.
