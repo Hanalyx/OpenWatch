@@ -59,6 +59,36 @@ func seedNativeRollbackRecord(t *testing.T, c *Coordinator, op *Operation, id uu
 }
 func preparedRollback(t *testing.T, prepare bool, staged ...bool) (*storeFixture, *Coordinator, *Operation, Claim, *sql.DB) {
 	t.Helper()
+	f, c, txn := appliedRollbackTarget(t, documentVersion, len(staged) > 0 && staged[0])
+	_, e := f.store.Enqueue(f.ctx, EnqueueRequest{RequestID: f.request, TargetTxnID: txn, Kind: mutationjob.Rollback, Actor: audit.SystemActor()})
+	if e != nil {
+		t.Fatal(e)
+	}
+	c.state.selectVariant = func(*Operation) (*kensaapi.Rule, error) { return &kensaapi.Rule{ID: "mutation-fixture"}, nil }
+	if prepare {
+		c.state.prepare = prepareNative
+	} else {
+		c.state.prepare = func(*Operation) error { return nil }
+	}
+	claim, budget := f.claimPending(t)
+	op, e := c.Prepare(f.ctx, claim, budget)
+	if e != nil {
+		t.Fatal(e)
+	}
+	t.Cleanup(func() { _ = op.Close() })
+	db, e := sql.Open("sqlite", c.state.deps.NativeStorePath)
+	if e != nil {
+		t.Fatal(e)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	return f, c, op, claim, db
+}
+
+// appliedRollbackTarget finalizes an apply whose one committed transaction
+// is retained natively, and returns its recovery handle. Receipts are
+// written at the given document version.
+func appliedRollbackTarget(t *testing.T, version int, staged bool) (*storeFixture, *Coordinator, uuid.UUID) {
+	t.Helper()
 	f, c, source, sourceClaim, _ := networkMutation(t, func(s gossh.Session) {
 		if s.RawCommand() == "cat /etc/os-release" {
 			_, _ = fmt.Fprintln(s, "fixture-os")
@@ -67,9 +97,10 @@ func preparedRollback(t *testing.T, prepare bool, staged ...bool) (*storeFixture
 		}
 		_ = s.Exit(0)
 	})
+	f.store.state.documentVersion = version
 	txn := uuid.New()
 	result := seedNativeRollbackRecord(t, c, source, txn)
-	if len(staged) > 0 && staged[0] {
+	if staged {
 		result.Status = "staged"
 	}
 	c.state.run = func(ctx context.Context, o *Operation) (*mutationresult.ApplyResult, *mutationresult.RollbackResult, error) {
@@ -102,28 +133,7 @@ func preparedRollback(t *testing.T, prepare bool, staged ...bool) (*storeFixture
 		t.Fatal(e)
 	}
 	_ = source.Close()
-	_, e = f.store.Enqueue(f.ctx, EnqueueRequest{RequestID: f.request, TargetTxnID: txn, Kind: mutationjob.Rollback, Actor: audit.SystemActor()})
-	if e != nil {
-		t.Fatal(e)
-	}
-	c.state.selectVariant = func(*Operation) (*kensaapi.Rule, error) { return &kensaapi.Rule{ID: "mutation-fixture"}, nil }
-	if prepare {
-		c.state.prepare = prepareNative
-	} else {
-		c.state.prepare = func(*Operation) error { return nil }
-	}
-	claim, budget := f.claimPending(t)
-	op, e := c.Prepare(f.ctx, claim, budget)
-	if e != nil {
-		t.Fatal(e)
-	}
-	t.Cleanup(func() { _ = op.Close() })
-	db, e := sql.Open("sqlite", c.state.deps.NativeStorePath)
-	if e != nil {
-		t.Fatal(e)
-	}
-	t.Cleanup(func() { _ = db.Close() })
-	return f, c, op, claim, db
+	return f, c, txn
 }
 
 // @spec api-remediation

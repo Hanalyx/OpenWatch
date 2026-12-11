@@ -95,6 +95,10 @@ type EnqueueRequest struct {
 type EnqueueResult struct {
 	ActionID, JobID uuid.UUID
 	Existing        bool
+	// Attempt is the action's attempt number for its handle: always 1 for an
+	// apply, and more than 1 for a rollback repeated after attempts that did
+	// not start.
+	Attempt int
 }
 type verifiedState struct {
 	store       *storeState
@@ -208,7 +212,7 @@ func (s *Store) enqueue(ctx context.Context, r EnqueueRequest) (EnqueueResult, b
 	}
 	// A nonlocking lookup determines the existing queue prefix. Recheck under locks.
 	var existingAction, existingJob uuid.UUID
-	lookup := s.state.deps.Pool.QueryRow(ctx, `SELECT id,job_id FROM mutation_actions WHERE request_id=$1 AND kind=$2 AND ($2='apply' OR target_txn_id=$3)`, r.RequestID, r.Kind.String(), candidateTarget).Scan(&existingAction, &existingJob)
+	lookup := s.state.deps.Pool.QueryRow(ctx, `SELECT id,job_id FROM mutation_actions WHERE request_id=$1 AND kind=$2 AND ($2='apply' OR target_txn_id=$3) ORDER BY attempt DESC LIMIT 1`, r.RequestID, r.Kind.String(), candidateTarget).Scan(&existingAction, &existingJob)
 	if lookup != nil && !errors.Is(lookup, pgx.ErrNoRows) {
 		return EnqueueResult{}, false, lookup
 	}
@@ -243,24 +247,43 @@ func (s *Store) enqueue(ctx context.Context, r EnqueueRequest) (EnqueueResult, b
 	var id, job uuid.UUID
 	var actorType string
 	var actorID *uuid.UUID
-	e = tx.QueryRow(ctx, `SELECT id,job_id,actor_type,actor_id FROM mutation_actions WHERE request_id=$1 AND kind=$2 AND ($2='apply' OR target_txn_id=$3) FOR UPDATE`, r.RequestID, r.Kind.String(), r.TargetTxnID).Scan(&id, &job, &actorType, &actorID)
+	attempt := 1
+	e = tx.QueryRow(ctx, `SELECT id,job_id,actor_type,actor_id,attempt FROM mutation_actions WHERE request_id=$1 AND kind=$2 AND ($2='apply' OR target_txn_id=$3) ORDER BY attempt DESC LIMIT 1 FOR UPDATE`, r.RequestID, r.Kind.String(), r.TargetTxnID).Scan(&id, &job, &actorType, &actorID, &attempt)
 	if e == nil {
 		if existingJob == uuid.Nil || job != existingJob {
 			return EnqueueResult{}, true, nil
 		}
-		expected := audit.Actor{Type: actorType}
-		if actorID != nil {
-			expected.ID = actorID.String()
-		}
-		if expected != r.Actor {
-			return EnqueueResult{}, false, ErrTerminalConflict
-		}
-		if e = tx.Commit(ctx); e != nil {
+		var decision string
+		var entered bool
+		e = tx.QueryRow(ctx, "SELECT decision,entry_id IS NOT NULL FROM mutation_receipts WHERE action_id=$1", id).Scan(&decision, &entered)
+		switch {
+		case errors.Is(e, pgx.ErrNoRows):
+			// Still queued or running: the same action answers the request.
+			expected := audit.Actor{Type: actorType}
+			if actorID != nil {
+				expected.ID = actorID.String()
+			}
+			if expected != r.Actor {
+				return EnqueueResult{}, false, ErrTerminalConflict
+			}
+			if e = tx.Commit(ctx); e != nil {
+				return EnqueueResult{}, false, e
+			}
+			return EnqueueResult{ActionID: id, JobID: job, Existing: true, Attempt: attempt}, false, nil
+		case e != nil:
 			return EnqueueResult{}, false, e
+		case r.Kind == mutationjob.Rollback && decision == "not_started" && !entered:
+			// The latest attempt refused before any host contact, and the
+			// database admits a new attempt only when every earlier one did too
+			// (system-kensa-evidence-key C-06). Fall through to a new action.
+			attempt++
+		default:
+			if e = tx.Commit(ctx); e != nil {
+				return EnqueueResult{}, false, e
+			}
+			return EnqueueResult{ActionID: id, JobID: job, Existing: true, Attempt: attempt}, false, nil
 		}
-		return EnqueueResult{id, job, true}, false, nil
-	}
-	if !errors.Is(e, pgx.ErrNoRows) {
+	} else if !errors.Is(e, pgx.ErrNoRows) {
 		return EnqueueResult{}, false, e
 	}
 	if r.Kind == mutationjob.Apply && status != "approved" || r.Kind == mutationjob.Rollback && status != "executed" && status != "staged" {
@@ -299,7 +322,7 @@ func (s *Store) enqueue(ctx context.Context, r EnqueueRequest) (EnqueueResult, b
 		target = r.TargetTxnID
 	}
 	b := s.state.deps.Catalog
-	_, e = tx.Exec(ctx, `INSERT INTO mutation_actions(id,request_id,host_record_id,rule_id,kind,target_txn_id,source_journal_id,job_id,actor_type,actor_id,source_commit,source_pin,engine_pin,engine_version,engine_module_sum,catalog_sha256,variant_id,created_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)`, id, r.RequestID, host, rule, r.Kind.String(), target, journal, job, r.Actor.Type, actor, b.SourceCommit, b.SourcePin, b.EnginePin, b.EngineVersion, b.EngineModuleSum, b.SHA256[:], b.Variant, time.Now().UTC())
+	_, e = tx.Exec(ctx, `INSERT INTO mutation_actions(id,request_id,host_record_id,rule_id,kind,target_txn_id,source_journal_id,job_id,actor_type,actor_id,source_commit,source_pin,engine_pin,engine_version,engine_module_sum,catalog_sha256,variant_id,created_at,attempt) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19)`, id, r.RequestID, host, rule, r.Kind.String(), target, journal, job, r.Actor.Type, actor, b.SourceCommit, b.SourcePin, b.EnginePin, b.EngineVersion, b.EngineModuleSum, b.SHA256[:], b.Variant, time.Now().UTC(), attempt)
 	if e != nil {
 		return EnqueueResult{}, false, e
 	}
@@ -320,7 +343,7 @@ func (s *Store) enqueue(ctx context.Context, r EnqueueRequest) (EnqueueResult, b
 	if e = tx.Commit(ctx); e != nil {
 		return EnqueueResult{}, false, e
 	}
-	return EnqueueResult{id, job, false}, false, nil
+	return EnqueueResult{ActionID: id, JobID: job, Attempt: attempt}, false, nil
 }
 
 func (s *Store) BindClaim(ctx context.Context, j *queue.Job, v VerifiedJob, b *credprotect.MutationBudget) (BeginResult, error) {

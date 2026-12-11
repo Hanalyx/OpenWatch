@@ -125,6 +125,32 @@ BEGIN
 END $$;
 -- +goose StatementEnd
 
+-- A rollback that refused before any host contact may be attempted again
+-- (system-kensa-evidence-key C-06). Each handle keeps a sequence of attempts.
+-- A new attempt is allowed only when every earlier attempt for the handle
+-- ended not_started with no entry, so none of them can have reached the host.
+-- An apply is still attempted once per request.
+ALTER TABLE mutation_actions ADD COLUMN attempt INTEGER NOT NULL DEFAULT 1 CHECK (attempt >= 1);
+ALTER TABLE mutation_actions ADD CONSTRAINT mutation_apply_single_attempt CHECK (kind='rollback' OR attempt=1);
+DROP INDEX mutation_rollback_once;
+CREATE UNIQUE INDEX mutation_rollback_once ON mutation_actions(request_id,target_txn_id,attempt) WHERE kind='rollback';
+
+-- +goose StatementBegin
+CREATE FUNCTION openwatch_mutation_attempt_guard() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+ IF NEW.kind<>'rollback' THEN RETURN NEW; END IF;
+ IF NEW.attempt IS DISTINCT FROM 1+COALESCE((SELECT max(p.attempt) FROM mutation_actions p
+   WHERE p.request_id=NEW.request_id AND p.kind='rollback' AND p.target_txn_id=NEW.target_txn_id),0)
+ THEN RAISE EXCEPTION 'rollback attempt is out of sequence'; END IF;
+ IF EXISTS(SELECT 1 FROM mutation_actions p LEFT JOIN mutation_receipts r ON r.action_id=p.id
+   WHERE p.request_id=NEW.request_id AND p.kind='rollback' AND p.target_txn_id=NEW.target_txn_id
+     AND NOT COALESCE(r.decision='not_started' AND r.entry_id IS NULL,false))
+ THEN RAISE EXCEPTION 'rollback can be attempted again only after attempts that did not start'; END IF;
+ RETURN NEW;
+END $$;
+-- +goose StatementEnd
+CREATE TRIGGER mutation_attempt_write BEFORE INSERT ON mutation_actions FOR EACH ROW EXECUTE FUNCTION openwatch_mutation_attempt_guard();
+
 -- +goose Down
 -- A stored version 2 receipt would no longer parse under 0078's functions, and
 -- the deferred atomic guard re-parses a receipt's input whenever its job_queue
@@ -232,5 +258,21 @@ BEGIN
  THEN RAISE EXCEPTION 'mutation signal differs from terminal decision'; END IF;
 END $$;
 -- +goose StatementEnd
+
+-- Restoring the one-rollback-per-handle index needs every handle to hold one
+-- attempt. Down refuses while a later attempt exists; it never removes one.
+-- +goose StatementBegin
+DO $$ BEGIN
+ IF EXISTS(SELECT 1 FROM mutation_actions WHERE attempt>1) THEN
+  RAISE EXCEPTION 'cannot downgrade: repeated rollback attempts exist; they are retained evidence and 0078 allows one per handle';
+ END IF;
+END $$;
+-- +goose StatementEnd
+DROP TRIGGER mutation_attempt_write ON mutation_actions;
+DROP FUNCTION openwatch_mutation_attempt_guard();
+DROP INDEX mutation_rollback_once;
+CREATE UNIQUE INDEX mutation_rollback_once ON mutation_actions(request_id,target_txn_id) WHERE kind='rollback';
+ALTER TABLE mutation_actions DROP CONSTRAINT mutation_apply_single_attempt;
+ALTER TABLE mutation_actions DROP COLUMN attempt;
 
 DROP FUNCTION openwatch_mutation_refusal_codes();

@@ -147,6 +147,9 @@ func TestProtectedApplyRefusedFailsBeforeHost(t *testing.T) {
 // C-06 on the protected path: a refused rollback leaves the applied request,
 // its note, its journal and its handle as they were, and fails the job with
 // "rollback did not start".
+// The later rollback of the same handle, once the key is usable, is
+// protectedmutation.TestRollbackAttemptAfterRefusal: this fixture's adapter
+// coordinator cannot restore a native rollback.
 func TestProtectedRollbackRefusedPreservesApply(t *testing.T) {
 	t.Run("system-kensa-evidence-key/AC-07", func(t *testing.T) {
 		f := newMutationOwnedFixture(t, protectedmutation.AdapterFixtureMutationComplete)
