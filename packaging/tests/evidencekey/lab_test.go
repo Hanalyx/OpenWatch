@@ -38,12 +38,9 @@ import (
 	cryptossh "golang.org/x/crypto/ssh"
 
 	"github.com/Hanalyx/openwatch/internal/audit"
-	"github.com/Hanalyx/openwatch/internal/correlation"
-	"github.com/Hanalyx/openwatch/internal/queue"
 	"github.com/Hanalyx/openwatch/internal/remediation"
 	"github.com/Hanalyx/openwatch/internal/scheduler"
 	"github.com/Hanalyx/openwatch/internal/systemconfig"
-	"github.com/Hanalyx/openwatch/internal/worker"
 )
 
 const (
@@ -538,17 +535,6 @@ func (l *lab) sshCommands() []string {
 	return strings.Split(out, "\n")
 }
 
-// touching counts the commands in cmds that name path.
-func touching(cmds []string, path string) int {
-	n := 0
-	for _, c := range cmds {
-		if strings.Contains(c, path) {
-			n++
-		}
-	}
-	return n
-}
-
 // hostMode is the octal mode of /etc/group- on the fixture.
 func (l *lab) hostMode() string { return l.sshExec("stat", "-c", "%a", "/etc/group-") }
 
@@ -589,11 +575,6 @@ func (p *proc) stop() {
 		_ = p.cmd.Wait()
 	})
 }
-
-// pause and resume stop and continue the process group without ending it,
-// so a test can decide which of two running processes takes a job.
-func (p *proc) pause()  { _ = syscall.Kill(-p.cmd.Process.Pid, syscall.SIGSTOP) }
-func (p *proc) resume() { _ = syscall.Kill(-p.cmd.Process.Pid, syscall.SIGCONT) }
 
 // logTail is the redacted end of the process log, for a failure message.
 func (p *proc) logTail(secrets ...string) string {
@@ -757,18 +738,6 @@ func (l *lab) execute(id uuid.UUID) string {
 	return l.waitTerminal(id)
 }
 
-// enqueueExecute signs and enqueues the execute job directly, for a worker
-// running without serve.
-func (l *lab) enqueueExecute(id uuid.UUID) {
-	body := worker.MarshalRemediationJob(l.queueKey, worker.RemediationPayload{
-		RequestID: id, HostID: uuid.MustParse(l.hostID), RuleID: labRule, Action: worker.RemediationActionExecute,
-	})
-	ctx := correlation.Set(context.Background(), correlation.Generate("ow106-test"))
-	if _, err := queue.Enqueue(ctx, l.pool, worker.RemediationJobType, body); err != nil {
-		l.t.Fatalf("enqueue: %v", err)
-	}
-}
-
 func (l *lab) waitTerminal(id uuid.UUID) string {
 	deadline := time.Now().Add(120 * time.Second)
 	for time.Now().Before(deadline) {
@@ -820,36 +789,6 @@ func (l *lab) record(id uuid.UUID) record {
 	return record{form: evs[0].Form, bytes: evs[0].Bytes, keyID: env.SigningKeyID, kensaID: evs[0].KensaTxnID}
 }
 
-// trustDir copies only the kept .pub files, as an operator hands them to an
-// auditor, and fails if any of them holds a private key.
-func (l *lab) trustDir(only ...string) string {
-	t := l.t
-	dir := t.TempDir()
-	entries, err := os.ReadDir(l.pubDir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, e := range entries {
-		if !strings.HasSuffix(e.Name(), ".pub") {
-			continue
-		}
-		if len(only) > 0 && !inList(only, strings.TrimSuffix(e.Name(), ".pub")) {
-			continue
-		}
-		b, err := os.ReadFile(filepath.Join(l.pubDir, e.Name()))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if bytes.Contains(b, []byte("PRIVATE KEY")) {
-			t.Fatalf("kept public key %s holds a private key", e.Name())
-		}
-		if err := os.WriteFile(filepath.Join(dir, e.Name()), b, 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
-	return dir
-}
-
 func inList(list []string, s string) bool {
 	for _, x := range list {
 		if x == s {
@@ -870,16 +809,4 @@ func (l *lab) verify(rec record, trust string) (int, string) {
 	cmd := exec.Command(l.kensaVerify, "verify", f, "--trust-dir", trust, "--format", "json")
 	out, _ := cmd.CombinedOutput()
 	return cmd.ProcessState.ExitCode(), string(out)
-}
-
-// tookIt reports whether the process with Kensa store prefix took the
-// transaction: its own Kensa store holds the transaction id.
-func (l *lab) tookIt(sub, kensaID string) bool {
-	matches, _ := filepath.Glob(filepath.Join(l.work, sub+"-*.db*"))
-	for _, m := range matches {
-		if b, err := os.ReadFile(m); err == nil && bytes.Contains(b, []byte(kensaID)) {
-			return true
-		}
-	}
-	return false
 }
