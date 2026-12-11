@@ -355,3 +355,25 @@ func TestRefusedApplyIsNotAttemptedAgain(t *testing.T) {
 		}
 	})
 }
+
+// @spec system-kensa-evidence-key
+// @ac AC-06
+// The stored-document reader admits versions 1 and 2 only. TestReceiptRefusalClauses
+// calls the validator with parsed documents, so this bound is checked here, on
+// the bytes a receipt stores.
+func TestTerminalDocumentVersionBound(t *testing.T) {
+	t.Run("system-kensa-evidence-key/AC-06", func(t *testing.T) {
+		f := newStoreFixture(t, true)
+		for _, c := range []struct {
+			version string
+			accept  bool
+		}{{"1", true}, {"2", true}, {"3", false}, {"0", false}, {`"2"`, false}, {"null", false}} {
+			raw := append([]byte("OW-MUTATION-INPUT/v1\x00"), []byte(`{"version":`+c.version+`}`)...)
+			var version string
+			e := f.pool.QueryRow(f.ctx, `SELECT openwatch_mutation_document($1,'OW-MUTATION-INPUT/v1')->>'version'`, raw).Scan(&version)
+			if (e == nil) != c.accept {
+				t.Errorf("version %s: accepted=%v, want %v (%v)", c.version, e == nil, c.accept, e)
+			}
+		}
+	})
+}
