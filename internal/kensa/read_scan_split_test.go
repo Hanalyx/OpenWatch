@@ -4,9 +4,12 @@ import (
 	"context"
 	"errors"
 	"io"
+	"regexp"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	kensaapi "github.com/Hanalyx/kensa/api"
 	"github.com/Hanalyx/openwatch/internal/credprotect"
@@ -28,6 +31,11 @@ func (*passwordReadPolicy) LoadSecurity(context.Context) (systemconfig.SecurityC
 
 // scanTestMarker reproduces the marker wrapper's command-start line from the
 // nonce the wrapper passes after its ow-exec argument.
+// stdinCounter counts bytes a host receives on stdin.
+type stdinCounter struct{ n *atomic.Int64 }
+
+func (c stdinCounter) Write(b []byte) (int, error) { c.n.Add(int64(len(b))); return len(b), nil }
+
 func scanTestMarker(s gossh.Session) string {
 	args := s.Command()
 	for i, a := range args {
@@ -39,7 +47,7 @@ func scanTestMarker(s gossh.Session) string {
 }
 
 // scanHostFixture answers the UID probe with uid, then hands every other
-// command to reply. It records each command and any stdin bytes received.
+// command to reply. It records each command.
 type scanHostFixture struct {
 	*ownedReadFixture
 	mu  sync.Mutex
@@ -139,9 +147,22 @@ func TestScanRunsUnreviewedRootCommand(t *testing.T) {
 // @ac AC-41
 // A non-root login runs an unreviewed scan input under cached sudo only, even
 // when policy permits a credential sudo password: no reservation, no stdin.
+// The host acts as a sudo that prompts: it echoes any OpenWatch prompt token
+// on stderr and counts every byte that then arrives on stdin.
 func TestScanRunsUnreviewedCachedSudo(t *testing.T) {
 	t.Run("system-kensa-executor/AC-41", func(t *testing.T) {
+		var stdin atomic.Int64
+		prompt := regexp.MustCompile(`OWPROMPT-[0-9a-f]+:`)
 		h := newScanHostFixture(t, "1000", func(s gossh.Session) {
+			if p := prompt.FindString(s.RawCommand()); p != "" {
+				_, _ = io.WriteString(s.Stderr(), p)
+			}
+			read := make(chan struct{})
+			go func() { defer close(read); _, _ = io.Copy(stdinCounter{&stdin}, s) }()
+			select {
+			case <-read:
+			case <-time.After(2 * time.Second):
+			}
 			_, _ = io.WriteString(s.Stderr(), scanTestMarker(s))
 			_, _ = io.WriteString(s, "PASS_MAX_DAYS 90\n")
 			_ = s.Exit(0)
@@ -155,8 +176,11 @@ func TestScanRunsUnreviewedCachedSudo(t *testing.T) {
 		if r.ExitCode != 0 || r.Stdout != "PASS_MAX_DAYS 90" || strings.Contains(r.Stderr, "OWEXEC-") {
 			t.Fatal("cached sudo scan result", r)
 		}
-		if len(h.launched()) != 1 || !strings.HasPrefix(h.launched()[0], "'/usr/bin/sudo' '-n'") || !strings.Contains(h.launched()[0], "PASS_MAX_DAYS") {
-			t.Fatal("scan input not run under sudo -n", h.launched())
+		if len(h.launched()) != 1 || !strings.HasPrefix(h.launched()[0], "'/usr/bin/sudo' '-n' '-u' 'root' '--' '/bin/sh' '-c'") || strings.Contains(h.launched()[0], "OWPROMPT-") || !strings.Contains(h.launched()[0], "PASS_MAX_DAYS") {
+			t.Fatal("scan input not run in the sudo -n marker shell form", h.launched())
+		}
+		if n := stdin.Load(); n != 0 {
+			t.Fatal("scan wrote to a prompting sudo's stdin", n)
 		}
 		d, e := op.Finish()
 		if e != nil || d.Commands != 2 || d.Unsupported != 0 || scanBeyondLogin(d) {
