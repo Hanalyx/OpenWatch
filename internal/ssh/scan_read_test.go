@@ -90,6 +90,17 @@ func TestRunScanReadRefusesNonScanClients(t *testing.T) {
 						t.Fatalf("%s client ran a scan read: %v %v", tc.consumer, r.Execution, e)
 					}
 				}
+				if tc.consumer == credprotect.ObservationKensaApply || tc.consumer == credprotect.ObservationKensaRollback {
+					// A forged grant on a mutation client still refuses: its
+					// budget is a mutation budget, not a read budget.
+					client.scanRead = true
+					for _, mode := range []ScanReadMode{ScanReadRoot, ScanReadCachedSudo} {
+						r, e := client.RunScanRead(context.Background(), mode, []byte("cat /etc/os-release"), scanReadLimits, credprotect.AdmissionWindow{})
+						if !errors.Is(e, credprotect.ErrInvalid) || r.Execution != ExecutionNotStarted {
+							t.Fatalf("%s client with a forged grant ran a scan read: %v %v", tc.consumer, r.Execution, e)
+						}
+					}
+				}
 			})
 		}
 	})

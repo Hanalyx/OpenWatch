@@ -204,8 +204,9 @@ func isWrite(stack []ast.Node) bool {
 // @ac AC-42
 func TestScanReadAdmissionStaysOnTheScanPath(t *testing.T) {
 	t.Run("system-kensa-executor/AC-42", func(t *testing.T) {
-		// Positive control: one file per rule, plus a compliant caller and
-		// setter, and a test file that is exempt.
+		// Positive control: one file per rule, two for rule d's assignment
+		// and composite-literal forms, plus a compliant caller and setter,
+		// and a test file that is exempt.
 		fixture := t.TempDir()
 		for name, src := range map[string]string{
 			scanReadCaller: `package kensa
@@ -223,6 +224,7 @@ func (t *readTransport) Run() {
 			"internal/kensa/preview.go":            "package kensa\nfunc (t *readTransport) preview() { t.runScan() }\n",
 			"internal/ssh/mutation_connector.go":   "package ssh\nfunc (c *ProtectedConnector) ConnectMutation() { client.scanRead = true }\n",
 			"internal/ssh/other.go":                "package ssh\nfunc other() { cachedExchange() }\n",
+			"internal/ssh/literal.go":              "package ssh\nvar c = ProtectedClient{scanRead: true}\n",
 			"internal/protectedmutation/x_test.go": "package protectedmutation\nvar f = client.RunScanRead\n",
 		} {
 			path := filepath.Join(fixture, filepath.FromSlash(name))
@@ -238,7 +240,7 @@ func (t *readTransport) Run() {
 		for _, f := range got {
 			rules[f[:strings.Index(f, ":")]]++
 		}
-		want := map[string]int{"a": 1, "b": 1, "c": 1, "d": 1, "e": 1, "f": 1}
+		want := map[string]int{"a": 1, "b": 1, "c": 1, "d": 2, "e": 1, "f": 1}
 		if fmt.Sprint(rules) != fmt.Sprint(want) {
 			t.Fatalf("guard fixture findings %v, want one per rule %v:\n%s", rules, want, strings.Join(got, "\n"))
 		}
