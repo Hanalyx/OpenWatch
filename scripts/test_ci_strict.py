@@ -61,7 +61,7 @@ class FakeProbe(cs.Probe):
 
     def __init__(self, root, tools=ALL_TOOLS, env=None, versions=None, gate_rc=None,
                  others=None, server=None, alive=True, on_run=None, docker_up=True,
-                 strict_branch=CLEAN_BRANCH, commits=None, merge_base=BASE):
+                 strict_branch=CLEAN_BRANCH, commits=None, origin_main=BASE, head_branch=None):
         env = dict(env if env is not None else
                    {"OPENWATCH_TEST_DSN": "postgres://u:p@127.0.0.1:5455/openwatch_go_test", "PATH": ""})
         # The branch the internal-ids gate checks, as the environment names
@@ -69,10 +69,12 @@ class FakeProbe(cs.Probe):
         if strict_branch is not None:
             env.setdefault("OW_STRICT_BRANCH", strict_branch)
         super().__init__(repo=root, env=env)
-        # The commits since the merge base, {sha: message}, and the merge base
-        # itself; None makes `git merge-base` fail as it does without origin/main.
+        # The commits not on origin/main, {sha: message}, and origin/main
+        # itself; None makes it missing, as in a clone that never fetched it.
         self.commits = dict(commits or {})
-        self.merge_base = merge_base
+        self.origin_main = origin_main
+        # The branch HEAD is on; None is a detached HEAD.
+        self.head_branch = head_branch
         self.captured = []
         self.tools = set(tools)
         self.versions = versions or {"specter": "specter version 0.15.1", "golangci-lint": "golangci-lint has version 1.64.8"}
@@ -95,8 +97,10 @@ class FakeProbe(cs.Probe):
 
     def capture(self, cmd, cwd=None):
         self.captured.append(list(cmd))
-        if cmd[:2] == ["git", "merge-base"]:
-            return (0, self.merge_base) if self.merge_base else (128, "fatal: Not a valid object name origin/main")
+        if cmd == ["git", "rev-parse", "--verify", "-q", "origin/main^{commit}"]:
+            return (0, self.origin_main) if self.origin_main else (1, "")
+        if cmd == ["git", "symbolic-ref", "--short", "-q", "HEAD"]:
+            return (0, self.head_branch) if self.head_branch else (1, "")
         if cmd[:2] == ["git", "rev-list"]:
             return 0, "\n".join(self.commits)
         if cmd[:3] == ["git", "show", "-s"]:
@@ -1401,8 +1405,9 @@ class InternalIds(unittest.TestCase):
         self.assertLess(first, self.lines.index("preflight:"))
         self.assertEqual([ln for ln in self.lines if ln.startswith("== ")][0], "== internal-ids")
 
-    def test_a_branch_that_is_not_supplied_fails_the_run(self):
-        # AC-210. Neither --branch nor OW_STRICT_BRANCH: FAILED, not skipped.
+    def test_a_detached_head_with_no_branch_supplied_fails_the_run(self):
+        # AC-210. Neither --branch nor OW_STRICT_BRANCH, and HEAD on no
+        # branch (as on the VM): FAILED, not skipped.
         for name, kw in (("absent", {}), ("empty", {"branch": ""})):
             with self.subTest(name):
                 self.lines.clear()
@@ -1412,6 +1417,28 @@ class InternalIds(unittest.TestCase):
                 self.assertEqual(gate["outcome"], "failed")
                 self.assertIn("branch not supplied", gate["reason"])
                 self.assertIn("branch not supplied", self.printed())
+
+    def test_the_current_branch_is_the_default(self):
+        # AC-210. Without --branch or OW_STRICT_BRANCH, the branch HEAD is on.
+        for head, want_rc, findings in (("fix/clean-thing", cs.EXIT_COMPLETE, []),
+                                        ("fix/ow-12-thing", cs.EXIT_FAILED, [{"where": "branch", "token": "ow-12"}])):
+            with self.subTest(head):
+                self.lines.clear()
+                probe = FakeProbe(self.root, strict_branch=None, head_branch=head)
+                rc, _, gate = self.strict(probe)
+                self.assertEqual(rc, want_rc, self.printed())
+                self.assertEqual(gate["checked"]["branch"], head)
+                self.assertEqual(gate["checked"]["branch_from"], "current branch")
+                self.assertEqual(gate["findings"], findings)
+        # A supplied name wins over the current branch, from the option or the environment.
+        for name, kw, env_branch, source in (("option", {"branch": "feat/KN-1"}, None, "--branch"),
+                                             ("environment", {}, "feat/KN-1", "OW_STRICT_BRANCH")):
+            with self.subTest(name):
+                self.lines.clear()
+                probe = FakeProbe(self.root, strict_branch=env_branch, head_branch="fix/clean-thing")
+                rc, _, gate = self.strict(probe, **kw)
+                self.assertEqual(rc, cs.EXIT_FAILED, self.printed())
+                self.assertEqual((gate["checked"]["branch"], gate["checked"]["branch_from"]), ("feat/KN-1", source))
 
     def test_an_id_in_the_branch_name_fails_the_run(self):
         # AC-210, from the option and from the environment. The option wins.
@@ -1444,8 +1471,9 @@ class InternalIds(unittest.TestCase):
         self.assertEqual(gate["findings"], [{"where": "commit cccccccccccc line 3", "token": "OW-OW-224"},
                                             {"where": "commit dddddddddddd subject", "token": "KN-359"}])
         self.assertEqual(gate["checked"]["commits"], 2)
-        # The range is merge-base(origin/main, HEAD)..HEAD.
-        self.assertIn(["git", "merge-base", "origin/main", "a" * 40], probe.captured)
+        # The range is origin/main..HEAD: commits not on origin/main.
+        self.assertIn(["git", "rev-parse", "--verify", "-q", "origin/main^{commit}"], probe.captured)
+        self.assertFalse([c for c in probe.captured if c[:2] == ["git", "merge-base"]])
         self.assertIn(["git", "rev-list", "--reverse", f"{BASE}..{'a' * 40}"], probe.captured)
 
     def test_an_id_in_the_pr_body_fails_and_the_body_is_read_as_data(self):
@@ -1476,9 +1504,33 @@ class InternalIds(unittest.TestCase):
                 self.assertEqual(rc, cs.EXIT_FAILED, self.printed())
                 self.assertIn("cannot read the PR body", gate["reason"])
 
-    def test_without_a_merge_base_the_run_fails(self):
+    def test_an_id_in_the_pr_title_fails_and_is_kept_apart_from_the_body(self):
+        # AC-210. The title comes from its own file, from the option or the
+        # environment; the body's first line is the body's, never the title.
+        title, body = self.outside / "title.txt", self.outside / "body.md"
+        title.write_text("ci: private words OW-77 here\n")
+        body.write_text("KN-5 opens the body\n")
+        for name, kw, env in (("option", {"pr_title": str(title), "pr_body": str(body)}, None),
+                              ("environment", {}, {"OW_STRICT_PR_TITLE_FILE": str(title),
+                                                   "OW_STRICT_PR_BODY": str(body)})):
+            with self.subTest(name):
+                self.lines.clear()
+                probe = FakeProbe(self.root)
+                probe.env.update(env or {})
+                rc, _, gate = self.strict(probe, **kw)
+                self.assertEqual(rc, cs.EXIT_FAILED, self.printed())
+                self.assertEqual(gate["findings"], [{"where": "PR title line 1", "token": "OW-77"},
+                                                    {"where": "PR body line 1", "token": "KN-5"}])
+                self.assertNotIn("private words", self.printed())
+                self.assertEqual(gate["checked"]["pr_title"], str(title))
+        self.lines.clear()
+        rc, _, gate = self.strict(FakeProbe(self.root), pr_title=str(self.outside / "absent.txt"))
+        self.assertEqual(rc, cs.EXIT_FAILED, self.printed())
+        self.assertIn("cannot read the PR title", gate["reason"])
+
+    def test_without_origin_main_the_run_fails(self):
         # AC-210. No origin/main means the commits cannot be checked.
-        rc, _, gate = self.strict(FakeProbe(self.root, merge_base=None))
+        rc, _, gate = self.strict(FakeProbe(self.root, origin_main=None))
         self.assertEqual(rc, cs.EXIT_FAILED, self.printed())
         self.assertIn("origin/main", gate["reason"])
 
@@ -1488,11 +1540,14 @@ class InternalIds(unittest.TestCase):
         body = self.outside / "body.md"
         body.write_text(f"Summary\n{lookalikes}\n")
         probe = FakeProbe(self.root, commits={"c" * 40: f"fix: cite {lookalikes}"})
-        rc, _, gate = self.strict(probe, branch="fix/sp-800-53-wording", pr_body=str(body))
+        title = self.outside / "title.txt"
+        title.write_text(f"docs: cite {lookalikes}\n")
+        rc, _, gate = self.strict(probe, branch="fix/sp-800-53-wording", pr_body=str(body), pr_title=str(title))
         self.assertEqual(rc, cs.EXIT_COMPLETE, self.printed())
         self.assertEqual(gate["outcome"], "passed")
         self.assertEqual(gate["findings"], [])
-        self.assertEqual(gate["checked"], {"branch": "fix/sp-800-53-wording", "commits": 1, "pr_body": str(body)})
+        self.assertEqual(gate["checked"], {"branch": "fix/sp-800-53-wording", "branch_from": "--branch",
+                                           "commits": 1, "pr_body": str(body), "pr_title": str(title)})
 
     def test_an_id_fails_the_run_even_when_preflight_stops_it(self):
         # AC-210. Fail strict: a run that preflight would leave INCOMPLETE is
@@ -1509,12 +1564,14 @@ class InternalIds(unittest.TestCase):
         cs.strict = lambda probe, allow, **kw: seen.append(kw) or 0
         cs.cleanup_on_sigterm = lambda: None
         try:
-            cs.main(["--commit", "--branch", "ci/x", "--pr-body", "/elsewhere/body.md"])
+            cs.main(["--commit", "--branch", "ci/x", "--pr-body", "/elsewhere/body.md",
+                     "--pr-title-file", "/elsewhere/title.txt"])
             cs.main([])
         finally:
             cs.strict, cs.cleanup_on_sigterm = real_strict, real_cleanup
-        self.assertEqual(seen[0], {"mode": "commit", "branch": "ci/x", "pr_body": "/elsewhere/body.md"})
-        self.assertEqual(seen[1], {"mode": "development", "branch": None, "pr_body": None})
+        self.assertEqual(seen[0], {"mode": "commit", "branch": "ci/x", "pr_body": "/elsewhere/body.md",
+                                   "pr_title": "/elsewhere/title.txt"})
+        self.assertEqual(seen[1], {"mode": "development", "branch": None, "pr_body": None, "pr_title": None})
 
 
 class InternalIdsFromGit(unittest.TestCase):
@@ -1530,7 +1587,7 @@ class InternalIdsFromGit(unittest.TestCase):
         return subprocess.run(["git", "-C", str(self.root), "rev-parse", "HEAD"],
                               capture_output=True, text=True, check=True).stdout.strip()
 
-    def test_only_commits_since_the_merge_base_are_checked_and_before_the_export(self):
+    def test_only_commits_not_on_origin_main_are_checked_and_before_the_export(self):
         # origin/main moves on with an id the branch never contains; the
         # branch adds one commit with an id in its body.
         git(self.root, "checkout", "-q", "-b", "side")
@@ -1544,6 +1601,22 @@ class InternalIdsFromGit(unittest.TestCase):
         self.assertEqual(gate["findings"], [{"where": f"commit {sha[:12]} line 3", "token": "KN-9"}])
         self.assertEqual(gate["checked"]["commits"], 1)
         self.assertLess(self.lines.index("== internal-ids"), self.lines.index("== export: npm ci in the export's frontend"))
+
+    def test_the_current_branch_is_used_and_a_detached_head_fails(self):
+        git(self.root, "checkout", "-q", "-b", "fix/clean-thing")
+        # The stand-in spec gate fails in this repository, which has no
+        # annotated test; only internal-ids is in question here.
+        cs.strict(RealGitProbe(self.root, strict_branch=None), set(), out=self.lines.append, mode="commit")
+        _, gate = last_result(self.root)
+        self.assertEqual(gate["outcome"], "passed", "\n".join(self.lines))
+        self.assertEqual((gate["checked"]["branch"], gate["checked"]["branch_from"]),
+                         ("fix/clean-thing", "current branch"))
+        git(self.root, "checkout", "-q", "--detach")
+        self.lines.clear()
+        rc = cs.strict(RealGitProbe(self.root, strict_branch=None), set(), out=self.lines.append, mode="commit")
+        self.assertEqual(rc, cs.EXIT_FAILED, "\n".join(self.lines))
+        _, gate = last_result(self.root)
+        self.assertIn("branch not supplied", gate["reason"])
 
     def test_without_origin_main_the_run_fails(self):
         git(self.root, "update-ref", "-d", "refs/remotes/origin/main")

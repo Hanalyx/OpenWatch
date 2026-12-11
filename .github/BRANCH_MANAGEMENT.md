@@ -62,16 +62,22 @@ request number; the pull request does not link to the tracker.
 `scripts/check-internal-ids.py` is the one checker. Three places run it:
 
 - strict local CI. The first gate of `scripts/ci-strict.py`, `internal-ids`,
-  checks the branch name, every commit message since the merge base with
-  `origin/main`, and the pull request description if you give it one.
-  Name the branch with `--branch NAME` or `OW_STRICT_BRANCH`; without one
-  the gate fails rather than skipping. Give the description as a file with
-  `--pr-body FILE` or `OW_STRICT_PR_BODY`. An id, or a check the gate could
-  not make, makes the run FAILED. Fetch `origin/main` first:
+  checks the branch name, every commit message not on `origin/main`, and
+  the pull request title and description if you give them.
+  - The branch name is `--branch NAME`, else `OW_STRICT_BRANCH`, else the
+    branch you are on. On a detached HEAD with neither, the gate fails
+    rather than skipping.
+  - Give the title and the description as two files, with
+    `--pr-title-file FILE` (or `OW_STRICT_PR_TITLE_FILE`) and
+    `--pr-body FILE` (or `OW_STRICT_PR_BODY`). Each is checked as itself.
+  - An id, or a check the gate could not make, makes the run FAILED.
+
+  Fetch `origin/main` first, so commits already on `main` are not counted
+  as yours:
 
   ```bash
-  git fetch origin
-  python3 -S scripts/ci-strict.py --commit --branch "$(git branch --show-current)" --pr-body pr-body.md
+  git fetch origin main
+  python3 -S scripts/ci-strict.py --commit --pr-title-file pr-title.txt --pr-body pr-body.md
   ```
 
 - the `internal-ids-commit-msg` pre-commit hook, on each commit message;
@@ -79,8 +85,9 @@ request number; the pull request does not link to the tracker.
   branch name is public once pushed, so this hook is the one that keeps it
   off GitHub.
 
-The hosted `Branch naming convention` check does not look for ids yet, and
-nothing checks a pull request title automatically: check the title yourself.
+The hosted `Branch naming convention` check does not look for ids yet.
+Nothing checks issues automatically: check an issue's title and text
+yourself before you file it.
 
 `pre-commit install` installs all three hook types (pre-commit, commit-msg
 and pre-push). Install Specter's pre-push hook first, as

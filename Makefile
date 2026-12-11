@@ -293,8 +293,9 @@ license-bundle: internal/server/openapi_embed.yaml $(SPA_DIR)/index.html
 # `python3 -S scripts/ci-strict.py` directly, or checks the result file with
 # `python3 -S scripts/ci-strict.py --check-result FILE --expect-id ID`.
 # Pass gaps through CI_STRICT_ARGS, e.g. CI_STRICT_ARGS="--allow-not-run lint".
-# The first gate, internal-ids, fails unless it is given the branch name: set
-# OW_STRICT_BRANCH, or CI_STRICT_ARGS="--branch NAME" (and --pr-body FILE).
+# The first gate, internal-ids, checks the branch you are on; on a detached
+# HEAD pass CI_STRICT_ARGS="--branch NAME" or set OW_STRICT_BRANCH. Pass the
+# pull request text with --pr-title-file FILE and --pr-body FILE.
 .PHONY: ci-strict ci-local ci-quick
 ci-strict:
 	python3 -S scripts/ci-strict.py $(CI_STRICT_ARGS)

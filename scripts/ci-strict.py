@@ -461,29 +461,47 @@ def load_id_checker():
     return mod
 
 
-def internal_ids(probe, commit, branch, pr_body, out):
+def read_data_file(path):
+    """A pull request text file's contents, read as bytes and decoded, and
+    never run; or None and why it could not be read."""
+    try:
+        if not Path(path).is_file():
+            raise OSError("not a regular file")
+        return Path(path).read_bytes().decode("utf-8", errors="replace"), None
+    except OSError as e:
+        return None, e.strerror or str(e)
+
+
+def internal_ids(probe, commit, branch, branch_from, pr_body, pr_title, out):
     """The internal-ids gate: no internal tracker id in the branch name, in
-    any commit message in merge-base(origin/main, commit)..commit, or in the
-    pull request body file. It fails strict: a branch that was not supplied,
-    commits that cannot be listed and a named body that cannot be read each
-    fail it, and none is skipped. It prints only each token and where it was
-    found, never the text around it. The body file may be anywhere; it is
-    read as data and nothing in it is run. Returns the gate's result entry."""
+    any commit message in origin/main..commit (the commits not on
+    origin/main), or in the pull request title and body files. The branch
+    is the one supplied, else the branch HEAD is on. It fails strict: a
+    detached HEAD with no branch supplied, a missing origin/main, a commit
+    that cannot be read and a named file that cannot be read each fail it,
+    and none is skipped. It prints only each token and where it was found,
+    never the text around it. The files may be anywhere; they are read as
+    data and nothing in them is run. Returns the gate's result entry."""
     ids = load_id_checker()
     findings, problems = [], []
-    checked = {"branch": branch or None, "commits": 0, "pr_body": pr_body or None}
     if not branch:
-        problems.append("branch not supplied: pass --branch NAME or set OW_STRICT_BRANCH")
+        rc, current = probe.capture(["git", "symbolic-ref", "--short", "-q", "HEAD"])
+        if rc == 0 and current.strip():
+            branch, branch_from = current.strip(), "current branch"
+    checked = {"branch": branch or None, "branch_from": branch_from if branch else None, "commits": 0,
+               "pr_body": pr_body or None, "pr_title": pr_title or None}
+    if not branch:
+        problems.append("branch not supplied: HEAD is detached; pass --branch NAME or set OW_STRICT_BRANCH")
     else:
         findings += [("branch", f.token) for f in ids.find_in_branch(branch)]
-    rc, base = probe.capture(["git", "merge-base", "origin/main", commit])
-    if rc != 0 or not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", base):
-        problems.append("no merge base with origin/main, so the commit messages cannot be checked; "
-                        "fetch origin/main first")
+    rc, main = probe.capture(["git", "rev-parse", "--verify", "-q", "origin/main^{commit}"])
+    if rc != 0 or not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", main):
+        problems.append("origin/main not found, so the commit messages cannot be checked; "
+                        "fetch origin main first")
     else:
-        rc, listed = probe.capture(["git", "rev-list", "--reverse", f"{base}..{commit}"])
+        rc, listed = probe.capture(["git", "rev-list", "--reverse", f"{main}..{commit}"])
         if rc != 0:
-            problems.append(f"cannot list the commits in {base[:12]}..{commit[:12]}")
+            problems.append(f"cannot list the commits in origin/main..{commit[:12]}")
         else:
             for sha in listed.split():
                 rc, msg = probe.capture(["git", "show", "-s", "--format=%B", sha])
@@ -494,16 +512,14 @@ def internal_ids(probe, commit, branch, pr_body, out):
                 for f in ids.find_in_text(msg):
                     findings.append((f"commit {sha[:12]} " + ("subject" if f.line == 1 else f"line {f.line}"),
                                      f.token))
-    if pr_body:
-        path = Path(pr_body)
-        try:
-            if not path.is_file():
-                raise OSError("not a regular file")
-            text = path.read_bytes().decode("utf-8", errors="replace")
-        except OSError as e:
-            problems.append(f"cannot read the PR body file {pr_body}: {e.strerror or e}")
+    for label, path in (("PR title", pr_title), ("PR body", pr_body)):
+        if not path:
+            continue
+        text, why = read_data_file(path)
+        if text is None:
+            problems.append(f"cannot read the {label} file {path}: {why}")
         else:
-            findings += [(f"PR body line {f.line}", f.token) for f in ids.find_in_text(text)]
+            findings += [(f"{label} line {f.line}", f.token) for f in ids.find_in_text(text)]
     for where, token in findings:
         out(f'  {where}: "{token}"')
     for problem in problems:
@@ -821,7 +837,7 @@ def check_result(path, expect_id=None, probe=None, readiness=False):
 
 # ------------------------------------------------------------------- main
 
-def strict(probe, allow, out=print, mode="development", branch=None, pr_body=None):
+def strict(probe, allow, out=print, mode="development", branch=None, pr_body=None, pr_title=None):
     invocation = uuid.uuid4().hex
     state = state_dir(probe)
     lock = Lock(state, probe, invocation)
@@ -841,11 +857,15 @@ def strict(probe, allow, out=print, mode="development", branch=None, pr_body=Non
             f"{(owner or {}).get('pid', '?')}) is running since {(owner or {}).get('started', '?')}. "
             "Wait for it; two runs would share one test database. Nothing ran.")
         return EXIT_REFUSED
-    # The internal-ids gate's inputs: the options, else the environment.
-    if branch is None:
-        branch = probe.env.get("OW_STRICT_BRANCH")
+    # The internal-ids gate's inputs: the options, else the environment. With
+    # neither, the gate takes the branch HEAD is on.
+    branch_from = "--branch" if branch else None
+    if not branch and probe.env.get("OW_STRICT_BRANCH"):
+        branch, branch_from = probe.env["OW_STRICT_BRANCH"], "OW_STRICT_BRANCH"
     if pr_body is None:
         pr_body = probe.env.get("OW_STRICT_PR_BODY")
+    if pr_title is None:
+        pr_title = probe.env.get("OW_STRICT_PR_TITLE_FILE")
     global BLOCK_RECORD
     owned = []  # temporary directories this run must remove, from the moment they exist
     UNSTOPPED.clear()
@@ -877,7 +897,7 @@ def strict(probe, allow, out=print, mode="development", branch=None, pr_body=Non
                 # First, before the export: cheap, and in the checkout, whose
                 # origin/main the export does not have.
                 out("== internal-ids")
-                ids = internal_ids(probe, commit, branch, pr_body, out)
+                ids = internal_ids(probe, commit, branch, branch_from, pr_body, pr_title, out)
                 try:
                     dest = export_commit(probe, commit, owned)
                 except RuntimeError as e:
@@ -908,7 +928,7 @@ def strict(probe, allow, out=print, mode="development", branch=None, pr_body=Non
                 for p in working["ignored_check_inputs"]:
                     out(f"  ignored source on disk, read by the gates: {p}")
                 out("== internal-ids")
-                ids = internal_ids(probe, commit, branch, pr_body, out)
+                ids = internal_ids(probe, commit, branch, branch_from, pr_body, pr_title, out)
 
             # A commit run whose export or dependency install failed runs no gate,
             # and neither can be COMPLETE. A failed export is INCOMPLETE. A failed
@@ -1076,11 +1096,14 @@ def main(argv=None):
                     help="check a result file: exit 0 only for a finished COMPLETE result for this tree")
     ap.add_argument("--expect-id", help="with --check-result: the invocation the result must belong to")
     ap.add_argument("--branch", metavar="NAME",
-                    help="the branch name the internal-ids gate checks; else OW_STRICT_BRANCH. Without "
-                         "either the gate fails")
+                    help="the branch name the internal-ids gate checks; else OW_STRICT_BRANCH, else the "
+                         "branch HEAD is on. On a detached HEAD without either the gate fails")
     ap.add_argument("--pr-body", metavar="FILE",
                     help="a pull request body file the internal-ids gate checks, read as data; else "
                          "OW_STRICT_PR_BODY")
+    ap.add_argument("--pr-title-file", metavar="FILE",
+                    help="a file holding the pull request title, checked like the body; else "
+                         "OW_STRICT_PR_TITLE_FILE")
     args = ap.parse_args(argv)
     probe = Probe()
     if args.check_result:
@@ -1094,7 +1117,7 @@ def main(argv=None):
         return EXIT_REFUSED
     cleanup_on_sigterm()
     return strict(probe, set(args.allow_not_run), mode="commit" if args.commit else "development",
-                  branch=args.branch, pr_body=args.pr_body)
+                  branch=args.branch, pr_body=args.pr_body, pr_title=args.pr_title_file)
 
 
 if __name__ == "__main__":

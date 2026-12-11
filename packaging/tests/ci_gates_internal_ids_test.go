@@ -68,9 +68,10 @@ func internalIdsCriterion(t *testing.T, id string) *specfixture.Fields {
 
 // @ac AC-210
 // AC-210: internal-ids is the first gate and needs nothing. An id in the
-// branch name, a commit since the merge base with origin/main, or the body
-// file fails the run, and so do an unsupplied branch, a missing merge base
-// and an unreadable body; only the token and its place are printed.
+// branch name (supplied, else the current branch), a commit not on
+// origin/main, or the title or body file fails the run, and so do a detached
+// HEAD with no branch supplied, a missing origin/main and an unreadable file;
+// only the token and its place are printed.
 func TestCIGates_InternalIdsGateFailsStrict(t *testing.T) {
 	t.Run("release-ci-gates/AC-210", func(t *testing.T) {
 		exp := internalIdsCriterion(t, "AC-210")

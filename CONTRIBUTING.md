@@ -98,8 +98,9 @@ The branch-naming check accepts these prefixes: `feat`, `fix`, `chore`, `docs`,
 This repository is public, so internal tracker ids must not appear in a branch
 name, a pull request title or description, or a commit message. Describe the
 change in its own words instead. Strict local CI's first gate, `internal-ids`,
-enforces this: run `scripts/ci-strict.py` with `--branch` (and `--pr-body` for
-the description), or it fails. The commit-msg and pre-push hooks catch ids
+enforces this on your branch name and commits, and on the pull request title
+and description when you pass them with `--pr-title-file` and `--pr-body`. On a
+detached HEAD, pass `--branch`. The commit-msg and pre-push hooks catch ids
 before anything is public. See
 [`.github/BRANCH_MANAGEMENT.md`](.github/BRANCH_MANAGEMENT.md#no-internal-tracker-ids).
 
@@ -164,8 +165,8 @@ docs(api): update scanning endpoint documentation
 
 ```bash
 # Backend tests (Go) — from the repo root
-python3 -S scripts/ci-strict.py --branch "$(git branch --show-current)"  # strict local gate: exit 0 complete, 1 failed, 3 incomplete, 4 refused
-python3 -S scripts/ci-strict.py --commit --branch "$(git branch --show-current)" --pr-body pr-body.md  # the same on HEAD's committed files only: the result a PR relies on
+python3 -S scripts/ci-strict.py      # strict local gate: exit 0 complete, 1 failed, 3 incomplete, 4 refused
+python3 -S scripts/ci-strict.py --commit --pr-title-file pr-title.txt --pr-body pr-body.md  # the same on HEAD's committed files only: the result a PR relies on
 make test                            # Go tests alone
 make spec-check                      # Specter structural coverage alone (CI requires 100%)
 
