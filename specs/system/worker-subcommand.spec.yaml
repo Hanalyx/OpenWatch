@@ -1,7 +1,7 @@
 spec:
   id: system-worker-subcommand
   title: openwatch worker — scan job claimer and dispatcher
-  version: "1.6.0"
+  version: "1.7.0"
   status: approved
   tier: 1
 
@@ -327,19 +327,28 @@ spec:
         refused with policy_refused after 41 SSH commands and recorded no
         results, while main completed 779 rules on the same host. That build
         logged nothing about the refusal, which is what this criterion
-        changes.
+        changes. Restated in 1.7.0 (OW-96): a policy refusal before any
+        command because a Kensa input is not the reviewed one, the corpus or
+        the variable snapshot, has its own class, and the warning names that
+        input in refused_input. Found in the evidence key lab, where such a
+        refusal was recorded as protection_unavailable (system-credential-protection
+        AC-118).
       priority: high
       references_constraints: [C-14]
       inputs:
         integration: "the AC-20 fixture: a signed scan job refused by protection, processed twice"
         classes:
           policy_refused_with_unsupported_command: command outside the reviewed catalog
+          policy_refused_with_refused_input: Kensa inputs outside the reviewed catalog
           policy_refused: read policy
+          replaces: '1.6.0 classes, where a policy_refused with no unsupported command was always read policy, and the warning had no refused_input'
           "host_key_refused, method_not_offered, unsupported_profile, invalid_key, weak_key": connection policy
           "protection_unavailable, blocked, paused, verifying, not_verifying, recovery_required, no_profile, no_credential, account_changed": credential protection
           other: other refusal
+        refused_input_test: {test: TestScanRefusalNamesRefusedInput, diagnostics: [refused_input corpus, refused_input variables, unsupported 1, neither], reason: policy_refused}
       expected_output:
         first: {level: WARN, msg: protected scan refused, scan_id: "<job id>", host_id: "<host id>", reason: "<scan_runs.failure_reason>", class: "<class of the reason>", refused_commands: "<diagnostics.unsupported>", commands: "<diagnostics.commands>"}
+        refused_input: {present: "only for policy_refused with no unsupported command and diagnostics.refused_input set", values: [corpus, variables]}
         replay: {warnings: 0}
         not_refused: {warnings: 0}
         excludes: [command bytes, input_sha256, variable values]

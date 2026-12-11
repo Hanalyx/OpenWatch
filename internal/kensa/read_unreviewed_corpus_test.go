@@ -57,11 +57,51 @@ func TestKensaReadUnreviewedCorpusIsPolicyRefusal(t *testing.T) {
 			t.Fatal("refusal lost recording")
 		}
 		d2, _ := op.Finish()
+		if d2.RefusedInput != "corpus" {
+			t.Fatalf("refused input %q, want corpus", d2.RefusedInput)
+		}
 		if d2.Commands != 0 || d2.Unsupported != 0 {
 			t.Fatalf("a corpus refusal counted commands %d, unsupported %d; no command was refused", d2.Commands, d2.Unsupported)
 		}
 		if f.auth.Load() != 0 {
 			t.Fatal("setup authenticated")
+		}
+	})
+}
+
+// @spec system-credential-protection
+// @ac AC-118
+// A variable snapshot other than the default is the other reviewed input a
+// read can be refused for before any command.
+func TestKensaReadUnreviewedVariablesNamesInput(t *testing.T) {
+	t.Run("system-credential-protection/AC-118", func(t *testing.T) {
+		f := newOwnedReadFixture(t)
+		d := f.coordinator.state.deps
+		d.Variables = func(context.Context) (map[string]string, error) {
+			return map[string]string{"login_defs_pass_max_days": "17"}, nil
+		}
+		c, e := NewReadCoordinator(d)
+		if e != nil {
+			t.Fatal(e)
+		}
+		b, e := credprotect.NewReadBudget(context.Background(), time.Minute)
+		if e != nil {
+			t.Fatal(e)
+		}
+		defer b.Close()
+		op, e := c.BeginWithBudget(context.Background(), ReadRequest{ID: uuid.New(), HostID: f.host, Kind: PreviewRead, RuleID: "extra-rule"}, b)
+		if op != nil {
+			defer op.Close()
+		}
+		if got := protectedread.Reason(e); got != string(credprotect.FailurePolicyRefused) {
+			t.Fatalf("recorded reason %s (%v), want policy_refused", got, e)
+		}
+		if op == nil {
+			t.Fatal("refusal lost recording")
+		}
+		d2, _ := op.Finish()
+		if d2.RefusedInput != "variables" || d2.Commands != 0 || d2.Unsupported != 0 {
+			t.Fatalf("refused input %q, commands %d, unsupported %d; want variables, 0, 0", d2.RefusedInput, d2.Commands, d2.Unsupported)
 		}
 	})
 }

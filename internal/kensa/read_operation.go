@@ -74,6 +74,10 @@ type ReadDiagnostics struct {
 	PasswordWrites  int64                             `json:"password_writes"`
 	Supported       int64                             `json:"supported"`
 	Unsupported     int64                             `json:"unsupported"`
+	// RefusedInput names the reviewed input a read was refused for before any
+	// command: "corpus" (the rules are not the reviewed corpus) or
+	// "variables" (a variable snapshot other than the default).
+	RefusedInput string `json:"refused_input,omitempty"`
 }
 type readOperationState struct {
 	mu                          sync.Mutex
@@ -215,6 +219,7 @@ func (c *ReadCoordinator) BeginWithBudget(ctx context.Context, r ReadRequest, b 
 	}
 	// Only the default variable snapshot has a reviewed input variant.
 	if len(variables) != 0 {
+		st.diagnostic.RefusedInput = "variables"
 		return fail(credprotect.NewAttemptFailure(credprotect.FailurePolicyRefused, owssh.ErrUnsupportedInvocation, nil))
 	}
 	// Each operation owns its loaded rules. There is no mutable last-good corpus
@@ -231,6 +236,7 @@ func (c *ReadCoordinator) BeginWithBudget(ctx context.Context, r ReadRequest, b 
 	if errors.Is(err, owssh.ErrUnsupportedInvocation) {
 		// The installed rules are not the reviewed corpus. This refuses the
 		// read's input, before any command; it is not a protection outage.
+		st.diagnostic.RefusedInput = "corpus"
 		return fail(credprotect.NewAttemptFailure(credprotect.FailurePolicyRefused, err, nil))
 	}
 	if err != nil {

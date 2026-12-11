@@ -18,6 +18,9 @@ func scanRefusalClass(reason string, d kensa.ReadDiagnostics) string {
 		if d.Unsupported > 0 {
 			return "command outside the reviewed catalog"
 		}
+		if d.RefusedInput != "" {
+			return "Kensa inputs outside the reviewed catalog"
+		}
 		return "read policy"
 	case "host_key_refused", "method_not_offered", "unsupported_profile", "invalid_key", "weak_key":
 		return "connection policy"
@@ -36,7 +39,11 @@ func warnScanRefused(ctx context.Context, scanID, hostID uuid.UUID, ruleID strin
 	if receipt.Decision() != scanterminal.DispositionRefused {
 		return
 	}
-	reason := receipt.Reason()
+	slog.WarnContext(ctx, "protected scan refused", scanRefusalAttrs(scanID, hostID, ruleID, receipt.Reason(), d)...)
+}
+
+// scanRefusalAttrs is the WARN's fields, apart from the receipt.
+func scanRefusalAttrs(scanID, hostID uuid.UUID, ruleID, reason string, d kensa.ReadDiagnostics) []any {
 	attrs := []any{"scan_id", scanID, "host_id", hostID, "reason", reason, "class", scanRefusalClass(reason, d),
 		"refused_commands", d.Unsupported, "commands", d.Commands}
 	if ruleID != "" {
@@ -45,5 +52,8 @@ func warnScanRefused(ctx context.Context, scanID, hostID uuid.UUID, ruleID strin
 	if d.CorpusVariant != "" {
 		attrs = append(attrs, "corpus_variant", d.CorpusVariant)
 	}
-	slog.WarnContext(ctx, "protected scan refused", attrs...)
+	if reason == "policy_refused" && d.Unsupported == 0 && d.RefusedInput != "" {
+		attrs = append(attrs, "refused_input", d.RefusedInput)
+	}
+	return attrs
 }
