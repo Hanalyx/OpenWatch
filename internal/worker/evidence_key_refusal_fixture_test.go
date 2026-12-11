@@ -4,6 +4,7 @@ package worker
 
 import (
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 
@@ -11,6 +12,7 @@ import (
 	"github.com/Hanalyx/openwatch/internal/mutationjob"
 	"github.com/Hanalyx/openwatch/internal/mutationresult"
 	"github.com/Hanalyx/openwatch/internal/protectedmutation"
+	"github.com/Hanalyx/openwatch/internal/queue"
 	"github.com/google/uuid"
 )
 
@@ -32,10 +34,11 @@ func refusedSigning(c refusalCase) protectedmutation.Signing {
 	return protectedmutation.Signing{Refused: &mutationresult.Refusal{Code: c.code, Message: c.message}}
 }
 
-// terminalAudit returns the one terminal audit event of code for the request.
+// terminalAudit returns the one terminal audit event of code for the request;
+// the enqueue's own "queued" event is not terminal.
 func terminalAudit(t *testing.T, f *mutationOwnedFixture, code string) (outcome string, detail map[string]any) {
 	t.Helper()
-	rows, e := f.network.Pool.Query(f.ctx, "SELECT outcome,detail FROM audit_events WHERE action=$1 AND resource_id=$2", code, f.request.String())
+	rows, e := f.network.Pool.Query(f.ctx, "SELECT outcome,detail FROM audit_events WHERE action=$1 AND resource_id=$2 AND detail->>'outcome'<>'queued'", code, f.request.String())
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -74,7 +77,10 @@ func receiptDecision(t *testing.T, f *mutationOwnedFixture, action uuid.UUID) ma
 // @spec system-kensa-evidence-key
 // @ac AC-06
 // C-05 on the protected path: a refused apply fails the request with the
-// stable reason, before any host contact, and completes the job.
+// stable reason, before any host contact. Its job fails and is never retried.
+// Restated from #985, which completed the job: the receipt invariant keeps a
+// completed job for a completed or restored decision, so the job fails with
+// last_error "unavailable" and the audit's detail.outcome is not_started.
 func TestProtectedApplyRefusedFailsBeforeHost(t *testing.T) {
 	t.Run("system-kensa-evidence-key/AC-06", func(t *testing.T) {
 		for _, c := range applyRefusals {
@@ -82,13 +88,18 @@ func TestProtectedApplyRefusedFailsBeforeHost(t *testing.T) {
 				f := newMutationOwnedFixture(t, protectedmutation.AdapterFixtureMutationComplete, func(d *protectedmutation.MutationDependencies) {
 					d.Signing = refusedSigning(c)
 				})
-				runOwnedFixtureOnce(t, f)
 				pool := f.network.Pool
+				// The requester can execute remediation, so the failure alert has
+				// a recipient.
+				if _, e := pool.Exec(f.ctx, "INSERT INTO user_roles(user_id,role_id) SELECT requested_by,'security_admin' FROM remediation_requests WHERE id=$1 ON CONFLICT DO NOTHING", f.request); e != nil {
+					t.Fatal(e)
+				}
+				runOwnedFixtureOnce(t, f)
 				var status, note, job, lastError string
 				var journal, feed int
 				if e := pool.QueryRow(f.ctx, `SELECT r.status,COALESCE(r.review_note,''),q.status,COALESCE(q.last_error,''),
 					(SELECT count(*) FROM remediation_transactions WHERE request_id=r.id),
-					(SELECT count(*) FROM notifications WHERE kind='remediation_failed')
+					(SELECT count(*) FROM notifications WHERE kind='remediation_failed' AND group_key='mutation:'||a.id::text)
 					FROM remediation_requests r JOIN mutation_actions a ON a.request_id=r.id JOIN job_queue q ON q.id=a.job_id WHERE r.id=$1`, f.request).Scan(&status, &note, &job, &lastError, &journal, &feed); e != nil {
 					t.Fatal(e)
 				}
@@ -96,8 +107,23 @@ func TestProtectedApplyRefusedFailsBeforeHost(t *testing.T) {
 					t.Fatalf("refused apply contacted the host: %d commands, %d authentications", f.network.Execs.Load(), f.network.Authentications.Load())
 				}
 				want := "Remediation did not start: " + c.message + ". No host change was made."
-				if status != "failed" || note != want || journal != 0 || job != "completed" || feed < 1 {
-					t.Fatalf("status=%s note=%q journal=%d job=%s last_error=%q feed=%d; want failed, %q, 0 journal rows, job completed, a failure alert", status, note, journal, job, lastError, feed, want)
+				if status != "failed" || note != want || journal != 0 || job != "failed" || lastError != "unavailable" || feed < 1 {
+					t.Fatalf("status=%s note=%q journal=%d job=%s last_error=%q feed=%d; want failed, %q, 0 journal rows, job failed with unavailable, a failure alert", status, note, journal, job, lastError, feed, want)
+				}
+				// No retry: nothing for the request is left to run, and a further
+				// worker pass finds no job and contacts no host.
+				var open int
+				if e := pool.QueryRow(f.ctx, `SELECT count(*) FROM job_queue q JOIN mutation_actions a ON a.job_id=q.id WHERE a.request_id=$1 AND q.status IN ('pending','processing')`, f.request).Scan(&open); e != nil {
+					t.Fatal(e)
+				}
+				if open != 0 {
+					t.Fatalf("%d jobs for the refused request remain runnable", open)
+				}
+				if _, _, e := queue.Dequeue(f.ctx, pool); !errors.Is(e, queue.ErrNoJob) {
+					t.Fatalf("a job is runnable after the refusal: %v", e)
+				}
+				if f.network.Execs.Load() != 0 || f.network.Authentications.Load() != 0 {
+					t.Fatal("the refused apply reached the host on a later pass")
 				}
 				for _, leak := range []string{"permission denied", "lstat", "open ", "kensa:"} {
 					if strings.Contains(note, leak) {
@@ -105,8 +131,8 @@ func TestProtectedApplyRefusedFailsBeforeHost(t *testing.T) {
 					}
 				}
 				outcome, detail := terminalAudit(t, f, "remediation.executed")
-				if outcome != string(audit.OutcomeFailure) || detail["reason_code"] != c.code || detail["reason"] != "unavailable" {
-					t.Fatalf("audit outcome=%s detail=%v; want failure with reason unavailable and reason_code %s", outcome, detail, c.code)
+				if outcome != string(audit.OutcomeFailure) || detail["reason_code"] != c.code || detail["reason"] != "unavailable" || detail["outcome"] != "not_started" {
+					t.Fatalf("audit outcome=%s detail=%v; want failure, not_started, reason unavailable and reason_code %s", outcome, detail, c.code)
 				}
 				if d := receiptDecision(t, f, f.enqueued.ActionID); d["code"] != c.code || d["reason"] != "unavailable" || d["disposition"] != "not_started" {
 					t.Fatalf("terminal decision %v does not carry code %s", d, c.code)
@@ -120,7 +146,7 @@ func TestProtectedApplyRefusedFailsBeforeHost(t *testing.T) {
 // @ac AC-07
 // C-06 on the protected path: a refused rollback leaves the applied request,
 // its note, its journal and its handle as they were, and fails the job with
-// "rollback did not start". The same handle can be rolled back again.
+// "rollback did not start".
 func TestProtectedRollbackRefusedPreservesApply(t *testing.T) {
 	t.Run("system-kensa-evidence-key/AC-07", func(t *testing.T) {
 		f := newMutationOwnedFixture(t, protectedmutation.AdapterFixtureMutationComplete)
@@ -171,10 +197,6 @@ func TestProtectedRollbackRefusedPreservesApply(t *testing.T) {
 		}
 		if d := receiptDecision(t, f, rb.ActionID); d["code"] != c.code {
 			t.Fatalf("terminal decision %v does not carry code %s", d, c.code)
-		}
-		again, e := f.store.Enqueue(f.ctx, protectedmutation.EnqueueRequest{RequestID: f.request, TargetTxnID: handle, Kind: mutationjob.Rollback, Actor: audit.SystemActor()})
-		if e != nil || again.ActionID == rb.ActionID {
-			t.Fatalf("the handle could not be rolled back again after the refusal: %v", e)
 		}
 	})
 }

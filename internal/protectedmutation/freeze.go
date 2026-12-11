@@ -93,7 +93,7 @@ func (s *Store) freeze(c Claim, o *outcomeState) (FrozenTerminal, error) {
 	if e != nil {
 		return FrozenTerminal{}, e
 	}
-	in := terminalInput{Version: 1, ActionID: p.ActionID, RequestID: p.RequestID, HostID: p.HostID, JobID: c.state.lease.JobID, ClaimID: c.state.id, LeaseToken: c.state.lease.Token, Kind: p.Kind.String(), RuleID: p.RuleID, Source: s.state.deps.Catalog, Bounds: canonicalBounds{b.Start.UnixNano(), b.PreEntry.UnixNano(), b.Work.UnixNano(), b.End.UnixNano()}, Execution: record, Report: report, Completed: o.completed.UnixNano()}
+	in := terminalInput{Version: s.state.documentVersion, ActionID: p.ActionID, RequestID: p.RequestID, HostID: p.HostID, JobID: c.state.lease.JobID, ClaimID: c.state.id, LeaseToken: c.state.lease.Token, Kind: p.Kind.String(), RuleID: p.RuleID, Source: s.state.deps.Catalog, Bounds: canonicalBounds{b.Start.UnixNano(), b.PreEntry.UnixNano(), b.Work.UnixNano(), b.End.UnixNano()}, Execution: record, Report: report, Completed: o.completed.UnixNano()}
 	if o.operationID != uuid.Nil {
 		id := o.operationID
 		in.OperationID = &id

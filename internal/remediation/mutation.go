@@ -30,9 +30,12 @@ type MutationRecord struct {
 	EngineVersion                                     string
 }
 type MutationDecision struct {
-	InputSHA256       [32]byte        `json:"-"`
-	Disposition       string          `json:"disposition"`
-	Reason            string          `json:"reason"`
+	InputSHA256 [32]byte `json:"-"`
+	Disposition string   `json:"disposition"`
+	Reason      string   `json:"reason"`
+	// Code is the stable refusal code beside the closed reason "unavailable"
+	// when the operation refused before host contact (decision version 2).
+	Code              string          `json:"code,omitempty"`
 	OriginDisposition string          `json:"origin_disposition"`
 	RequestBefore     Status          `json:"request_before"`
 	RequestAfter      Status          `json:"request_after"`
@@ -62,6 +65,13 @@ func MutationOutcome(ctx context.Context, execution mutationresult.ExecutionReco
 	}
 	final, _ := rollUpOutcome(ctx, txns)
 	return final
+}
+
+// NotStartedNote is the review note of an apply that refused before any host
+// contact: message is the stable message of the refusal code
+// (system-kensa-evidence-key C-05).
+func NotStartedNote(message string) string {
+	return "Remediation did not start: " + message + ". No host change was made."
 }
 
 // RecordMutationWith retains historical evidence and updates only the guarded request.
@@ -148,7 +158,14 @@ func (s *Service) RecordMutationWith(ctx context.Context, db DBTX, in MutationRe
 		return effects, e
 	}
 	note := ""
-	if d.QueueStatus != "completed" {
+	refusal := in.Execution.Failure.Refusal
+	switch {
+	case refusal != nil && d.Code != "" && in.EntryID == uuid.Nil && in.Kind == mutationjob.Rollback:
+		// A refused rollback leaves the applied request's note as it was
+		// (system-kensa-evidence-key C-06).
+	case refusal != nil && d.Code != "" && in.EntryID == uuid.Nil:
+		note = NotStartedNote(refusal.Message)
+	case d.QueueStatus != "completed":
 		note = "Remediation did not complete. Inspect the host. Host changes may have occurred."
 	}
 	tag, e := db.Exec(ctx, `UPDATE remediation_requests SET status=$2,active_mutation_action_id=NULL,last_mutation_action_id=$3,protected_mutation=$4::jsonb,updated_at=$5,review_note=CASE WHEN $6<>'' THEN $6 ELSE review_note END WHERE id=$1 AND status=$7 AND (active_mutation_action_id=$3 OR ($8 AND active_mutation_action_id IS NULL))`, in.RequestID, string(d.RequestAfter), in.ActionID, summary, in.Execution.CompletedAt, note, string(d.RequestBefore), in.EntryID == uuid.Nil)

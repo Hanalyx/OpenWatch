@@ -16,6 +16,9 @@ type ErrorFacts struct {
 	TimedOut        bool     `json:"timed_out"`
 	PrimaryReason   string   `json:"primary_reason"`
 	Codes           []string `json:"codes"`
+	// Refusal is the stable code and message of a refusal before host
+	// contact. Terminal documents carry it from version 2.
+	Refusal *Refusal `json:"refusal,omitempty"`
 }
 type CommandEvidence struct {
 	Ordinal          int       `json:"ordinal"`

@@ -918,6 +918,9 @@ events:
         status: {type: string}
         reason: {type: string}
         origin_disposition: {type: string}
+        # The stable refusal code when the operation refused before any host
+        # contact (system-kensa-evidence-key C-05).
+        reason_code: {type: string}
 
   - code: remediation.rolled_back
     severity: warning
@@ -933,6 +936,9 @@ events:
         status: {type: string}
         reason: {type: string}
         origin_disposition: {type: string}
+        # The stable refusal code of a rollback that did not start
+        # (system-kensa-evidence-key C-06).
+        reason_code: {type: string}
 
   # =========================================================================
   # reports — generation + scheduled delivery

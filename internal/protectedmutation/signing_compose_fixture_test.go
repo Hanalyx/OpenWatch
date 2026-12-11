@@ -8,6 +8,8 @@ import (
 	"crypto/rand"
 	"crypto/x509"
 	"encoding/pem"
+	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -18,6 +20,7 @@ import (
 
 	kensaapi "github.com/Hanalyx/kensa/api"
 	pkgkensa "github.com/Hanalyx/kensa/pkg/kensa"
+	"github.com/Hanalyx/openwatch/internal/mutationresult"
 )
 
 // signingHost answers the commands the etc-group-backup-permissions rule
@@ -168,6 +171,58 @@ func TestProtectedComposeSignsWithReportedKey(t *testing.T) {
 		}
 		if v := os.Getenv("KENSA_SIGNING_KEY"); v != "" {
 			t.Fatal("KENSA_SIGNING_KEY was left set after composition")
+		}
+	})
+}
+
+// @spec system-kensa-evidence-key
+// @ac AC-05
+// A composition whose loaded key is not the one this process reported at
+// startup refuses with evidence_key_changed and keeps no engine, so nothing
+// signs with a key the operator was not told about. A composition failure is
+// classified, and Kensa's text never becomes the recorded message.
+func TestProtectedComposeRefusesChangedKey(t *testing.T) {
+	t.Run("system-kensa-evidence-key/AC-05", func(t *testing.T) {
+		keyFile := writeSigningKey(t)
+		reported := keyIDOf(t, keyFile)
+		t.Setenv("KENSA_SIGNING_KEY", "")
+		f := newStoreFixture(t, true)
+		c, op, _ := fixtureOperation(t, f)
+		rule := signingRule(t)
+		rule.ID = "mutation-fixture"
+		c.state.selectVariant = func(*Operation) (*kensaapi.Rule, error) { return rule, nil }
+		c.state.nativeFactory = func(*Operation) kensaapi.TransportFactory {
+			return &signingHost{mode: "600", owner: "root", group: "root"}
+		}
+		c.state.deps.Signing = Signing{KeyID: reported, Compose: func(compose func() error) (string, error) {
+			os.Setenv("KENSA_SIGNING_KEY", keyFile)
+			defer os.Setenv("KENSA_SIGNING_KEY", "")
+			return "a-different-key", compose()
+		}}
+		e := prepareNative(op)
+		var refused *mutationresult.Refusal
+		if !errors.As(e, &refused) || refused.Code != mutationresult.RefusalEvidenceKeyChanged || refused.Message != mutationresult.RefusalEvidenceKeyChangedMessage {
+			t.Fatalf("prepareNative = %v, want the evidence_key_changed refusal", e)
+		}
+		if op.state.service != nil {
+			t.Fatal("an engine composed with a changed key was kept")
+		}
+		if reason := failureReason(e); reason != "unavailable" {
+			t.Fatalf("closed reason %q, want unavailable", reason)
+		}
+
+		for _, c := range []struct {
+			err  error
+			code string
+		}{
+			{errors.New("kensa: open store: open /var/lib/kensa/x.db: permission denied"), mutationresult.RefusalKensaStoreUnavailable},
+			{errors.New("kensa: compose: no scanner"), mutationresult.RefusalEngineUnavailable},
+			{fmt.Errorf("wrapped: %w", errors.New("kensa: open store: x")), mutationresult.RefusalEngineUnavailable},
+		} {
+			r := mutationresult.CompositionRefusal(c.err)
+			if r.Code != c.code || !r.Valid() || strings.Contains(r.Message, "permission denied") || strings.Contains(r.Message, "kensa:") {
+				t.Fatalf("CompositionRefusal(%q) = %+v, want %s with a fixed message", c.err, r, c.code)
+			}
 		}
 	})
 }

@@ -68,11 +68,16 @@ func prepareNative(o *Operation) error {
 			_ = s.service.Close()
 			s.service = nil
 		}
-		if composeErr != nil {
-			return composeErr
-		}
-		if errors.Is(e, ErrSigningKeyChanged) {
-			return e
+		var refused *mutationresult.Refusal
+		switch {
+		case composeErr != nil:
+			// Kensa's own text stays in the error chain for the operation log
+			// only; the recorded refusal is the fixed code and message.
+			return errors.Join(mutationresult.CompositionRefusal(composeErr), composeErr)
+		case errors.Is(e, ErrSigningKeyChanged):
+			return errors.Join(&mutationresult.Refusal{Code: mutationresult.RefusalEvidenceKeyChanged, Message: mutationresult.RefusalEvidenceKeyChangedMessage}, e)
+		case errors.As(e, &refused) && refused.Valid():
+			return refused
 		}
 		return errors.Join(ErrSigningUnavailable, e)
 	}

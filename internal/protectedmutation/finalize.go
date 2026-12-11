@@ -50,6 +50,14 @@ func (r Receipt) Summary() (remediation.MutationDecision, error) {
 	return ownedCopy(r.state.decision)
 }
 
+// documentVersion is the version of the terminal input and decision documents
+// this recorder writes. Version 2 adds the refusal (input
+// execution.failure.refusal, decision code); version 1 documents decode
+// unchanged and mean the same.
+const documentVersion = 2
+
+func knownDocumentVersion(v int) bool { return v == 1 || v == documentVersion }
+
 type decisionDocument struct {
 	Version     int    `json:"version"`
 	InputSHA256 string `json:"input_sha256"`
@@ -61,6 +69,23 @@ type rowReader interface {
 
 func (s *Store) validFrozen(c Claim, f FrozenTerminal) bool {
 	return s.validClaim(c) && f.state != nil && f.state.store == s.state && f.state.claim == c.state && sha256.Sum256(f.state.raw) == f.state.digest
+}
+
+// decodeTerminal decodes a stored terminal input and decision of either
+// document version. Both must carry the same version.
+func decodeTerminal(inputRaw, decisionRaw []byte) (terminalInput, decisionDocument, error) {
+	var in terminalInput
+	var doc decisionDocument
+	if !bytes.HasPrefix(inputRaw, []byte(inputPrefix)) || !bytes.HasPrefix(decisionRaw, []byte(decisionPrefix)) {
+		return in, doc, ErrTerminalConflict
+	}
+	if json.Unmarshal(inputRaw[len(inputPrefix):], &in) != nil || json.Unmarshal(decisionRaw[len(decisionPrefix):], &doc) != nil {
+		return in, doc, ErrTerminalConflict
+	}
+	if !knownDocumentVersion(in.Version) || doc.Version != in.Version {
+		return in, doc, ErrTerminalConflict
+	}
+	return in, doc, nil
 }
 func (s *Store) readReceipt(ctx context.Context, db rowReader, c Claim) (Receipt, bool, error) {
 	var inputRaw, raw, inputHash, hash []byte
@@ -74,15 +99,14 @@ func (s *Store) readReceipt(ctx context.Context, db rowReader, c Claim) (Receipt
 		return Receipt{}, false, e
 	}
 	ih, dh := sha256.Sum256(inputRaw), sha256.Sum256(raw)
-	if !bytes.Equal(ih[:], inputHash) || !bytes.Equal(dh[:], hash) || !bytes.HasPrefix(inputRaw, []byte(inputPrefix)) || !bytes.HasPrefix(raw, []byte(decisionPrefix)) {
+	if !bytes.Equal(ih[:], inputHash) || !bytes.Equal(dh[:], hash) {
 		return Receipt{}, false, ErrTerminalConflict
 	}
-	var in terminalInput
-	var doc decisionDocument
-	if json.Unmarshal(inputRaw[len(inputPrefix):], &in) != nil || json.Unmarshal(raw[len(decisionPrefix):], &doc) != nil {
-		return Receipt{}, false, ErrTerminalConflict
+	in, doc, e := decodeTerminal(inputRaw, raw)
+	if e != nil {
+		return Receipt{}, false, e
 	}
-	if in.Version != 1 || doc.Version != 1 || in.ActionID != c.state.payload.ActionID || in.ClaimID != c.state.id || in.LeaseToken != c.state.lease.Token || in.JobID != c.state.lease.JobID || doc.InputSHA256 != hex.EncodeToString(ih[:]) || doc.Disposition != typedDecision || doc.QueueStatus != queueStatus || token != nil {
+	if in.ActionID != c.state.payload.ActionID || in.ClaimID != c.state.id || in.LeaseToken != c.state.lease.Token || in.JobID != c.state.lease.JobID || doc.InputSHA256 != hex.EncodeToString(ih[:]) || doc.Disposition != typedDecision || doc.QueueStatus != queueStatus || token != nil {
 		return Receipt{}, false, ErrTerminalConflict
 	}
 	doc.InputSHA256 = ""
@@ -118,6 +142,14 @@ func chooseDecision(ctx context.Context, f FrozenTerminal, before remediation.St
 	if in.EntryID == nil {
 		if d.Reason == "" {
 			d.Reason = "not_started"
+		}
+		if r := in.Execution.Failure.Refusal; r != nil && r.Valid() && d.Reason == "unavailable" {
+			// A refusal before host contact carries its stable code. Like any
+			// operation that did not start, its job fails and is not retried:
+			// a refused apply fails the request (C-05), a refused rollback
+			// leaves it as it was (C-06). The receipt keeps its invariant that
+			// only a completed or restored decision completes the job.
+			d.Code = r.Code
 		}
 		return d
 	}
@@ -338,7 +370,11 @@ func (s *Store) finalizeWith(ctx context.Context, tx pgx.Tx, c Claim, f FrozenTe
 		effects.AuditIDs = append(effects.AuditIDs, id)
 	}
 	auditID := uuid.NewSHA1(action, []byte("terminal-audit"))
-	detail, _ := json.Marshal(map[string]any{"request_id": in.RequestID, "host_id": in.HostID, "rule_id": in.RuleID, "outcome": d.Disposition, "status": d.RequestAfter, "reason": d.Reason, "origin_disposition": d.OriginDisposition})
+	auditDetail := map[string]any{"request_id": in.RequestID, "host_id": in.HostID, "rule_id": in.RuleID, "outcome": d.Disposition, "status": d.RequestAfter, "reason": d.Reason, "origin_disposition": d.OriginDisposition}
+	if d.Code != "" {
+		auditDetail["reason_code"] = d.Code
+	}
+	detail, _ := json.Marshal(auditDetail)
 	code := audit.Code("remediation.executed")
 	if kind == mutationjob.Rollback {
 		code = "remediation.rolled_back"
@@ -366,7 +402,7 @@ func (s *Store) finalizeWith(ctx context.Context, tx pgx.Tx, c Claim, f FrozenTe
 	effects.SignalKind = "remediation.completed"
 	effects.SignalPayload, _ = json.Marshal(map[string]any{"request_id": in.RequestID, "host_id": in.HostID, "rule_id": in.RuleID, "final_status": status, "rule_flipped": d.ProjectCurrent, "action": actionName, "completed_at": in.Execution.CompletedAt})
 	d.Effects = effects
-	doc, e := json.Marshal(decisionDocument{1, hex.EncodeToString(f.state.digest[:]), d})
+	doc, e := json.Marshal(decisionDocument{f.state.input.Version, hex.EncodeToString(f.state.digest[:]), d})
 	if e != nil {
 		return FinalizeResult{}, e
 	}
@@ -396,7 +432,11 @@ func (s *Store) finalizeWith(ctx context.Context, tx pgx.Tx, c Claim, f FrozenTe
 	if d.QueueStatus == "completed" {
 		e = queue.CompleteLeased(ctx, tx, c.state.lease)
 	} else {
-		e = queue.FailLeased(ctx, tx, c.state.lease, d.Reason)
+		lastError := d.Reason
+		if r := in.Execution.Failure.Refusal; d.Code != "" && r != nil && kind == mutationjob.Rollback {
+			lastError = "rollback did not start: " + r.Message
+		}
+		e = queue.FailLeased(ctx, tx, c.state.lease, lastError)
 	}
 	if e != nil {
 		return FinalizeResult{}, e

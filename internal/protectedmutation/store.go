@@ -72,6 +72,10 @@ type storeState struct {
 	// These private gates cannot be enabled through configuration or a job payload.
 	catalogReady    bool
 	dependencyReady bool
+	// documentVersion is the terminal document version this store writes.
+	// Production always writes the current version; package tests set 1 to
+	// produce the receipts the previous recorder stored.
+	documentVersion int
 }
 type Store struct{ state *storeState }
 
@@ -80,7 +84,7 @@ func New(d Dependencies) (*Store, error) {
 		return nil, ErrInvalid
 	}
 	d.QueueKey = bytes.Clone(d.QueueKey)
-	return &Store{&storeState{deps: d, catalogReady: false}}, nil
+	return &Store{&storeState{deps: d, catalogReady: false, documentVersion: documentVersion}}, nil
 }
 
 type EnqueueRequest struct {

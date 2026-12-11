@@ -173,6 +173,16 @@ func (c *Coordinator) Prepare(ctx context.Context, claim Claim, b *credprotect.M
 	if e := ctx.Err(); e != nil {
 		return fail(e)
 	}
+	// An unusable evidence signing key refuses with its own stable code first,
+	// before the catalog and dependency gates, so the operator sees the key's
+	// reason (system-kensa-evidence-key C-04, C-05).
+	if r := c.state.deps.Signing.Refused; r != nil {
+		refusal := *r
+		if !refusal.Valid() {
+			refusal = mutationresult.Refusal{Code: mutationresult.RefusalEngineUnavailable, Message: mutationresult.RefusalEngineUnavailableMessage}
+		}
+		return fail(&refusal)
+	}
 	if !c.state.deps.Store.state.catalogReady || !c.state.deps.Store.state.dependencyReady {
 		return fail(errors.Join(ErrCatalogUnavailable, ErrDependencyUnavailable))
 	}

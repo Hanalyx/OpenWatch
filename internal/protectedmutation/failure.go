@@ -62,6 +62,10 @@ func failureReason(e error) string {
 	if errors.Is(e, ErrEntryCommitUnknown) {
 		return "recording_unknown"
 	}
+	var refused *mutationresult.Refusal
+	if errors.As(e, &refused) {
+		return "unavailable"
+	}
 	if errors.Is(e, ErrGuardLost) {
 		return "guard_lost"
 	}
@@ -103,6 +107,15 @@ func joinFailure(causes ...error) (error, mutationresult.ErrorFacts) {
 			prior.NotRecorded = prior.PrimaryReason == "not_recorded"
 			prior.Canceled = errors.Is(e, context.Canceled)
 			prior.TimedOut = errors.Is(e, context.DeadlineExceeded)
+			var refused *mutationresult.Refusal
+			if errors.As(e, &refused) && refused.Valid() {
+				copied := *refused
+				prior.Refusal = &copied
+			}
+		}
+		if facts.Refusal == nil && prior.Refusal != nil {
+			copied := *prior.Refusal
+			facts.Refusal = &copied
 		}
 		reason := prior.PrimaryReason
 		facts.Codes = append(facts.Codes, reason)

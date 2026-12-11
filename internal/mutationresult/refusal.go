@@ -12,9 +12,9 @@ type Refusal struct {
 }
 
 // Refusal codes. The evidence key, corpus, engine and store codes have the
-// same names and meanings as kensa's stable codes, which a kensa test pins
-// equal to these. evidence_key_changed is the protected path's own: the key a
-// composition loaded is not the one this process reported at startup.
+// same names and meanings as kensa's stable codes. evidence_key_changed is
+// the protected path's own: the key a composition loaded is not the one this
+// process reported at startup.
 const (
 	RefusalEvidenceKeyNotConfigured   = "evidence_key_not_configured"
 	RefusalEvidenceKeyMissing         = "evidence_key_missing"
@@ -30,7 +30,9 @@ const (
 	RefusalEvidenceKeyChanged         = "evidence_key_changed"
 )
 
-// RefusalCodes is the closed set, in a fixed order.
+// RefusalCodes is the closed set, in a fixed order. PostgreSQL holds the same
+// set in openwatch_mutation_refusal_codes (migration 0079); a test pins them
+// equal.
 var RefusalCodes = []string{
 	RefusalEvidenceKeyNotConfigured, RefusalEvidenceKeyMissing, RefusalEvidenceKeyUnreadable,
 	RefusalEvidenceKeyInsecureMode, RefusalEvidenceKeyInvalid, RefusalEvidencePublicKeyMissing,
@@ -43,9 +45,25 @@ const MaxRefusalMessage = 512
 
 // Fixed messages for the codes whose message names no server path.
 const (
-	RefusalEvidenceKeyChangedMessage = "the Kensa evidence signing key changed after this process started; restart it to use the new key"
-	RefusalEngineUnavailableMessage  = "the Kensa remediation engine could not start on this server"
+	RefusalEvidenceKeyChangedMessage    = "the Kensa evidence signing key changed after this process started; restart it to use the new key"
+	RefusalEngineUnavailableMessage     = "the Kensa remediation engine could not start on this server"
+	RefusalKensaStoreUnavailableMessage = "the Kensa remediation store could not be opened on this server; " +
+		"see docs/runbooks/KENSA_REMEDIATION_STORE.md"
 )
+
+// kensaStoreOpenPrefix is how pkg/kensa wraps a store that will not open.
+const kensaStoreOpenPrefix = "kensa: open store: "
+
+// CompositionRefusal classifies an error pkg/kensa returned from composing an
+// engine, unwrapped: a store that will not open is kensa_store_unavailable,
+// anything else is an engine that could not start. The raw text is never
+// part of the refusal.
+func CompositionRefusal(err error) *Refusal {
+	if err != nil && len(err.Error()) >= len(kensaStoreOpenPrefix) && err.Error()[:len(kensaStoreOpenPrefix)] == kensaStoreOpenPrefix {
+		return &Refusal{Code: RefusalKensaStoreUnavailable, Message: RefusalKensaStoreUnavailableMessage}
+	}
+	return &Refusal{Code: RefusalEngineUnavailable, Message: RefusalEngineUnavailableMessage}
+}
 
 func (r *Refusal) Error() string {
 	if r == nil {

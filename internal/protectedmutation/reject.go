@@ -116,7 +116,7 @@ func (s *Store) rejectJob(ctx context.Context, j *queue.Job, diagnostic string) 
 	}
 	c := Claim{&claimState{verifiedState: verifiedState{store: s.state, payload: p, lease: j.Lease(), hash: hash, correlation: corr}, id: claimID, host: p.HostID}}
 	now := time.Now().UTC()
-	in.Version = 1
+	in.Version = s.state.documentVersion
 	in.ActionID = action
 	in.RequestID = request
 	in.HostID = p.HostID

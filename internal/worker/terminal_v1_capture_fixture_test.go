@@ -52,7 +52,9 @@ func TestCaptureTerminalV1(t *testing.T) {
 	}{
 		{"completed-apply", nil},
 		{"not-started-apply", []func(*protectedmutation.MutationDependencies){func(d *protectedmutation.MutationDependencies) {
-			d.Variables = func(context.Context) (map[string]string, error) { return map[string]string{"unreviewed": "variable"}, nil }
+			d.Variables = func(context.Context) (map[string]string, error) {
+				return map[string]string{"unreviewed": "variable"}, nil
+			}
 		}}},
 	}
 	if e := os.MkdirAll(terminalV1Dir, 0o755); e != nil {

@@ -132,7 +132,7 @@ func (s *Store) freezeUnknown(ctx context.Context, id uuid.UUID) (Claim, FrozenT
 	st := &claimState{verifiedState: verifiedState{store: s.state, payload: p, lease: queue.Lease{JobID: in.JobID, Token: in.LeaseToken}, correlation: correlation}, id: in.ClaimID, host: p.HostID}
 	copy(st.hash[:], hash)
 	c := Claim{st}
-	in.Version = 1
+	in.Version = s.state.documentVersion
 	in.ActionID = p.ActionID
 	in.RequestID = p.RequestID
 	in.HostID = p.HostID
