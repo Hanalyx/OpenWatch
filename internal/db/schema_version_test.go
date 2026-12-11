@@ -1,5 +1,7 @@
+// @spec system-schema-version-gate
+//
 // Schema version reads for the serve and worker boot gate (CP
-// bugs/OW-OW-219). Skipped without OPENWATCH_TEST_DSN.
+// bugs/OW-OW-219). The database tests skip without OPENWATCH_TEST_DSN.
 
 package db
 
@@ -8,6 +10,8 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"regexp"
+	"strconv"
 	"testing"
 
 	"github.com/Hanalyx/openwatch/internal/db/dbtest"
@@ -16,19 +20,36 @@ import (
 	"github.com/pressly/goose/v3"
 )
 
+// migrationName is the only form an embedded migration may take.
+var migrationName = regexp.MustCompile(`^([0-9]{4})_[a-z0-9_]+\.sql$`)
+
 // newestByName reads the newest embedded version from the filenames, apart
-// from the code under test.
+// from the code under test, and fails on a misnamed or duplicate-numbered
+// file.
 func newestByName(t *testing.T) int64 {
 	t.Helper()
 	names, err := migrations.List()
 	if err != nil {
 		t.Fatal(err)
 	}
+	seen := map[int64]string{}
 	var newest int64
 	for _, n := range names {
-		if v, err := goose.NumericComponent(n); err == nil && v > newest {
+		m := migrationName.FindStringSubmatch(n)
+		if m == nil {
+			t.Fatalf("embedded migration %q is not named NNNN_<name>.sql", n)
+		}
+		v, _ := strconv.ParseInt(m[1], 10, 64)
+		if prev, dup := seen[v]; dup {
+			t.Fatalf("embedded migrations %q and %q share number %d", prev, n, v)
+		}
+		seen[v] = n
+		if v > newest {
 			newest = v
 		}
+	}
+	if newest == 0 {
+		t.Fatal("no embedded migrations")
 	}
 	return newest
 }
@@ -55,29 +76,36 @@ func saveVersions(t *testing.T, pool *pgxpool.Pool) {
 	})
 }
 
-func TestSchemaVersion_LatestAndCurrent(t *testing.T) {
+// @ac AC-09
+// The binary's version is the highest-numbered embedded migration, and every
+// embedded migration is well named with a number of its own.
+func TestSchemaVersion_LatestIsTheHighestNumberedMigration(t *testing.T) {
+	t.Run("system-schema-version-gate/AC-09", func(t *testing.T) {
+		want := newestByName(t)
+		got, err := migrations.Latest()
+		if err != nil || got != want {
+			t.Fatalf("Latest() = %d, %v; want %d, the highest-numbered file", got, err, want)
+		}
+	})
+}
+
+// @ac AC-07
+// @ac AC-08
+func TestSchemaVersion_Current(t *testing.T) {
 	ctx := context.Background()
 	pool := dbtest.Pool(t)
 	want := newestByName(t)
 
-	t.Run("latest is the newest embedded filename", func(t *testing.T) {
-		got, err := migrations.Latest()
-		if err != nil || got != want {
-			t.Fatalf("Latest() = %d, %v; want %d", got, err, want)
-		}
-	})
+	got, err := migrations.Current(ctx, pool)
+	if err != nil || got != want {
+		t.Fatalf("precondition: Current() on the migrated package database = %d, %v; want %d", got, err, want)
+	}
+	if err := migrations.CheckSchema(ctx, pool); err != nil {
+		t.Fatalf("precondition: CheckSchema() on the migrated package database = %v; want nil", err)
+	}
 
-	t.Run("a fully migrated database matches", func(t *testing.T) {
-		got, err := migrations.Current(ctx, pool)
-		if err != nil || got != want {
-			t.Fatalf("Current() = %d, %v; want %d", got, err, want)
-		}
-		if err := migrations.CheckSchema(ctx, pool); err != nil {
-			t.Fatalf("CheckSchema() = %v; want nil", err)
-		}
-	})
-
-	t.Run("a rolled-back newest version counts as not applied, as goose counts it", func(t *testing.T) {
+	// A newest version recorded as rolled back is not current.
+	t.Run("system-schema-version-gate/AC-07", func(t *testing.T) {
 		saveVersions(t, pool)
 		if _, err := pool.Exec(ctx, `INSERT INTO goose_db_version (version_id, is_applied) VALUES ($1, false)`, want); err != nil {
 			t.Fatal(err)
@@ -107,7 +135,8 @@ func TestSchemaVersion_LatestAndCurrent(t *testing.T) {
 		}
 	})
 
-	t.Run("no version table reads as 0 and creates nothing", func(t *testing.T) {
+	// No version table reads as 0 and creates nothing.
+	t.Run("system-schema-version-gate/AC-08", func(t *testing.T) {
 		const schema = "schema_gate_empty"
 		if _, err := pool.Exec(ctx, `CREATE SCHEMA `+schema); err != nil {
 			t.Fatal(err)
@@ -146,7 +175,12 @@ func TestSchemaVersion_LatestAndCurrent(t *testing.T) {
 	})
 }
 
+// @ac AC-10
 func TestSchemaVersion_MismatchMessages(t *testing.T) {
+	t.Run("system-schema-version-gate/AC-10", testMismatchMessages)
+}
+
+func testMismatchMessages(t *testing.T) {
 	cases := []struct {
 		db, bin int64
 		want    string

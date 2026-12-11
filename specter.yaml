@@ -26,6 +26,7 @@ domains:
             - system-config
             - system-correlation
             - system-db
+            - system-schema-version-gate
             - system-http-server
             - system-idempotency
             - system-license-features

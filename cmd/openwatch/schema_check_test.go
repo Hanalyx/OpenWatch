@@ -1,3 +1,5 @@
+// @spec system-schema-version-gate
+//
 // Schema version gate tests (CP bugs/OW-OW-219). serve and the dedicated
 // worker are started as separate processes, re-execs of this test binary
 // that call run() exactly as main does, against this package's isolated
@@ -291,60 +293,70 @@ func (e *gateEnv) seedProbeHost(t *testing.T) *atomic.Int64 {
 	return &accepted
 }
 
+// @ac AC-01
+// @ac AC-02
+// @ac AC-03
+// @ac AC-04
 // A process started against a schema older or newer than the binary's
 // newest migration exits non-zero before it writes or contacts anything,
 // and says which way the schema differs and what to do.
 func TestSchemaGate_RefusesMismatchedSchema(t *testing.T) {
 	e := newGateEnv(t)
-	cases := []struct {
-		name       string
-		subcommand string
-		offset     int64
-		want       string
-	}{
-		{"serve/one-behind", "serve", -1, "database schema is at %[1]d, this binary needs %[2]d; run openwatch migrate"},
-		{"serve/one-ahead", "serve", +1, "database schema is at %[1]d, newer than this binary (%[2]d)"},
-		{"worker/one-behind", "worker", -1, "database schema is at %[1]d, this binary needs %[2]d; run openwatch migrate"},
-		{"worker/one-ahead", "worker", +1, "database schema is at %[1]d, newer than this binary (%[2]d)"},
+	const (
+		behind = "openwatch %[3]s: database schema is at %[1]d, this binary needs %[2]d; run openwatch migrate"
+		ahead  = "openwatch %[3]s: database schema is at %[1]d, newer than this binary (%[2]d); migrations are forward-only, so install the openwatch release that migrated this database"
+	)
+	t.Run("system-schema-version-gate/AC-01", func(t *testing.T) { e.assertRefuses(t, "serve", -1, behind) })
+	t.Run("system-schema-version-gate/AC-02", func(t *testing.T) { e.assertRefuses(t, "serve", +1, ahead) })
+	t.Run("system-schema-version-gate/AC-03", func(t *testing.T) { e.assertRefuses(t, "worker", -1, behind) })
+	t.Run("system-schema-version-gate/AC-04", func(t *testing.T) { e.assertRefuses(t, "worker", +1, ahead) })
+}
+
+// assertRefuses starts subcommand on a schema offset migrations from the
+// binary's newest and checks that it refuses: a non-zero exit, the message,
+// no database write and, for serve, no host contact.
+func (e *gateEnv) assertRefuses(t *testing.T, subcommand string, offset int64, msg string) {
+	t.Helper()
+	at := e.newest + offset
+	e.setVersion(t, at)
+	var accepted *atomic.Int64
+	if subcommand == "serve" {
+		accepted = e.seedProbeHost(t)
 	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			at := e.newest + tc.offset
-			e.setVersion(t, at)
-			var accepted *atomic.Int64
-			if tc.subcommand == "serve" {
-				accepted = e.seedProbeHost(t)
-			}
-			audits, marks := e.countStartupAudits(t), e.watermarkRows(t)
+	audits, marks := e.countStartupAudits(t), e.watermarkRows(t)
 
-			cmd, out := e.start(t, tc.subcommand)
-			code := waitExit(t, cmd, out, tc.subcommand)
+	cmd, out := e.start(t, subcommand)
+	code := waitExit(t, cmd, out, subcommand)
 
-			if code == 0 {
-				t.Errorf("%s exited 0 against schema %d; want non-zero", tc.subcommand, at)
-			}
-			want := fmt.Sprintf(tc.want, at, e.newest)
-			if !strings.Contains(out.String(), want) {
-				t.Errorf("output does not contain %q:\n%s", want, out.String())
-			}
-			if got := e.countStartupAudits(t); got != audits {
-				t.Errorf("system.startup audit rows went from %d to %d; a refusing process must write nothing", audits, got)
-			}
-			if got := e.watermarkRows(t); got != marks {
-				t.Errorf("license watermark rows went from %d to %d; a refusing process must write nothing", marks, got)
-			}
-			if accepted != nil && accepted.Load() != 0 {
-				n := accepted.Load()
-				t.Errorf("the seeded host received %d connection(s); a refusing process must contact no host", n)
-			}
-		})
+	if code == 0 {
+		t.Errorf("%s exited 0 against schema %d; want non-zero", subcommand, at)
+	}
+	want := fmt.Sprintf(msg, at, e.newest, subcommand)
+	if !strings.Contains(out.String(), want+"\n") {
+		t.Errorf("output does not contain the line %q:\n%s", want, out.String())
+	}
+	if got := e.countStartupAudits(t); got != audits {
+		t.Errorf("system.startup audit rows went from %d to %d; a refusing process must write nothing", audits, got)
+	}
+	if got := e.watermarkRows(t); got != marks {
+		t.Errorf("license watermark rows went from %d to %d; a refusing process must write nothing", marks, got)
+	}
+	if accepted != nil {
+		if n := accepted.Load(); n != 0 {
+			t.Errorf("the seeded host received %d connection(s); a refusing process must contact no host", n)
+		}
 	}
 }
 
+// @ac AC-05
 // A process started against a schema at exactly the binary's newest
 // migration starts: serve answers its health endpoint, the worker keeps
 // running, and both stop cleanly on SIGTERM.
 func TestSchemaGate_MatchingSchemaStarts(t *testing.T) {
+	t.Run("system-schema-version-gate/AC-05", testMatchingSchemaStarts)
+}
+
+func testMatchingSchemaStarts(t *testing.T) {
 	e := newGateEnv(t)
 	e.setVersion(t, e.newest)
 	for _, sub := range []string{"serve", "worker"} {

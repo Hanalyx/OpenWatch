@@ -1,3 +1,5 @@
+// @spec system-schema-version-gate
+//
 // Source-order guard for the schema version gate (CP bugs/OW-OW-219).
 
 package main
@@ -9,11 +11,16 @@ import (
 	"testing"
 )
 
+// @ac AC-06
 // In cmdServe and cmdWorker the schema gate is the first statement after
 // db.NewPool that uses the pool, apart from `defer pool.Close()`. A boot step
 // added later, such as credential protection, cannot then run against a
 // schema the binary was not built for.
 func TestSchemaGate_RunsFirstAfterThePoolOpens(t *testing.T) {
+	t.Run("system-schema-version-gate/AC-06", testGateRunsFirst)
+}
+
+func testGateRunsFirst(t *testing.T) {
 	for file, fn := range map[string]string{"main.go": "cmdServe", "worker.go": "cmdWorker"} {
 		t.Run(fn, func(t *testing.T) {
 			fset := token.NewFileSet()
