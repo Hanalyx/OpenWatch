@@ -19,7 +19,7 @@ func TestMutationProductionComposition(t *testing.T) {
 					t.Fatal(e)
 				}
 				src := string(raw)
-				for _, required := range []string{"protectedmutation.New(", "protectedmutation.NewCoordinator(", "WithMutationCoordinator(", "NewProtectedRemediationWorker("} {
+				for _, required := range []string{"protectedmutation.New(", "protectedmutation.NewCoordinator(", "MutationDependencies{Signing: evidenceKeySigning(bootCtx, cfg),", "WithMutationCoordinator(", "NewProtectedRemediationWorker("} {
 					if !strings.Contains(src, required) {
 						t.Errorf("%s missing %s", path, required)
 					}

@@ -121,8 +121,30 @@ func (Outcome) MarshalJSON() ([]byte, error)    { return nil, ErrInvalid }
 func (o *Outcome) UnmarshalJSON([]byte) error   { *o = Outcome{}; return ErrInvalid }
 func (Operation) MarshalJSON() ([]byte, error)  { return nil, ErrInvalid }
 func (o *Operation) UnmarshalJSON([]byte) error { *o = Operation{}; return ErrInvalid }
+
+// consistent reports whether at most one of Compose and Refused is set, a
+// Compose comes with the key ID it must return, and a refusal can be
+// recorded. The zero value is consistent and refuses every operation with
+// ErrSigningUnavailable when it composes; production wiring always sets one
+// of the two (cmd's source guard).
+func (s Signing) consistent() bool {
+	if s.Compose != nil && s.Refused != nil {
+		return false
+	}
+	if (s.Compose != nil) != (s.KeyID != "") && s.Refused == nil {
+		return false
+	}
+	if s.Refused != nil && (s.KeyID != "" || !s.Refused.Valid()) {
+		return false
+	}
+	return true
+}
+
 func NewCoordinator(ctx context.Context, d MutationDependencies) (*Coordinator, error) {
 	if ctx == nil || d.Store == nil || d.Store.state == nil || d.Process == nil || d.Store.state.deps.Observations != d.Process.Observations() || absent(d.KnownHosts) || absent(d.Policy) || (d.HostKeyMode != owssh.ModeTOFU && d.HostKeyMode != owssh.ModeStrict) || !filepath.IsAbs(d.NativeStorePath) || strings.ContainsAny(d.NativeStorePath, "?\x00") || d.NativeStorePath == ":memory:" {
+		return nil, ErrInvalid
+	}
+	if !d.Signing.consistent() {
 		return nil, ErrInvalid
 	}
 	if d.Ceiling == 0 {

@@ -6,7 +6,10 @@ import (
 
 	"github.com/Hanalyx/openwatch/internal/db/dbtest"
 	"github.com/Hanalyx/openwatch/internal/knownhosts"
+	"github.com/Hanalyx/openwatch/internal/mutationresult"
 )
+
+func fixtureSigningCompose(compose func() error) (string, error) { return "k", compose() }
 
 // @spec system-kensa-executor
 // @ac AC-37
@@ -14,7 +17,7 @@ func TestMutationProtectedConstruction(t *testing.T) {
 	t.Run("system-kensa-executor/AC-37", func(t *testing.T) {
 		f := newStoreFixture(t, true)
 		c, op, claim := fixtureOperation(t, f)
-		for _, bad := range []string{"nil-context", "nil-policy", "nil-known-hosts", "relative-native", "memory-native", "memory-uri"} {
+		for _, bad := range []string{"nil-context", "nil-policy", "nil-known-hosts", "relative-native", "memory-native", "memory-uri", "compose-and-refused", "compose-without-key-id", "key-id-without-compose", "refused-with-key-id", "refused-unknown-code"} {
 			t.Run(bad, func(t *testing.T) {
 				d := c.state.deps
 				ctx := context.Background()
@@ -31,6 +34,16 @@ func TestMutationProtectedConstruction(t *testing.T) {
 					d.NativeStorePath = "/tmp/native.sqlite?mode=memory&cache=shared"
 				case "memory-native":
 					d.NativeStorePath = ":memory:"
+				case "compose-and-refused":
+					d.Signing = Signing{KeyID: "k", Compose: fixtureSigningCompose, Refused: &mutationresult.Refusal{Code: mutationresult.RefusalEvidenceKeyMissing, Message: missingKeyMessage}}
+				case "compose-without-key-id":
+					d.Signing = Signing{Compose: fixtureSigningCompose}
+				case "key-id-without-compose":
+					d.Signing = Signing{KeyID: "k"}
+				case "refused-with-key-id":
+					d.Signing = Signing{KeyID: "k", Refused: &mutationresult.Refusal{Code: mutationresult.RefusalEvidenceKeyMissing, Message: missingKeyMessage}}
+				case "refused-unknown-code":
+					d.Signing = Signing{Refused: &mutationresult.Refusal{Code: "made_up", Message: "made up"}}
 				}
 				if next, e := NewCoordinator(ctx, d); e == nil {
 					if next != nil {

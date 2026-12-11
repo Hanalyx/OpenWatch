@@ -652,7 +652,7 @@ func cmdServe(cfg *config.Config, _ []string, stdout, stderr *os.File) int {
 		slog.ErrorContext(bootCtx, "mutation terminal composition unavailable")
 		return 1
 	}
-	mutationCoordinator, err := protectedmutation.NewCoordinator(bootCtx, protectedmutation.MutationDependencies{Store: mutationStore, Process: protection.process, KnownHosts: knownhosts.NewStore(pool), HostKeyMode: owssh.ModeTOFU, Policy: cfgStore, RulesDir: scanRulesDir, NativeStorePath: kensaStorePath(bootCtx), Variables: func(ctx context.Context) (map[string]string, error) { return cfgStore.LoadScanVars(ctx) }})
+	mutationCoordinator, err := protectedmutation.NewCoordinator(bootCtx, protectedmutation.MutationDependencies{Signing: evidenceKeySigning(bootCtx, cfg), Store: mutationStore, Process: protection.process, KnownHosts: knownhosts.NewStore(pool), HostKeyMode: owssh.ModeTOFU, Policy: cfgStore, RulesDir: scanRulesDir, NativeStorePath: kensaStorePath(bootCtx), Variables: func(ctx context.Context) (map[string]string, error) { return cfgStore.LoadScanVars(ctx) }})
 	if err != nil {
 		slog.ErrorContext(bootCtx, "protected mutation composition unavailable")
 		return 1
