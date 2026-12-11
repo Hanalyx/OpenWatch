@@ -296,7 +296,7 @@ export function CoverageTab({
 
 // HostScanHistory lazily lists a host's durable scans (newest first);
 // each row links to the scan detail page. Spec frontend-scan-detail.
-function HostScanHistory({ hostId }: { hostId: string }) {
+export function HostScanHistory({ hostId }: { hostId: string }) {
   const q = useQuery({
     queryKey: ['scans', hostId],
     queryFn: async () => {
@@ -333,6 +333,11 @@ function HostScanHistory({ hostId }: { hostId: string }) {
         >
           <span style={{ color: 'var(--ow-link)' }}>
             {s.finished_at ? new Date(s.finished_at).toLocaleString() : s.status}
+            {/* A scan that finished without completing has no results, so
+                say so rather than look like an empty success (OW-OW-224). */}
+            {s.finished_at && s.status !== 'completed' ? (
+              <span style={{ color: 'var(--ow-crit)', marginLeft: 8 }}>{s.status}</span>
+            ) : null}
           </span>
           <span style={{ color: 'var(--ow-ok)' }}>{s.rules_pass} pass</span>
           <span style={{ color: 'var(--ow-crit)' }}>{s.rules_fail} fail</span>
