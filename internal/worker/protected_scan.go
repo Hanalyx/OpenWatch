@@ -104,6 +104,7 @@ func (w *ScanWorker) ProcessScan(scope *JobReadScope, j *queue.Job) {
 				ruleID = operation.Request().RuleID
 			}
 			warnScanRefused(ctx, j.ID, claim.HostID(), ruleID, receipt, diagnostics)
+			warnScanLedgerTruncated(ctx, j.ID, claim.HostID(), diagnostics)
 		}
 		// Claim before any in-process effect. The signal contains committed values;
 		// consumers invalidate their views instead of applying a stale current state.
