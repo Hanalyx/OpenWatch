@@ -49,6 +49,10 @@ type ReadCommandEvidence struct {
 	Attempt      *ReadAttempt            `json:"attempt,omitempty"`
 	Verification *ReadAttempt            `json:"verification,omitempty"`
 	Reason       string                  `json:"reason,omitempty"`
+	// Overrides are the verdicts a capped scan command changed to error.
+	Overrides []OutputCapOverride `json:"overrides,omitempty"`
+	// OverridesDropped counts overrides not stored for lack of room.
+	OverridesDropped int `json:"overrides_dropped,omitempty"`
 }
 
 func readHash(raw []byte) string { sum := sha256.Sum256(raw); return hex.EncodeToString(sum[:]) }
@@ -61,6 +65,9 @@ func readReason(e error) string {
 	}
 	if errors.Is(e, ErrReadLedgerFull) {
 		return "evidence_limit"
+	}
+	if errors.Is(e, ErrScanOutputCap) {
+		return "output_cap"
 	}
 	reason := protectedread.Reason(e)
 	if reason == string(credprotect.FailureCanceled) && errors.Is(e, context.DeadlineExceeded) && !errors.Is(e, context.Canceled) {
