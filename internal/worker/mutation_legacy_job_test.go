@@ -186,6 +186,9 @@ func TestProtectedWorkerReportsLegacyJob(t *testing.T) {
 			t.Fatal(e)
 		}
 		j, warns = processLegacyOne(t, worker, pool, ctx)
+		if s, le := job(j); s != "failed" || le != "legacy_untracked" {
+			t.Fatalf("a legacy job naming another host: job status=%s last_error=%q, want failed legacy_untracked", s, le)
+		}
 		if s, _ := read(moved); s != "approved" {
 			t.Fatalf("a legacy job naming another host changed its request to %s", s)
 		}
