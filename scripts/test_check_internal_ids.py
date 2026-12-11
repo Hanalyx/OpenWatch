@@ -46,6 +46,9 @@ class TextMode(unittest.TestCase):
             ("OW-1 and KN-2", ["OW-1", "KN-2"]),
             ("ends with an id: OW-12", ["OW-12"]),
             ("OW-96's follow-up", ["OW-96"]),
+            ("the Context Plane's own CP-12", ["CP-12"]),
+            ("two-part CP-OW-3 and OW-CP-4", ["CP-OW-3", "OW-CP-4"]),
+            ("an id with its slug OW-OW-224-scan-history", ["OW-OW-224"]),
         ]:
             with self.subTest(text=text):
                 self.assertEqual(tokens(cii.find_in_text(text)), want)
@@ -83,6 +86,8 @@ class BranchMode(unittest.TestCase):
             ("docs/a.hp-ow-3.b", ["hp-ow-3"]),
             ("ow-5-start", ["ow-5"]),
             ("feat/new-Ow-77-thing", ["Ow-77"]),
+            ("fix/cp-7-x", ["cp-7"]),
+            ("feat/ow-ow-224-scan-history", ["ow-ow-224"]),
         ]:
             with self.subTest(name=name):
                 self.assertEqual(tokens(cii.find_in_branch(name)), want)

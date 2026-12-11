@@ -9,7 +9,9 @@ scope.
 
 An id is a project symbol, optionally a second symbol, then a number:
 OW-12, OW-OW-12, HP-OW-12. The symbols are the Context Plane's project
-symbols (CP dev/skills/context-plane/namespaces): HP, KN, OW and SP.
+symbols (CP dev/skills/context-plane/namespaces), HP, KN, OW and SP, plus
+CP, the Context Plane's own. An id may be followed by a slug
+(OW-OW-12-some-slug); the id part is what is reported.
 
 Usage:
     python3 -S scripts/check-internal-ids.py branch NAME
@@ -37,8 +39,9 @@ import subprocess
 import sys
 from typing import NamedTuple
 
-# The Context Plane's project symbols. Add a symbol here when a project gets one.
-PREFIXES = ("HP", "KN", "OW", "SP")
+# The Context Plane's project symbols, plus CP for the Context Plane itself.
+# Add a symbol here when a project gets one.
+PREFIXES = ("CP", "HP", "KN", "OW", "SP")
 
 _P = "|".join(PREFIXES)
 _ID = rf"(?:{_P})(?:-(?:{_P}))?-[0-9]+"

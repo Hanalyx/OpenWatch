@@ -50,9 +50,9 @@ This repository is public. Internal tracker ids must not appear in:
 - a pull request title or description;
 - a new commit message.
 
-An internal tracker id is a project symbol (`HP`, `KN`, `OW` or `SP`),
-optionally a second symbol, then a number: `XX-12` or `XX-YY-12` for those
-symbols. Spec criteria (`AC-07`, `C-12`), CVE ids, Go versions, NIST SP 800
+An internal tracker id is a project symbol (`CP`, `HP`, `KN`, `OW` or `SP`),
+optionally a second symbol, then a number, sometimes followed by a slug:
+`XX-12` or `XX-YY-12-some-slug` for those symbols. Spec criteria (`AC-07`, `C-12`), CVE ids, Go versions, NIST SP 800
 controls such as `SP-800-53`, and pull request numbers (`#1234`) are not
 internal ids. File contents and existing history are out of scope.
 
