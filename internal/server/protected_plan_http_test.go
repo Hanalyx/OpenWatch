@@ -18,9 +18,9 @@ import (
 )
 
 // @spec api-remediation
-// @ac AC-22
+// @ac AC-29
 func TestProtectedPreviewHTTPRefusesMissingAccount(t *testing.T) {
-	t.Run("api-remediation/AC-22", func(t *testing.T) {
+	t.Run("api-remediation/AC-29", func(t *testing.T) {
 		url, pool, server := freshAPIServerWithHandles(t)
 		host := seedHostForIntel(t, pool)
 		id := seedPendingRemediation(t, pool, host, roleUserIDs[auth.RoleOpsLead], "sysctl-net-ipv4-ip-forward")
@@ -52,13 +52,13 @@ func TestProtectedPreviewHTTPRefusesMissingAccount(t *testing.T) {
 }
 
 // @spec api-remediation
-// @ac AC-23
+// @ac AC-30
 // Protected preview keeps the plan endpoint's existing gates. An anonymous
 // caller is refused before any protected work, an absent request is a 404,
 // and with no license loaded an authorized caller still reaches the
 // protected read: the endpoint is free core and is never license-gated.
 func TestProtectedPreviewKeepsAuthAndLicenseBehavior(t *testing.T) {
-	t.Run("api-remediation/AC-23", func(t *testing.T) {
+	t.Run("api-remediation/AC-30", func(t *testing.T) {
 		url, pool, server := freshAPIServerWithHandles(t)
 		host := seedHostForIntel(t, pool)
 		id := seedPendingRemediation(t, pool, host, roleUserIDs[auth.RoleOpsLead], "sysctl-net-ipv4-ip-forward")

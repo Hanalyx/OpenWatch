@@ -16,9 +16,9 @@ import (
 )
 
 // @spec api-remediation
-// @ac AC-29
+// @ac AC-36
 func TestMutationRollbackImplicitRetry(t *testing.T) {
-	t.Run("api-remediation/AC-29", func(t *testing.T) {
+	t.Run("api-remediation/AC-36", func(t *testing.T) {
 		for _, staged := range []bool{false, true} {
 			t.Run(fmt.Sprint(staged), func(t *testing.T) {
 				f, _, _, claim, _ := preparedRollback(t, true, staged)
@@ -61,9 +61,9 @@ func TestMutationRollbackImplicitRetry(t *testing.T) {
 }
 
 // @spec api-remediation
-// @ac AC-29
+// @ac AC-36
 func TestMutationConcurrentRollbackImplicitEnqueue(t *testing.T) {
-	t.Run("api-remediation/AC-29", func(t *testing.T) {
+	t.Run("api-remediation/AC-36", func(t *testing.T) {
 		f, _, op, claim, frozen := mutationTerminalFixture(t, false)
 		if _, e := f.store.Finalize(f.ctx, claim, frozen); e != nil {
 			t.Fatal(e)
@@ -146,9 +146,9 @@ func TestMutationConcurrentRollbackImplicitEnqueue(t *testing.T) {
 }
 
 // @spec api-remediation
-// @ac AC-29
+// @ac AC-36
 func TestMutationRollbackRetryLocksQueueBeforeRequest(t *testing.T) {
-	t.Run("api-remediation/AC-29", func(t *testing.T) {
+	t.Run("api-remediation/AC-36", func(t *testing.T) {
 		f, _, _, claim, _ := preparedRollback(t, true)
 		ctx, cancel := context.WithTimeout(f.ctx, 6*time.Second)
 		defer cancel()

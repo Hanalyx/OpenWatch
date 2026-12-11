@@ -10,9 +10,9 @@ import (
 )
 
 // @spec api-remediation
-// @ac AC-27
+// @ac AC-34
 func TestMutationNativeRollbackReturnFlags(t *testing.T) {
-	t.Run("api-remediation/AC-27", func(t *testing.T) {
+	t.Run("api-remediation/AC-34", func(t *testing.T) {
 		for _, tc := range []struct {
 			success, partial bool
 			want             string

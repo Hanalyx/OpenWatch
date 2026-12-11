@@ -12,9 +12,9 @@ import (
 )
 
 // @spec api-remediation
-// @ac AC-28
+// @ac AC-35
 func TestMutationRecordOnlyAndSignals(t *testing.T) {
-	t.Run("api-remediation/AC-28", func(t *testing.T) {
+	t.Run("api-remediation/AC-35", func(t *testing.T) {
 		f := newStoreFixture(t, true)
 		c, op, claim := fixtureOperation(t, f)
 		calls := 0
@@ -98,9 +98,9 @@ func TestMutationPreEntryDeferral(t *testing.T) {
 }
 
 // @spec api-remediation
-// @ac AC-28
+// @ac AC-35
 func TestMutationExpiredEntryRecovery(t *testing.T) {
-	t.Run("api-remediation/AC-28", func(t *testing.T) {
+	t.Run("api-remediation/AC-35", func(t *testing.T) {
 		f := newStoreFixture(t, true)
 		f.ceiling = 12 * time.Second
 		c, op, claim := fixtureOperation(t, f)

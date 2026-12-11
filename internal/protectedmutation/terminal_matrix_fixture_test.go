@@ -73,9 +73,9 @@ func mutationTerminalSnapshot(t *testing.T, f *storeFixture) []byte {
 }
 
 // @spec api-remediation
-// @ac AC-28
+// @ac AC-35
 func TestMutationAtomicFailureMatrix(t *testing.T) {
-	t.Run("api-remediation/AC-28", func(t *testing.T) {
+	t.Run("api-remediation/AC-35", func(t *testing.T) {
 		for _, failed := range []bool{false, true} {
 			t.Run(fmt.Sprint(failed), func(t *testing.T) {
 				f, _, _, claim, frozen := mutationTerminalFixture(t, failed)
@@ -262,9 +262,9 @@ func TestMutationAtomicFeedAndLostSignalReply(t *testing.T) {
 }
 
 // @spec api-remediation
-// @ac AC-28
+// @ac AC-35
 func TestMutationLostTerminalCommitReply(t *testing.T) {
-	t.Run("api-remediation/AC-28", func(t *testing.T) {
+	t.Run("api-remediation/AC-35", func(t *testing.T) {
 		f, _, _, claim, frozen := mutationTerminalFixture(t, true)
 		calls := 0
 		e := claim.state.budget.Record(func(ctx context.Context) error {

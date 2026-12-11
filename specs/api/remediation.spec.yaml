@@ -1,7 +1,7 @@
 spec:
   id: api-remediation
   title: Remediation governance - request/approve lifecycle, projected lift, and queued single-rule execute/rollback (OpenWatch Core, free)
-  version: "1.11.0"
+  version: "1.12.0"
   status: approved
   tier: 1
 
@@ -953,7 +953,7 @@ spec:
           credentials: session cookie of the caller
         caller: {role: viewer, permission: "remediation:read"}
         cases:
-          mapping: {test: TestProtectedPlanFailureDistinctions, row: timed_out, error: an error wrapping context.DeadlineExceeded}
+          mapping: {test: TestProtectedPlanTimeout, error: "an error wrapping context.DeadlineExceeded and a cause naming 192.0.2.10:22"}
           real_deadline: {test: TestProtectedPreviewRealCaptureAndOrigin, mode: operation-timeout, preview_ceiling: 13s, host: holds the reviewed capture command open until the session ends}
       expected_output:
         status: 504
@@ -965,7 +965,8 @@ spec:
             retryable: false
             human_message: the original preview deadline expired
             detail: {reason: timeout, read_kind: preview, coverage: unavailable}
-    - id: AC-22
+        body_excludes: [the wrapped cause, 192.0.2.10]
+    - id: AC-29
       description: >
         Authenticated real GET plan invokes protected capture and never
         mutation, even with an apply-capable backend: any command outside the
@@ -1011,7 +1012,7 @@ spec:
         every_real_case:
           protection_process_status_available: true
           credprotect_submissions_for_host: {slot_held: 0, outcome_at_null: 0}
-    - id: AC-23
+    - id: AC-30
       description: >
         Refusal 409, unavailable 503, genuine failure 502 and operation timeout
         504 carry safe closed reasons. No raw engine text, credentials,
@@ -1061,7 +1062,7 @@ spec:
         every_case_body_contains_sentinel: false
         recovery_detail: {status_and_body: identical to the same reason without recovery detail, body_contains_blocking_ids: false, body_contains_notice: false}
         http_gates: {anonymous: 401 or 403, absent_request: 404, unlicensed_viewer: {status: 503, body_contains: no_credential, license_denial: none}, plan_stub_calls: 0}
-    - id: AC-24
+    - id: AC-31
       description: >
         Real TLS request canceled in TCP, handshake, admission wait and capture
         retains cancellation. No later launch; HTTP drain joins before closing
@@ -1069,7 +1070,7 @@ spec:
       priority: critical
       references_constraints: [C-11]
       inputs:
-        test: TestProtectedPreviewTLSCancellation (shares testProtectedPreviewReal with AC-22)
+        test: TestProtectedPreviewTLSCancellation (shares testProtectedPreviewReal with AC-29)
         build_constraint: protected_plan_real_linux_test.go (GOOS=linux by filename suffix, no //go:build line); needs the test database and /proc/net/tcp
         operation: GET /api/v1/remediation/requests/{id}/plan as auth.RoleOpsLead over TLS, client request context canceled by the test
         request: seedPendingRemediation, rule sysctl-net-ipv4-ip-forward, host credential operator/password on a loopback endpoint
@@ -1101,7 +1102,7 @@ spec:
         every_case:
           protection_process_status_available: true
           credprotect_submissions_for_host: {slot_held: 0, outcome_at_null: 0}
-    - id: AC-25
+    - id: AC-32
       description: >
         Error plus committed-looking partial result records the journal and an
         authoritative failure: the request and queue fail, the rule is not
@@ -1159,7 +1160,7 @@ spec:
             row_counts: {remediation_transactions: 1, mutation_receipts: 1, mutation_entries: 1}
             duplicate_enqueue: {error: nil, existing: true, action_id: unchanged, job_id: unchanged}
             after_rebound_process_mutation: {network_execs: 2, network_authentications: 1}
-    - id: AC-26
+    - id: AC-33
       description: >
         Duplicate enqueue returns the existing action and a second claim of the
         same job is record-only; a budget canceled before binding grants no
@@ -1232,7 +1233,7 @@ spec:
           finalize_error: nil
           mutation_entries_for_action: 1
           active_entry_id: non-null
-    - id: AC-27
+    - id: AC-34
       description: >
         A second claim of the same rollback job is record-only and cannot enter
         while the first runs. A rollback uses only its own request's retained
@@ -1314,7 +1315,7 @@ spec:
         staged_rollback_entry: {engine_calls: 1, mutation_entries_for_action: 1}
         json_integer_identity: {distinct_large_integers_equal: false, whitespace_only_difference_equal: true}
         other_requests_target: {control: Existing true, explicit: error, implicit: error, second_request_actions: 0, remediation_jobs: unchanged, queued_rollback_intents: unchanged, first_request_journal: unchanged}
-    - id: AC-28
+    - id: AC-35
       description: >
         Every writer and affected-row failure rolls back the entire terminal
         bundle. Identical retry and lost commit acknowledgment resolve from
@@ -1367,7 +1368,7 @@ spec:
           terminal_audit_outcome: failure (audit_events id uuid.NewSHA1(action_id, "terminal-audit"))
           stored: {remediation_requests.status: partially_applied, remediation_transactions.phase_result: partially_applied, mutation_host_heads.active_entry_id: not null}
           replay_after_later_edit: {replayed: true, receipt_digest: equal to the first, remediation_transactions_for_action: 1}
-    - id: AC-29
+    - id: AC-36
       description: >
         Grants, v2 HMAC fields, actor type, fixed target and duplicate behavior
         are checked; an accepted enqueue records exactly one action, job and
@@ -1435,7 +1436,7 @@ spec:
           other_host: {request_status: approved, warn: one with request_status approved}
           different_key: {request_status: approved, warn_naming_request: none}
         worker_legacy: {foreign_executor: NewProtectedRemediationWorker error, job_queue_status: failed, mutation_actions: 0, engine_calls: 0}
-    - id: AC-30
+    - id: AC-37
       description: >
         Stored summaries keep completed, failed and not_recorded distinct, and
         cancellation cannot erase not_recorded. An existing NULL is unknown. The

@@ -32,9 +32,9 @@ func mutationAPIFixture(t *testing.T) (string, *pgxpool.Pool, *Server) {
 }
 
 // @spec api-remediation
-// @ac AC-29
+// @ac AC-36
 func TestAPIMutationV2EnqueueAndDuplicate(t *testing.T) {
-	t.Run("api-remediation/AC-29", func(t *testing.T) {
+	t.Run("api-remediation/AC-36", func(t *testing.T) {
 		url, pool, srv := mutationAPIFixture(t)
 		host := seedHostForIntel(t, pool)
 		id := seedRemediationInStatus(t, pool, host, roleUserIDs[auth.RoleOpsLead], "mutation-fixture", "approved")

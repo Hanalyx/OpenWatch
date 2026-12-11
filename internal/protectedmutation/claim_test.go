@@ -97,9 +97,9 @@ func (f *storeFixture) claimPending(t *testing.T) (Claim, *credprotect.MutationB
 }
 
 // @spec api-remediation
-// @ac AC-29
+// @ac AC-36
 func TestMutationProductionCatalogUnavailable(t *testing.T) {
-	t.Run("api-remediation/AC-29", func(t *testing.T) {
+	t.Run("api-remediation/AC-36", func(t *testing.T) {
 		f := newStoreFixture(t, false)
 		if _, e := f.store.Enqueue(f.ctx, EnqueueRequest{RequestID: f.request, Kind: mutationjob.Apply, Actor: audit.SystemActor()}); !errors.Is(e, ErrCatalogUnavailable) {
 			t.Fatal("unreviewed catalog admitted", e)
@@ -112,9 +112,9 @@ func TestMutationProductionCatalogUnavailable(t *testing.T) {
 }
 
 // @spec api-remediation
-// @ac AC-26
+// @ac AC-33
 func TestMutationDurableClaims(t *testing.T) {
-	t.Run("api-remediation/AC-26", func(t *testing.T) {
+	t.Run("api-remediation/AC-33", func(t *testing.T) {
 		f := newStoreFixture(t, true)
 		r := f.enqueue(t)
 		var wg sync.WaitGroup
@@ -166,9 +166,9 @@ func TestMutationDurableClaims(t *testing.T) {
 }
 
 // @spec api-remediation
-// @ac AC-29
+// @ac AC-36
 func TestMutationDependencyCannotBeImpliedByCatalog(t *testing.T) {
-	t.Run("api-remediation/AC-29", func(t *testing.T) {
+	t.Run("api-remediation/AC-36", func(t *testing.T) {
 		f := newStoreFixture(t, false)
 		f.store.state.catalogReady = true
 		if _, e := f.store.Enqueue(f.ctx, EnqueueRequest{RequestID: f.request, Kind: mutationjob.Apply, Actor: audit.SystemActor()}); !errors.Is(e, ErrDependencyUnavailable) {
@@ -178,9 +178,9 @@ func TestMutationDependencyCannotBeImpliedByCatalog(t *testing.T) {
 }
 
 // @spec api-remediation
-// @ac AC-26
+// @ac AC-33
 func TestMutationCanceledBudgetCannotBindAuthority(t *testing.T) {
-	t.Run("api-remediation/AC-26", func(t *testing.T) {
+	t.Run("api-remediation/AC-33", func(t *testing.T) {
 		f := newStoreFixture(t, true)
 		f.enqueue(t)
 		job, jobCtx, e := queue.Dequeue(f.ctx, f.pool)

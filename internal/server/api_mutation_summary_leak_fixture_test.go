@@ -60,13 +60,13 @@ func protectedInternals(t *testing.T, pool *pgxpool.Pool, request uuid.UUID) []s
 }
 
 // @spec api-remediation
-// @ac AC-30
+// @ac AC-37
 // A recorded protected mutation reaches the API only as its closed summary.
 // The request read, the list, and the 409 and 503 refusals carry none of the
 // mutation's stored internals, and completed and failed outcomes stay
 // distinct from each other and from not_recorded.
 func TestAPIMutationSummaryLeaksNoInternals(t *testing.T) {
-	t.Run("api-remediation/AC-30", func(t *testing.T) {
+	t.Run("api-remediation/AC-37", func(t *testing.T) {
 		keys := []string{"disposition", "kind", "origin_disposition", "progress", "reason", "unresolved", "version"}
 		for _, tc := range []struct {
 			name        string

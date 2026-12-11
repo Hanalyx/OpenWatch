@@ -11,14 +11,14 @@ import (
 )
 
 // @spec api-remediation
-// @ac AC-27
+// @ac AC-34
 // A rollback uses only its own request's retained journal. Another request
 // on the same host, executed and otherwise eligible, cannot name the first
 // request's transaction as its target, explicitly or by implicit selection,
 // whether it shares the rule or not; the refusal leaves no action, job or
 // intent, and the original journal is unchanged.
 func TestMutationRollbackRefusesAnotherRequestsTarget(t *testing.T) {
-	t.Run("api-remediation/AC-27", func(t *testing.T) {
+	t.Run("api-remediation/AC-34", func(t *testing.T) {
 		for _, rule := range []string{"mutation-fixture", "other-fixture-rule"} {
 			t.Run(rule, func(t *testing.T) {
 				f, _, _, claim, _ := preparedRollback(t, false)

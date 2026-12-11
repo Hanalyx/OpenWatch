@@ -105,7 +105,7 @@ func processLegacyOne(t *testing.T, worker *RemediationWorker, pool *pgxpool.Poo
 }
 
 // @spec api-remediation
-// @ac AC-29
+// @ac AC-36
 // A remediation job the earlier version queued, left on the queue across the
 // upgrade, is never run. It is not lost silently either: the worker logs one
 // WARN naming the job, the request and the reason, and a queued execute moves
@@ -114,7 +114,7 @@ func processLegacyOne(t *testing.T, worker *RemediationWorker, pool *pgxpool.Poo
 // leaves its request as it was. A v1 job whose signature does not verify
 // changes no request.
 func TestProtectedWorkerReportsLegacyJob(t *testing.T) {
-	t.Run("api-remediation/AC-29", func(t *testing.T) {
+	t.Run("api-remediation/AC-36", func(t *testing.T) {
 		worker, pool, queueKey, ctx := protectedLegacyWorker(t)
 		user := seedUser(t, pool)
 		host := seedHost(t, pool, user)

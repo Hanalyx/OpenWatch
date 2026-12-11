@@ -137,9 +137,9 @@ func appliedRollbackTarget(t *testing.T, version int, staged bool) (*storeFixtur
 }
 
 // @spec api-remediation
-// @ac AC-27
+// @ac AC-34
 func TestMutationNativeRollbackTargetChanges(t *testing.T) {
-	t.Run("api-remediation/AC-27", func(t *testing.T) {
+	t.Run("api-remediation/AC-34", func(t *testing.T) {
 		for _, mode := range []string{"file-loss", "changed-prestate", "changed-prestate-before-capture", "zero-reversible"} {
 			t.Run(mode, func(t *testing.T) {
 				f, c, op, claim, db := preparedRollback(t, mode != "changed-prestate-before-capture")
@@ -181,9 +181,9 @@ func TestMutationNativeRollbackTargetChanges(t *testing.T) {
 }
 
 // @spec api-remediation
-// @ac AC-27
+// @ac AC-34
 func TestMutationStaleRollbackPreservesApply(t *testing.T) {
-	t.Run("api-remediation/AC-27", func(t *testing.T) {
+	t.Run("api-remediation/AC-34", func(t *testing.T) {
 		for _, mode := range []string{"restored", "partial-error", "stale-success"} {
 			t.Run(mode, func(t *testing.T) {
 				f, c, op, claim, _ := preparedRollback(t, true)
@@ -258,9 +258,9 @@ func TestMutationStaleRollbackPreservesApply(t *testing.T) {
 }
 
 // @spec api-remediation
-// @ac AC-27
+// @ac AC-34
 func TestMutationStagedRollbackEntry(t *testing.T) {
-	t.Run("api-remediation/AC-27", func(t *testing.T) {
+	t.Run("api-remediation/AC-34", func(t *testing.T) {
 		f, c, op, claim, _ := preparedRollback(t, true, true)
 		calls := 0
 		c.state.run = func(context.Context, *Operation) (*mutationresult.ApplyResult, *mutationresult.RollbackResult, error) {

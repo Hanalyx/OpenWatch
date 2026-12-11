@@ -14,9 +14,9 @@ import (
 )
 
 // @spec api-remediation
-// @ac AC-25
+// @ac AC-32
 func TestMutationWorkerRetainsFailedPartial(t *testing.T) {
-	t.Run("api-remediation/AC-25", func(t *testing.T) {
+	t.Run("api-remediation/AC-32", func(t *testing.T) {
 		pool := dbtest.FreshPool(t)
 		host := seedHost(t, pool, seedUniqueUser(t, pool))
 		recorder := &emitRecorder{}

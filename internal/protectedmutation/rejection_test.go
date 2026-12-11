@@ -11,9 +11,9 @@ import (
 )
 
 // @spec api-remediation
-// @ac AC-29
+// @ac AC-36
 func TestMutationLegacyJobRefusesWithoutTrustingTarget(t *testing.T) {
-	t.Run("api-remediation/AC-29", func(t *testing.T) {
+	t.Run("api-remediation/AC-36", func(t *testing.T) {
 		f := newStoreFixture(t, true)
 		if _, e := queue.Enqueue(f.ctx, f.pool, "remediation", map[string]any{"version": 1, "host_id": uuid.NewString(), "request_id": f.request}); e != nil {
 			t.Fatal(e)
@@ -38,9 +38,9 @@ func TestMutationLegacyJobRefusesWithoutTrustingTarget(t *testing.T) {
 }
 
 // @spec api-remediation
-// @ac AC-29
+// @ac AC-36
 func TestMutationRejectedLinkedJobIsRecordOnly(t *testing.T) {
-	t.Run("api-remediation/AC-29", func(t *testing.T) {
+	t.Run("api-remediation/AC-36", func(t *testing.T) {
 		f := newStoreFixture(t, true)
 		action := f.enqueue(t)
 		j, ctx, e := queue.Dequeue(f.ctx, f.pool)
@@ -64,9 +64,9 @@ func TestMutationRejectedLinkedJobIsRecordOnly(t *testing.T) {
 }
 
 // @spec api-remediation
-// @ac AC-29
+// @ac AC-36
 func TestMutationRejectedEnteredJobPreservesHold(t *testing.T) {
-	t.Run("api-remediation/AC-29", func(t *testing.T) {
+	t.Run("api-remediation/AC-36", func(t *testing.T) {
 		f := newStoreFixture(t, true)
 		c, op, claim := fixtureOperation(t, f)
 		c.state.run = func(context.Context, *Operation) (*mutationresult.ApplyResult, *mutationresult.RollbackResult, error) {

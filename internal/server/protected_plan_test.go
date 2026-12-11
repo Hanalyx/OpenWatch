@@ -14,9 +14,9 @@ import (
 )
 
 // @spec api-remediation
-// @ac AC-23
+// @ac AC-30
 func TestProtectedPreviewSafeFailures(t *testing.T) {
-	t.Run("api-remediation/AC-23", func(t *testing.T) {
+	t.Run("api-remediation/AC-30", func(t *testing.T) {
 		secret := errors.New("fixture-private-native-owner-password-command-output")
 		for _, c := range []struct {
 			reason credprotect.FailureReason
@@ -61,12 +61,12 @@ func TestPreviewLegacyMessageDoesNotLeakRawError(t *testing.T) {
 }
 
 // @spec api-remediation
-// @ac AC-23
+// @ac AC-30
 // Recovery detail on a refusal names blocking submissions and a native-owner
 // notice. The preview answers with the same closed status and reason as
 // without it, and its body carries neither the blocking IDs nor the notice.
 func TestProtectedPreviewFailureHidesRecoveryDetail(t *testing.T) {
-	t.Run("api-remediation/AC-23", func(t *testing.T) {
+	t.Run("api-remediation/AC-30", func(t *testing.T) {
 		blocking := []uuid.UUID{uuid.New(), uuid.New()}
 		notice := "fixture native owner pid 4242 on machine fixture-host-9f3c holds the slot"
 		for _, reason := range []credprotect.FailureReason{credprotect.FailureBlocked, credprotect.FailureSlotBusy, credprotect.FailureRecoveryRequired, credprotect.FailureNotRecorded, credprotect.FailureTransport} {
@@ -141,6 +141,39 @@ func TestProtectedPlanFailureDistinctions(t *testing.T) {
 				t.Errorf("%s and %s get the same answer %s", other, row.distinction, answer)
 			}
 			seen[answer] = row.distinction
+		}
+	})
+}
+
+// @spec api-remediation
+// @ac AC-24
+// A preview whose deadline expires has an answer of its own: 504
+// remediation.plan_timeout, fault external, not retryable, under the fixed
+// message, with detail.reason timeout, read_kind preview and coverage
+// unavailable, and no error text.
+func TestProtectedPlanTimeout(t *testing.T) {
+	t.Run("api-remediation/AC-24", func(t *testing.T) {
+		w := httptest.NewRecorder()
+		writePlanFailure(w, fmt.Errorf("preview: %w: fixture-wrapped-cause 192.0.2.10:22", context.DeadlineExceeded))
+		var body struct {
+			Error struct {
+				Code      string         `json:"code"`
+				Fault     string         `json:"fault"`
+				Retryable bool           `json:"retryable"`
+				Message   string         `json:"human_message"`
+				Detail    map[string]any `json:"detail"`
+			} `json:"error"`
+		}
+		if e := json.Unmarshal(w.Body.Bytes(), &body); e != nil {
+			t.Fatal(e, w.Body.String())
+		}
+		got := body.Error
+		if w.Code != 504 || got.Code != "remediation.plan_timeout" || got.Fault != "external" || got.Retryable || got.Message != "the original preview deadline expired" ||
+			got.Detail["reason"] != "timeout" || got.Detail["read_kind"] != "preview" || got.Detail["coverage"] != "unavailable" || len(got.Detail) != 3 {
+			t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
+		}
+		if strings.Contains(w.Body.String(), "fixture-wrapped-cause") || strings.Contains(w.Body.String(), "192.0.2.10") {
+			t.Fatalf("body carries the error text: %s", w.Body.String())
 		}
 	})
 }

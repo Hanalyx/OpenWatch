@@ -9,9 +9,9 @@ import (
 )
 
 // @spec api-remediation
-// @ac AC-29
+// @ac AC-36
 func TestAPIMutationRefusesUnavailableProductionCatalog(t *testing.T) {
-	t.Run("api-remediation/AC-29", func(t *testing.T) {
+	t.Run("api-remediation/AC-36", func(t *testing.T) {
 		url, pool := freshAPIServer(t)
 		host := seedHostForIntel(t, pool)
 		for _, target := range []struct{ status, verb string }{{"approved", "execute"}, {"staged", "rollback"}} {
