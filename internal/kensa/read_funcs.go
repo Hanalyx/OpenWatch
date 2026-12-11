@@ -53,7 +53,14 @@ func NewProductionReadFuncs(d ReadDependencies) (ScanFunc, PlanFunc, error) {
 			// Kensa v0.10.0 exposes Plan through its engine assembly. This private,
 			// per-operation service has an in-memory log and a capture-only transport.
 			// It is never shared with the apply/rollback service or returned to callers.
-			service, e := pkgkensa.DefaultWithTransportFactory(work, ":memory:", f)
+			// It composes with KENSA_SIGNING_KEY empty: planning signs nothing,
+			// and an operator's unusable key must not take the preview down.
+			var service *pkgkensa.Service
+			e := ComposeWithoutSigningKey(func() error {
+				var e error
+				service, e = pkgkensa.DefaultWithTransportFactory(work, ":memory:", f)
+				return e
+			})
 			if e != nil {
 				return e
 			}

@@ -31,6 +31,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"unicode"
 )
@@ -396,6 +397,8 @@ func checkKeptPublicKey(path string, want ed25519.PublicKey) error {
 // meanwhile (system-kensa-evidence-key C-03). KENSA_SIGNING_KEY is restored
 // to its earlier value, or unset again, before returning.
 func ComposeWithEvidenceKey(configured, publicDir string, compose func() error) (EvidenceKey, error) {
+	signingEnvMu.Lock()
+	defer signingEnvMu.Unlock()
 	key, raw, err := resolveEvidenceKey(os.Getenv, configured, publicDir)
 	if err != nil {
 		return EvidenceKey{}, err
@@ -416,6 +419,24 @@ func ComposeWithEvidenceKey(configured, publicDir string, compose func() error) 
 		return EvidenceKey{}, err
 	}
 	return key, nil
+}
+
+// signingEnvMu serializes every Kensa engine composition in the process.
+// KENSA_SIGNING_KEY is process-wide and Kensa reads it while composing, so a
+// composition that sets it must not overlap another composition.
+var signingEnvMu sync.Mutex
+
+// ComposeWithoutSigningKey runs compose with KENSA_SIGNING_KEY empty, then
+// puts the operator's setting back. A read-only composition, such as the
+// plan preview, uses it so that an operator's unusable key cannot fail it
+// and is never loaded into it (system-kensa-evidence-key C-04). Kensa still
+// creates a signer inside the composition, but planning signs nothing.
+func ComposeWithoutSigningKey(compose func() error) error {
+	signingEnvMu.Lock()
+	defer signingEnvMu.Unlock()
+	restore := setEnvFor(KensaSigningKeyEnv, "")
+	defer restore()
+	return compose()
 }
 
 // setEnvFor sets name to value and returns a function that puts back the

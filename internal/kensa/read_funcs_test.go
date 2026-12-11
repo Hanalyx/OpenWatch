@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"io"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -151,6 +153,48 @@ func TestProtectedKensaRealOSAndCheckFailures(t *testing.T) {
 				}
 				t.Logf("stage=%s remote_commands=%d rules=%d unsupported=%d", stage, f.commands.Load(), d.Rules, d.Unsupported)
 			})
+		}
+	})
+}
+
+// @spec system-kensa-evidence-key
+// @ac AC-08
+// The protected plan preview composes with KENSA_SIGNING_KEY empty, so an
+// operator's unusable key cannot take the preview down, and the operator's
+// setting is put back afterwards (C-04).
+func TestProtectedPreviewComposesWithoutSigningKey(t *testing.T) {
+	t.Run("system-kensa-evidence-key/AC-08", func(t *testing.T) {
+		f := newOwnedReadHandlerFixture(t, func(s gossh.Session) {
+			command := s.RawCommand()
+			switch {
+			case strings.Contains(command, "/usr/bin/id"):
+				_, _ = io.WriteString(s, "0\n")
+			case command == "sysctl -n 'net.ipv4.ip_forward'":
+				_, _ = io.WriteString(s, "0\n")
+			case strings.HasPrefix(command, "if [ -e '/etc/sysctl.d/99-kensa_net.ipv4.ip_forward.conf'"):
+				_, _ = io.WriteString(s, "__KENSA_ABSENT__")
+			default:
+				_ = s.Exit(99)
+				return
+			}
+			_ = s.Exit(0)
+		})
+		gone := filepath.Join(t.TempDir(), "operator-gone.key")
+		t.Setenv(KensaSigningKeyEnv, gone)
+		_, preview, e := NewProductionReadFuncs(f.coordinator.state.deps)
+		if e != nil {
+			t.Fatal(e)
+		}
+		op := f.begin(t, PreviewRead)
+		plan, _, e := preview(context.Background(), op)
+		if e != nil || plan == nil || plan.RuleID != "sysctl-net-ipv4-ip-forward" {
+			t.Fatal("preview failed with an unusable operator signing key", plan, e)
+		}
+		if _, e = op.Finish(); e != nil {
+			t.Fatal(e)
+		}
+		if got := os.Getenv(KensaSigningKeyEnv); got != gone {
+			t.Fatalf("KENSA_SIGNING_KEY = %q after the preview, want the operator's %q", got, gone)
 		}
 	})
 }
