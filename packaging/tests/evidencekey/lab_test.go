@@ -13,6 +13,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -199,6 +200,20 @@ func kensaVerifyBin(t *testing.T, app string) string {
 // registers the fixture host through a serve process with the key in place.
 func newLab(t *testing.T) *lab {
 	t.Helper()
+	return buildLab(t, false)
+}
+
+// newPinnedCorpusLab is newLab with the whole pinned Kensa rules tree as the
+// rules directory, copied from the module directory the source lock pins.
+// Preview needs it: a one-rule directory is not the pinned corpus, so a
+// preview of it refuses before any command.
+func newPinnedCorpusLab(t *testing.T) *lab {
+	t.Helper()
+	return buildLab(t, true)
+}
+
+func buildLab(t *testing.T, pinnedCorpus bool) *lab {
+	t.Helper()
 	parent := testDSN(t)
 	requireContainerTests(t)
 	app := appDir(t)
@@ -216,13 +231,18 @@ func newLab(t *testing.T) *lab {
 
 	l.rulesDir = filepath.Join(l.work, "rules")
 	_ = os.MkdirAll(l.rulesDir, 0o755)
-	rule, err := os.ReadFile(filepath.Join(app, "internal", "kensa", "testdata", "evidencekey", labRule+".yml"))
-	if err != nil {
-		t.Fatal(err)
+	if pinnedCorpus {
+		copyPinnedRules(t, app, l.rulesDir)
+	} else {
+		rule, err := os.ReadFile(filepath.Join(app, "internal", "kensa", "testdata", "evidencekey", labRule+".yml"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(l.rulesDir, labRule+".yml"), rule, 0o644); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if err := os.WriteFile(filepath.Join(l.rulesDir, labRule+".yml"), rule, 0o644); err != nil {
-		t.Fatal(err)
-	}
+	var err error
 
 	l.keys = filepath.Join(l.work, "keys")
 	l.keyFile = filepath.Join(l.keys, "kensa-evidence.key")
@@ -721,8 +741,11 @@ func (l *lab) createFixtureHost() {
 }
 
 // newRequest creates an approved remediation request through the API.
-func (l *lab) newRequest() uuid.UUID {
-	r := l.api("POST", "/api/v1/remediation/requests", map[string]any{"host_id": l.hostID, "rule_id": labRule})
+func (l *lab) newRequest() uuid.UUID { return l.newRequestFor(labRule) }
+
+// newRequestFor creates a remediation request for rule on the lab host.
+func (l *lab) newRequestFor(rule string) uuid.UUID {
+	r := l.api("POST", "/api/v1/remediation/requests", map[string]any{"host_id": l.hostID, "rule_id": rule})
 	if r.status != 201 {
 		l.t.Fatalf("create remediation request: %s", r)
 	}
@@ -809,4 +832,60 @@ func (l *lab) verify(rec record, trust string) (int, string) {
 	cmd := exec.Command(l.kensaVerify, "verify", f, "--trust-dir", trust, "--format", "json")
 	out, _ := cmd.CombinedOutput()
 	return cmd.ProcessState.ExitCode(), string(out)
+}
+
+// copyPinnedRules copies the rules tree of the Kensa module the source lock
+// pins into dir. The module directory is read only; the copy is checked
+// against every rules/ digest in the lock, so it follows a version bump and
+// fails rather than run a lab on a corpus the lock does not name.
+func copyPinnedRules(t *testing.T, app, dir string) {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join(app, "internal", "ssh", "sudo_sources.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var lock struct {
+		Sources []struct {
+			Kind, Version string
+			Files         []struct{ Path, SHA256 string }
+		}
+	}
+	if err = json.Unmarshal(raw, &lock); err != nil {
+		t.Fatal(err)
+	}
+	version, want := "", map[string]string{}
+	for _, src := range lock.Sources {
+		if src.Kind == "kensa" {
+			version = src.Version
+			for _, f := range src.Files {
+				if rel, ok := strings.CutPrefix(f.Path, "rules/"); ok {
+					want[rel] = f.SHA256
+				}
+			}
+		}
+	}
+	cmd := exec.Command("go", "list", "-m", "-f", "{{.Dir}} {{.Version}}", "github.com/Hanalyx/kensa")
+	cmd.Dir = app
+	out, err := cmd.Output()
+	fields := strings.Fields(string(out))
+	if err != nil || len(fields) != 2 || fields[1] != version || len(want) == 0 {
+		t.Fatalf("pinned Kensa module: %v %q, lock version %s with %d rule files", err, fields, version, len(want))
+	}
+	src := filepath.Join(fields[0], "rules")
+	for rel, digest := range want {
+		b, err := os.ReadFile(filepath.Join(src, filepath.FromSlash(rel)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if sum := sha256.Sum256(b); hex.EncodeToString(sum[:]) != digest {
+			t.Fatalf("rules/%s differs from the source lock", rel)
+		}
+		target := filepath.Join(dir, filepath.FromSlash(rel))
+		if err = os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err = os.WriteFile(target, b, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
 }

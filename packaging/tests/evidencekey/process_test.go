@@ -17,10 +17,10 @@ import (
 )
 
 // @ac AC-09
-// @ac AC-08
-// With the signing key missing, a scan of the fixture completes and the
-// read-only plan preview stays live, while serve logs the refusal.
-func TestKensaEvidenceKey_ScanAndPlanWithUnusableKey(t *testing.T) {
+// With the signing key missing, a scan of the fixture completes while serve
+// logs the refusal. The plan preview with the key missing is AC-08's own lab
+// below, since preview needs the pinned corpus and this lab has one rule.
+func TestKensaEvidenceKey_ScanWithUnusableKey(t *testing.T) {
 	l := newLab(t)
 	l.evidenceEnv = []string{"OPENWATCH_KENSA_EVIDENCE_SIGNING_KEY_FILE=" + filepath.Join(l.work, "absent.key")}
 	s := l.startServe()
@@ -53,19 +53,38 @@ func TestKensaEvidenceKey_ScanAndPlanWithUnusableKey(t *testing.T) {
 			t.Errorf("scan status %v with %v rule results, want completed with 1", scan["status"], total)
 		}
 	})
+}
+
+// planRule has supported preview reads in the reviewed catalog; the lab rule
+// has none, so its preview refuses whatever the key.
+const planRule = "sysctl-net-ipv4-ip-forward"
+
+// @ac AC-08
+// Restated in 1.3.0 (OW-96): the plan preview with the key missing runs on a
+// lab whose rules directory is the whole pinned corpus, for a rule the
+// reviewed catalog can preview, and the preview changes nothing on the host.
+func TestKensaEvidenceKey_PlanWithUnusableKey(t *testing.T) {
+	l := newPinnedCorpusLab(t)
+	l.evidenceEnv = []string{"OPENWATCH_KENSA_EVIDENCE_SIGNING_KEY_FILE=" + filepath.Join(l.work, "absent.key")}
+	s := l.startServe()
+	l.login()
 
 	t.Run("system-kensa-evidence-key/AC-08", func(t *testing.T) {
 		if st := s.startup(); st["plan_preview"] != true {
 			t.Errorf("startup log plan_preview %v, want true", st["plan_preview"])
 		}
-		id := l.newRequest()
+		state := func() string {
+			return l.sshExec("sh", "-c", "sysctl -n net.ipv4.ip_forward; cat /etc/sysctl.conf /etc/sysctl.d/* 2>/dev/null | sha256sum")
+		}
+		before := state()
+		id := l.newRequestFor(planRule)
 		r := l.api("GET", "/api/v1/remediation/requests/"+id.String()+"/plan", nil)
 		steps, _ := r.body["steps"].([]any)
 		if r.status != 200 || len(steps) == 0 {
 			t.Errorf("plan with the key missing: %s with %d steps, want 200 with the live steps", r, len(steps))
 		}
-		if mode := l.hostMode(); mode != "600" {
-			t.Errorf("host mode after plan = %s, want 600 (planning changes nothing)", mode)
+		if after := state(); after != before {
+			t.Errorf("host sysctl state changed across the plan (planning changes nothing)")
 		}
 	})
 }

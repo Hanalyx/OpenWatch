@@ -49,7 +49,7 @@ spec:
   # In AC-19 the refused execute is counted against the request and against
   # the totals before it: the job of the remediation v0.8.6 ran before the
   # upgrade stays in the queue as completed (strict CI at 09f149fb).
-  version: "1.0.0"
+  version: "1.1.0"
   status: draft
   tier: 1
 
@@ -483,16 +483,23 @@ spec:
         is dropped: the server holds no key state and no unavailable reason,
         so a live plan closure answers the same with any key (api-remediation
         AC-13), and the process case shows apply refused while the preview
-        answers 200.
+        answers 200. Restated in 1.1.0 (OW-96): the process case runs in its
+        own lab whose rules directory is the whole pinned Kensa corpus, copied
+        from the module directory the source lock pins and checked against
+        its digests, and previews sysctl-net-ipv4-ip-forward, a rule with
+        supported preview reads. A one-rule directory is not the pinned
+        corpus, so preview refuses it whatever the key, and the lab rule
+        etc-group-backup-permissions has no supported preview read.
       priority: high
       references_constraints: [C-04]
       inputs:
         cases:
           composition: {function: kensa.NewProductionReadFuncs, key: "KENSA_SIGNING_KEY=<tmp>/operator-gone.key", host: local SSH fixture answering the reviewed preview commands}
-          process: {process: "dist/openwatch serve", key_file: "<tmp>/absent.key", host: local SSH fixture, request: "GET /api/v1/remediation/requests/{rid}/plan"}
+          process: {process: "dist/openwatch serve", key_file: "<tmp>/absent.key", host: local SSH fixture, rules_dir: "the pinned Kensa rules tree", rule: sysctl-net-ipv4-ip-forward, request: "GET /api/v1/remediation/requests/{rid}/plan", test: TestKensaEvidenceKey_PlanWithUnusableKey}
+          replaces: '1.0.0 process case in TestKensaEvidenceKey_ScanAndPlanWithUnusableKey, on the one-rule lab with etc-group-backup-permissions, expecting host_file_mode 0600 after the plan'
       expected_output:
         composition: {plan: wired, preview_rule_id: sysctl-net-ipv4-ip-forward, KENSA_SIGNING_KEY_after: "its value before"}
-        process: {startup_log: {plan_preview: true}, status: 200, steps: "at least 1", host_file_mode: "0600"}
+        process: {startup_log: {plan_preview: true}, status: 200, steps: "at least 1", host_sysctl_state: "unchanged across the plan"}
     - id: AC-09
       description: >
         A scan of a real host completes while the signing key is unusable.
@@ -503,6 +510,8 @@ spec:
         key: "OPENWATCH_KENSA_EVIDENCE_SIGNING_KEY_FILE=<tmp>/absent.key"
         host: local SSH fixture (internal/ssh/testdata/sshd-faillock), user ops with NOPASSWD sudo
         action: "POST /api/v1/hosts/{id}/scans with the fixture rule etc-group-backup-permissions"
+        test: TestKensaEvidenceKey_ScanWithUnusableKey
+        replaces: "1.0.0 scan case in TestKensaEvidenceKey_ScanAndPlanWithUnusableKey, kept unchanged; the plan case moved to AC-08's own lab"
       expected_output:
         startup_log: {level: ERROR, code: evidence_key_missing}
         scan_status: completed
