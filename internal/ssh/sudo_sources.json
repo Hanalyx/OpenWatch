@@ -4,8 +4,8 @@
       "kind": "openwatch",
       "version": "",
       "module_h1": "",
-      "commit": "2319069898cc9ba7753fac45d1775d5cb4b8eaeb",
-      "pin": "openwatch:2319069898cc9ba7753fac45d1775d5cb4b8eaeb:commands-sha256:a6b4d493c608ec4d872e8fd5505678bb3877efc9cf0a997f4f8ec2fbd0e3dec7",
+      "commit": "86c68553d9c1588833329d63ea204f4bf69d4c73",
+      "pin": "openwatch:86c68553d9c1588833329d63ea204f4bf69d4c73:commands-sha256:d49d71234109908a9a6e5fe518783bc9c76ded38315aaa622e88f261a3f9aae8",
       "files": [
         {
           "path": "api/openapi.yaml",
@@ -233,7 +233,7 @@
         },
         {
           "path": "internal/kensa/read_operation.go",
-          "sha256": "74abb0a8ed236967ce2fb4d33bc1cf93977fdc234c3e9d848e6249b20376ea09"
+          "sha256": "9834403c995491e6ea8dcf383ba5df1f45c47e77cf1d3ad369f438cfdcaddfbd"
         },
         {
           "path": "internal/kensa/read_transport.go",
