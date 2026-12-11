@@ -219,7 +219,7 @@ func (w *Worker) drainOnce(parentCtx context.Context) {
 		}
 		if w.readSupervisor != nil && w.scanProc != nil && w.scanProc.terminal != nil {
 			if _, err := w.scanProc.terminal.RetireOne(parentCtx); err != nil && parentCtx.Err() == nil {
-				slog.WarnContext(parentCtx, "abandoned scan retirement incomplete", "error", err)
+				warnRetireIncomplete(parentCtx, err)
 			}
 		}
 		if w.remProc.UsesProtectedMutation() {

@@ -252,7 +252,7 @@ func (w *ScanWorker) Run(ctx context.Context) error {
 
 		if w.terminal != nil {
 			if _, err := w.terminal.RetireOne(ctx); err != nil && ctx.Err() == nil {
-				slog.WarnContext(ctx, "abandoned scan retirement incomplete", "error", err)
+				warnRetireIncomplete(ctx, err)
 			}
 		}
 		if w.remProc.UsesProtectedMutation() {
