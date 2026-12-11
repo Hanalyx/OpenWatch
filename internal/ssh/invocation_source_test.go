@@ -258,10 +258,18 @@ func TestInvocationSourceContentBinding(t *testing.T) {
 
 // scanAuthorityFiles are the scan authority boundary: the only grant of scan
 // admission, the command that runs outside the catalog, and its only caller.
-var scanAuthorityFiles = []string{}
+var scanAuthorityFiles = []string{"internal/ssh/scan_read.go", "internal/ssh/inventory_connector.go", "internal/kensa/read_command.go"}
 
 // missingScanAuthority returns the scan authority files the lock does not bind.
-func missingScanAuthority(files map[string]bool) []string { return nil }
+func missingScanAuthority(files map[string]bool) []string {
+	var missing []string
+	for _, path := range scanAuthorityFiles {
+		if !files[path] {
+			missing = append(missing, path)
+		}
+	}
+	return missing
+}
 
 // @spec system-kensa-executor
 // @ac AC-24
