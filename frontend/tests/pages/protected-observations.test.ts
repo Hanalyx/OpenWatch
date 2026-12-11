@@ -86,3 +86,23 @@ test('frontend-host-detail-system-card/AC-09 unknown and changed attribution can
     cleanup();
   }
 });
+
+// @spec system-sudo-refusal-reason
+// @ac AC-07
+test('system-sudo-refusal-reason/AC-07 sudo password refusals name the host fix', () => {
+  const copy = {
+    sudo_password_required: /Sudo on the host needs a password, and OpenWatch sent none/,
+    sudo_refused: /Sudo refused OpenWatch's account without a password/,
+  };
+  for (const [reason, text] of Object.entries(copy)) {
+    render(
+      React.createElement(ObservationSummary, {
+        label: 'Privilege',
+        observation: { evaluation: 'not_evaluated', origin_status: 'current', reason },
+      } as React.ComponentProps<typeof ObservationSummary>),
+    );
+    expect(screen.getByText(text)).toBeInTheDocument();
+    expect(screen.queryByText(/Unrecognized observation reason/)).toBeNull();
+    cleanup();
+  }
+});

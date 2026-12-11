@@ -34,6 +34,10 @@ func writePlanFailure(w http.ResponseWriter, err error) {
 			reason = "policy_refused"
 		case errors.Is(err, owssh.ErrNotRecorded):
 			reason = "not_recorded"
+		case errors.Is(err, owssh.ErrSudoPasswordRequired):
+			reason = "sudo_password_required"
+		case errors.Is(err, owssh.ErrSudoRefused):
+			reason = "sudo_refused"
 		case errors.Is(err, owssh.ErrExecutionNotEstablished):
 			reason = "execution_not_established"
 		case errors.Is(err, credprotect.ErrAccountSnapshotChanged):
@@ -57,6 +61,10 @@ func writePlanFailure(w http.ResponseWriter, err error) {
 		status, code, fault, msg = http.StatusServiceUnavailable, "remediation.plan_unavailable", "server", "the dependencies needed for a protected preview are unavailable"
 	case "timeout":
 		status, code, msg = http.StatusGatewayTimeout, "remediation.plan_timeout", "the original preview deadline expired"
+	case "sudo_password_required":
+		msg = "sudo on the host needs a password, and OpenWatch sends none. Give OpenWatch's account passwordless sudo, or log in as root with an SSH key, then confirm on the host with: sudo -n true"
+	case "sudo_refused":
+		msg = "sudo on the host refused OpenWatch's account without a password. Give the account passwordless sudo, or log in as root with an SSH key, then confirm on the host with: sudo -n true"
 	case "transport", "auth_unsuccessful", "execution_not_established", "kensa_error":
 	default:
 		reason = "kensa_error"

@@ -29,6 +29,10 @@ var (
 	ErrInvalidInvocation       = errors.New("ssh: invalid invocation")
 	ErrUnsupportedInvocation   = errors.New("ssh: unsupported invocation")
 	ErrExecutionNotEstablished = errors.New("ssh: execution not established")
+	// ErrSudoPasswordRequired and ErrSudoRefused name a cached sudo refusal
+	// before the command ran. Both always join ErrExecutionNotEstablished.
+	ErrSudoPasswordRequired = errors.New("ssh: sudo requires a password")
+	ErrSudoRefused          = errors.New("ssh: sudo refused without a password")
 )
 
 // ManifestSelection asserts the exact compiled entry and original input.

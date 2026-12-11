@@ -156,7 +156,12 @@ func newReadFixture(t *testing.T, status int, uid, username string, outputs ...f
 		} else {
 			if len(outputs) > 0 {
 				text, code := outputs[0](s.RawCommand())
-				_, _ = io.WriteString(s, text)
+				// A "stderr:" prefix sends the rest to stderr, as sudo does.
+				if rest, ok := strings.CutPrefix(text, "stderr:"); ok {
+					_, _ = io.WriteString(s.Stderr(), rest)
+				} else {
+					_, _ = io.WriteString(s, text)
+				}
 				_ = s.Exit(code)
 			} else {
 				_ = s.Exit(status)

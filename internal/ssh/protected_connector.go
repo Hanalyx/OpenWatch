@@ -150,6 +150,10 @@ func ownedError(e error) error {
 		reason = credprotect.FailureWeakKey
 	case errors.Is(e, sshkey.ErrInvalidKey) && !errors.Is(e, credprotect.ErrLocalKeyDecryptFailed):
 		reason = credprotect.FailureInvalidKey
+	case errors.Is(e, ErrSudoPasswordRequired):
+		reason = credprotect.FailureSudoPasswordRequired
+	case errors.Is(e, ErrSudoRefused):
+		reason = credprotect.FailureSudoRefused
 	case errors.Is(e, ErrExecutionNotEstablished):
 		reason = credprotect.FailureExecutionNotEstablished
 	case errors.Is(e, ErrManifest) || errors.Is(e, ErrInvalidInvocation) || errors.Is(e, ErrUnsupportedInvocation):

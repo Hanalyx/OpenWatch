@@ -184,6 +184,10 @@ func Reason(err error) string {
 	switch {
 	case errors.Is(err, owssh.ErrNotRecorded):
 		return string(credprotect.FailureNotRecorded)
+	case errors.Is(err, owssh.ErrSudoPasswordRequired):
+		return string(credprotect.FailureSudoPasswordRequired)
+	case errors.Is(err, owssh.ErrSudoRefused):
+		return string(credprotect.FailureSudoRefused)
 	case errors.Is(err, owssh.ErrExecutionNotEstablished):
 		return string(credprotect.FailureExecutionNotEstablished)
 	case errors.Is(err, owssh.ErrManifest), errors.Is(err, owssh.ErrInvalidInvocation):

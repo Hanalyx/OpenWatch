@@ -16,6 +16,8 @@ const REASONS: Record<string, string> = {
   protection_unavailable: 'Protection is unavailable',
   not_recorded: 'Outcome could not be recorded',
   execution_not_established: 'Command execution could not be confirmed',
+  sudo_password_required: 'Sudo on the host needs a password, and OpenWatch sent none',
+  sudo_refused: "Sudo refused OpenWatch's account without a password",
   canceled: 'Read canceled',
   timeout: 'Read timed out',
   deadline_exceeded: 'Read timed out',

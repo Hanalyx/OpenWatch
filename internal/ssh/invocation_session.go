@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/Hanalyx/openwatch/internal/credprotect"
+	"github.com/Hanalyx/openwatch/internal/intelligence/probe"
 	"github.com/google/uuid"
 	cryptossh "golang.org/x/crypto/ssh"
 )
@@ -348,7 +349,31 @@ func (s *SudoCommandSession) executeContexts(admissionCtx, workCtx context.Conte
 	if !x.invoked {
 		return result, err
 	}
+	if !passwordMode {
+		if refused := cachedSudoRefusal(x); refused != nil {
+			return result, errors.Join(ErrExecutionNotEstablished, refused, err)
+		}
+	}
 	return result, errors.Join(ErrExecutionNotEstablished, err)
+}
+
+// cachedSudoRefusal names a completed cached exchange that sudo refused
+// before the command ran. Exit 1 without the start marker is sudo's own
+// refusal; its C-locale text says a password is required. Without a marker
+// (direct form) only that text can tell sudo from the command, so a direct
+// exit 1 without it stays unnamed. The result is a fixed sentinel: host
+// stderr is matched, never carried.
+func cachedSudoRefusal(x *sudoExchange) error {
+	if !x.complete || x.exit != 1 || x.started() {
+		return nil
+	}
+	if probe.SudoPasswordRequired(x.prompt.capture.data) {
+		return ErrSudoPasswordRequired
+	}
+	if x.marker != "" {
+		return ErrSudoRefused
+	}
+	return nil
 }
 func (s *SudoCommandSession) settleInvocation(ctx context.Context, id uuid.UUID, outcome credprotect.Outcome, runErr error) (credprotect.Result, error) {
 	r, err := s.deps.Protection.Settle(ctx, id, outcome)

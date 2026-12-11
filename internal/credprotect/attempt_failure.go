@@ -36,6 +36,11 @@ const (
 	FailureExecutionNotEstablished FailureReason = "execution_not_established"
 	FailureAdmissionExpired        FailureReason = "admission_expired"
 	FailurePolicyRefused           FailureReason = "policy_refused"
+	// FailureSudoPasswordRequired and FailureSudoRefused narrow
+	// execution_not_established for a cached sudo refusal before the command
+	// ran: sudo on the host needs a password and OpenWatch sent none.
+	FailureSudoPasswordRequired FailureReason = "sudo_password_required"
+	FailureSudoRefused          FailureReason = "sudo_refused"
 )
 
 // AttemptFailure keeps reporting separate from store and transport authority.
@@ -48,7 +53,7 @@ type AttemptFailure struct {
 
 func validFailure(r FailureReason) bool {
 	switch r {
-	case FailureBlocked, FailurePaused, FailureVerifying, FailureNotVerifying, FailureSlotBusy, FailureCooldown, FailureAllowanceUsed, FailureRecoveryRequired, FailureNoProfile, FailureAccountChanged, FailureProtectionUnavailable, FailureHostKeyRefused, FailureTransport, FailureCanceled, FailureAuthUnsuccessful, FailureUnsupportedProfile, FailureNotRecorded, FailureMethodNotOffered, FailureLocalDecryptFailed, FailureInvalidKey, FailureWeakKey, FailureExecutionNotEstablished, FailureAdmissionExpired, FailurePolicyRefused:
+	case FailureBlocked, FailurePaused, FailureVerifying, FailureNotVerifying, FailureSlotBusy, FailureCooldown, FailureAllowanceUsed, FailureRecoveryRequired, FailureNoProfile, FailureAccountChanged, FailureProtectionUnavailable, FailureHostKeyRefused, FailureTransport, FailureCanceled, FailureAuthUnsuccessful, FailureUnsupportedProfile, FailureNotRecorded, FailureMethodNotOffered, FailureLocalDecryptFailed, FailureInvalidKey, FailureWeakKey, FailureExecutionNotEstablished, FailureAdmissionExpired, FailurePolicyRefused, FailureSudoPasswordRequired, FailureSudoRefused:
 		return true
 	}
 	return false

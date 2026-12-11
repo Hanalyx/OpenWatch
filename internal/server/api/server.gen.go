@@ -627,6 +627,8 @@ const (
 	FreshnessEntryReasonProtectionUnavailable   FreshnessEntryReason = "protection_unavailable"
 	FreshnessEntryReasonRecoveryRequired        FreshnessEntryReason = "recovery_required"
 	FreshnessEntryReasonSlotBusy                FreshnessEntryReason = "slot_busy"
+	FreshnessEntryReasonSudoPasswordRequired    FreshnessEntryReason = "sudo_password_required"
+	FreshnessEntryReasonSudoRefused             FreshnessEntryReason = "sudo_refused"
 	FreshnessEntryReasonTimeout                 FreshnessEntryReason = "timeout"
 	FreshnessEntryReasonTransport               FreshnessEntryReason = "transport"
 	FreshnessEntryReasonUnknown                 FreshnessEntryReason = "unknown"
@@ -690,6 +692,10 @@ func (e FreshnessEntryReason) Valid() bool {
 	case FreshnessEntryReasonRecoveryRequired:
 		return true
 	case FreshnessEntryReasonSlotBusy:
+		return true
+	case FreshnessEntryReasonSudoPasswordRequired:
+		return true
+	case FreshnessEntryReasonSudoRefused:
 		return true
 	case FreshnessEntryReasonTimeout:
 		return true

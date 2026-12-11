@@ -172,7 +172,7 @@ LANGUAGE SQL IMMUTABLE AS $$ SELECT COALESCE(jsonb_typeof(d)='object' AND d ?& r
 
 -- +goose StatementBegin
 CREATE FUNCTION openwatch_mutation_reason(value TEXT) RETURNS BOOLEAN LANGUAGE SQL IMMUTABLE AS $$
- SELECT COALESCE(value=ANY(ARRAY['','not_started','progress_unknown','recording_unknown','not_recorded','guard_lost','canceled','timeout','unavailable','engine_failed','payload_invalid','endpoint_changed','blocked','paused','verifying','not_verifying','slot_busy','cooldown','allowance_used','recovery_required','no_profile','account_changed','protection_unavailable','host_key_refused','transport','auth_unsuccessful','unsupported_profile','method_not_offered','local_decrypt_failed','invalid_key','weak_key','execution_not_established','admission_expired','policy_refused']),false)
+ SELECT COALESCE(value=ANY(ARRAY['','not_started','progress_unknown','recording_unknown','not_recorded','guard_lost','canceled','timeout','unavailable','engine_failed','payload_invalid','endpoint_changed','blocked','paused','verifying','not_verifying','slot_busy','cooldown','allowance_used','recovery_required','no_profile','account_changed','protection_unavailable','host_key_refused','transport','auth_unsuccessful','unsupported_profile','method_not_offered','local_decrypt_failed','invalid_key','weak_key','execution_not_established','sudo_password_required','sudo_refused','admission_expired','policy_refused']),false)
 $$;
 -- +goose StatementEnd
 

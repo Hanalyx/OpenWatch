@@ -5007,7 +5007,7 @@ export interface components {
              * @description Present only on stale entries: why the category was not re-observed this run
              * @enum {string}
              */
-            reason?: "denied" | "failed" | "timeout" | "partial" | "unknown" | "origin_changed" | "not_attempted" | "not_evaluated" | "blocked" | "paused" | "verifying" | "not_verifying" | "slot_busy" | "cooldown" | "allowance_used" | "recovery_required" | "no_profile" | "account_changed" | "protection_unavailable" | "host_key_refused" | "transport" | "canceled" | "auth_unsuccessful" | "unsupported_profile" | "not_recorded" | "method_not_offered" | "local_decrypt_failed" | "invalid_key" | "weak_key" | "execution_not_established" | "admission_expired" | "policy_refused" | "unsupported_engine";
+            reason?: "denied" | "failed" | "timeout" | "partial" | "unknown" | "origin_changed" | "not_attempted" | "not_evaluated" | "blocked" | "paused" | "verifying" | "not_verifying" | "slot_busy" | "cooldown" | "allowance_used" | "recovery_required" | "no_profile" | "account_changed" | "protection_unavailable" | "host_key_refused" | "transport" | "canceled" | "auth_unsuccessful" | "unsupported_profile" | "not_recorded" | "method_not_offered" | "local_decrypt_failed" | "invalid_key" | "weak_key" | "execution_not_established" | "sudo_password_required" | "sudo_refused" | "admission_expired" | "policy_refused" | "unsupported_engine";
         };
         /**
          * @description Map of fact category -> freshness. Absent categories were never

@@ -1,0 +1,191 @@
+spec:
+  id: system-sudo-refusal-reason
+  title: Name a cached sudo refusal so an affected host is actionable
+  version: "1.0.0"
+  status: approved
+  tier: 2
+
+  context:
+    system: openwatch
+    feature: Fixed refusal reasons for sudo that needs a password
+    description: >
+      This release never sends a credential's password to sudo. On a host
+      whose sudo asks for a password, every privileged command runs as
+      `sudo -n` and sudo refuses it. Before this spec that refusal reported
+      execution_not_established, which does not tell the operator what to
+      change. Two fixed reasons now name it wherever the release chose cached
+      mode, whatever chose it: the Kensa scan and remediation path, the
+      liveness probe, the collector, discovery and the operator's password
+      sudo switch. The reasons reach the scan run's failure_reason, the
+      remediation, preview and rollback outcomes, the privileged-field
+      reasons of the collector, discovery and liveness, and the API and UI
+      copy.
+    related_specs:
+      - system-ssh-connectivity
+      - system-credential-protection
+      - api-remediation
+      - frontend-host-detail-system-card
+
+  objective:
+    summary: >
+      A host that needs a sudo password reports sudo_password_required or
+      sudo_refused, with copy that names the fix, instead of the
+      non-actionable execution_not_established.
+    scope:
+      includes:
+        - 'internal/ssh: ErrSudoPasswordRequired and ErrSudoRefused, set on the cached exchange'
+        - 'credprotect.FailureSudoPasswordRequired and FailureSudoRefused, and every closed reason list that must accept them'
+        - 'Preview failure copy, the FreshnessEntry reason enum and the host-detail observation copy'
+      excludes:
+        - 'Sending a password to sudo (not in this release)'
+        - 'A fleet filter or API for affected hosts (follow-up)'
+
+  constraints:
+    - id: C-01
+      description: "A cached sudo exchange that completes with exit status 1 and no command-start marker is sudo refusing before the command ran. If stderr contains sudo's 'a password is required' (case-insensitive), the error carries ErrSudoPasswordRequired and the owned reason is sudo_password_required. Otherwise, when the invocation's shell form expected a marker, the error carries ErrSudoRefused and the reason is sudo_refused. Both stay joined with ErrExecutionNotEstablished, so every existing not-established handling is unchanged. Everything else keeps execution_not_established: a started command (marker present), an incomplete exchange, another exit status, password mode, and a direct-form exit 1 without the text, since without a marker the command's own exit 1 cannot be told from sudo's. The text matcher is the one in internal/intelligence/probe, shared rather than copied."
+      type: technical
+      enforcement: error
+    - id: C-02
+      description: "The reason is a fixed enum. Host stderr is matched but never carried: it does not reach the reason, the error text, the API, audit details or the UI, and is not logged at info. A hostile host can at most choose between the two labels, which is harmless."
+      type: security
+      enforcement: error
+    - id: C-03
+      description: "Each closed reason list that execution_not_established passes through also accepts sudo_password_required and sudo_refused: credprotect's valid failures, the scan summary's public read reasons, the protected mutation summary, the database's openwatch_mutation_reason check (migration 0078), and the FreshnessEntry reason enum. A scan refused this way is a refusal, not a host failure, as with execution_not_established. A preview answers 502 remediation.plan_failed, an existing registered status and code, with copy naming passwordless sudo, root login with an SSH key, and the `sudo -n true` check."
+      type: technical
+      enforcement: error
+
+  acceptance_criteria:
+    - id: AC-01
+      description: "Over a test SSH server, a cached shell-form exchange that exits 1 without the marker and prints 'sudo: a password is required' (any case) returns ErrSudoPasswordRequired joined with ErrExecutionNotEstablished, and the owned client's failure reason is sudo_password_required. The same exchange printing another message, or nothing, returns ErrSudoRefused and sudo_refused. A direct-form exit 1 with the text gives sudo_password_required. Controls carry neither sentinel: the marker present with exit 1 is an established answer, a dropped channel, exit status 2, a direct-form exit 1 without the text, and password mode. No error text contains the host's stderr."
+      priority: critical
+      references_constraints: [C-01, C-02]
+      inputs:
+        test: internal/ssh/sudo_refusal_test.go TestCachedSudoRefusalReasons
+        server: gliderlabs test SSH server; SudoCommandSession.Run, then ProtectedClient.RunSudo in cached mode
+        shell_form: catalog entry form shell, script "exit 1", exit negative_as_data
+        cases:
+          shell_password_required: {stderr: "sudo: a password is required\n", exit: 1, marker: false}
+          shell_password_required_any_case: {stderr: "SUDO: A PASSWORD IS REQUIRED\n", exit: 1, marker: false}
+          shell_other_locale_refused: {stderr: "sudo: se requiere una contraseña\n", exit: 1, marker: false}
+          shell_silent_refusal: {stderr: "", exit: 1, marker: false}
+          direct_password_required: {form: direct, stderr: "sudo: a password is required\n", exit: 1}
+          shell_command_itself_failed: {stderr: "sudo: a password is required\n", exit: 1, marker: true}
+          shell_incomplete_exchange: {stderr: "sudo: a password is required\n", channel: closed without exit status}
+          shell_other_exit_status: {stderr: "sudo: a password is required\n", exit: 2}
+          direct_command_failed: {form: direct, stderr: "iptables: permission denied\n", exit: 1}
+          password_mode: {mode: password, stderr: "sudo: a password is required\n", exit: 1}
+      expected_output:
+        shell_password_required: {sentinel: ErrSudoPasswordRequired, joined_with: ErrExecutionNotEstablished, owned_reason: sudo_password_required}
+        shell_password_required_any_case: {sentinel: ErrSudoPasswordRequired, owned_reason: sudo_password_required}
+        shell_other_locale_refused: {sentinel: ErrSudoRefused, joined_with: ErrExecutionNotEstablished, owned_reason: sudo_refused}
+        shell_silent_refusal: {sentinel: ErrSudoRefused, owned_reason: sudo_refused}
+        direct_password_required: {sentinel: ErrSudoPasswordRequired, owned_reason: sudo_password_required}
+        shell_command_itself_failed: {sentinel: none, execution: established, error: nil, owned_reason: none}
+        shell_incomplete_exchange: {sentinel: none}
+        shell_other_exit_status: {sentinel: none, owned_reason: execution_not_established}
+        direct_command_failed: {sentinel: none, owned_reason: execution_not_established}
+        password_mode: {sentinel: none}
+        every_case_error_text_matches: "none of: password is required, contraseña, permission denied"
+    - id: AC-02
+      description: "protectedread.Reason maps an error joining ErrExecutionNotEstablished with ErrSudoPasswordRequired to sudo_password_required and with ErrSudoRefused to sudo_refused; plain ErrExecutionNotEstablished stays execution_not_established, and an AttemptFailure keeps its own reason."
+      priority: high
+      references_constraints: [C-01]
+      inputs:
+        test: internal/protectedread/sudo_refusal_reason_test.go TestReasonNamesSudoSentinels
+        errors:
+          - errors.Join(ErrExecutionNotEstablished, ErrSudoPasswordRequired)
+          - errors.Join(ErrExecutionNotEstablished, ErrSudoRefused)
+          - ErrExecutionNotEstablished
+          - NewAttemptFailure(FailureSudoRefused, ErrSudoRefused, nil)
+      expected_output:
+        reasons: [sudo_password_required, sudo_refused, execution_not_established, sudo_refused]
+    - id: AC-03
+      description: "A scan terminal whose cause is a sudo_password_required or sudo_refused AttemptFailure, behind a Kensa internal error, writes that label as scan_runs.failure_reason with the refused disposition and no backoff or result rows, exactly as execution_not_established does. The scan summary's protected_read.reason keeps both labels rather than reporting unavailable."
+      priority: critical
+      references_constraints: [C-03]
+      inputs:
+        tests:
+          - internal/scanterminal/sudo_refusal_reason_test.go TestScanFailureReasonNamesSudoRefusal
+          - internal/scanresult/sudo_refusal_reason_test.go TestScanSummaryKeepsSudoRefusalReason
+        terminal: completed fixture, diagnostics Attempts 1, freezeFinished cause errors.Join(kensa.ErrKensaInternal, AttemptFailure)
+        causes: [FailureSudoPasswordRequired, FailureSudoRefused, FailureExecutionNotEstablished]
+        summary: protectedReadSummary('{"version":1}', status failed, reason)
+      expected_output:
+        scan_runs_failure_reason: the cause's label
+        receipt_decision: refused
+        host_backoff_state_plus_scan_results_rows: 0
+        summary: {coverage: unavailable, reason: the input label}
+    - id: AC-04
+      description: "A remediation or rollback command refused this way records the label as its command reason and the outcome's primary reason. The protected mutation summary parses both labels for apply and rollback, and the database's openwatch_mutation_reason accepts both and still rejects an unknown value."
+      priority: critical
+      references_constraints: [C-03]
+      inputs:
+        tests:
+          - internal/protectedmutation/sudo_refusal_reason_test.go TestMutationFailureReasonNamesSudoRefusal
+          - internal/remediation/sudo_refusal_reason_test.go TestMutationOutcomeKeepsSudoRefusalReason
+        failure: NewAttemptFailure(label, errors.Join(ErrExecutionNotEstablished, sentinel), nil)
+        summary_json: '{"version":1,"kind":apply|rollback,"disposition":"not_started","reason":label,"origin_disposition":"current","progress":"not_started","unresolved":false}'
+        database: SELECT openwatch_mutation_reason($1) on the migrated test database
+      expected_output:
+        failureReason: the label
+        joinFailure_primary_reason: the label
+        parseMutationSummary: {error: nil, reason: the label}
+        openwatch_mutation_reason: {sudo_password_required: true, sudo_refused: true, execution_not_established: true, not_a_reason: false}
+    - id: AC-05
+      description: "A preview refused with either label answers 502 remediation.plan_failed with detail.reason set to the label and a human_message, without an em dash, naming passwordless sudo, root login with an SSH key and the `sudo -n true` check; sudo_refused's message says sudo refused OpenWatch's account without a password. Over the real preview path, a cached denial that exits 1 without the marker answers sudo_refused, and one printing 'sudo: a password is required' answers sudo_password_required without echoing that text. A plain execution_not_established keeps its generic message."
+      priority: critical
+      references_constraints: [C-02, C-03]
+      inputs:
+        tests:
+          - internal/server/sudo_refusal_preview_test.go TestPreviewNamesSudoRefusal
+          - internal/server/protected_plan_real_linux_test.go TestProtectedPreviewRealSudoPasswordRequired
+          - internal/server/protected_plan_real_linux_test.go TestProtectedPreviewRealCaptureAndOrigin cached-denial
+        unit_errors: [AttemptFailure sudo_password_required, raw joined ErrSudoPasswordRequired, AttemptFailure sudo_refused, raw joined ErrSudoRefused, plain ErrExecutionNotEstablished]
+        real_path: "GET /api/v1/remediation/requests/{id}/plan; id prints 1000, then '/usr/bin/sudo' '-n' ... sysctl -n exits 1, silent (cached-denial) or printing 'sudo: a password is required' (cached-password-required)"
+      expected_output:
+        status: 502
+        code: remediation.plan_failed
+        detail_reason: the label
+        human_message_contains: [passwordless sudo, root with an SSH key, sudo -n true]
+        sudo_refused_message_contains: "refused OpenWatch's account without a password"
+        human_message_em_dash: none
+        real_cached_denial_body_contains: '"reason":"sudo_refused"'
+        real_password_required_body_contains: '"reason":"sudo_password_required"'
+        real_password_required_body_excludes: a password is required
+        plain_not_established: {status: 502, reason: execution_not_established, body_mentions_sudo: false}
+    - id: AC-06
+      description: "Through the shared protected read, the liveness privilege probe, a collector shadow read and a discovery nft read that sudo refuses with 'sudo: a password is required' each report not evaluated with reason sudo_password_required, the reason those consumers store per field. The same direct-form refusal with other text keeps execution_not_established. No password reaches sudo and the error text carries no host stderr."
+      priority: critical
+      references_constraints: [C-01, C-02]
+      inputs:
+        test: internal/protectedread/sudo_refusal_reason_test.go TestReadNamesCachedSudoRefusal
+        fixture: newReadFixture with uid 1001; the sudo command writes stderr and exits 1
+        consumers: {liveness: PrivilegeTrue, collector: Shadow, discovery: NFTRules}
+        stderr: ["sudo: a password is required\n", "nft: permission denied\n"]
+      expected_output:
+        password_required: {evaluation: not_evaluated, observed_reason: sudo_password_required, Reason_of_error: sudo_password_required}
+        other_text: {evaluation: not_evaluated, observed_reason: execution_not_established}
+        error_is_ErrExecutionNotEstablished: true
+        stdin_bytes: 0
+        error_text_contains_stderr: false
+    - id: AC-07
+      description: 'A privilege or field observation refused with reason sudo_password_required displays "Sudo on the host needs a password, and OpenWatch sent none". Reason sudo_refused displays "Sudo refused OpenWatch''s account without a password". Neither falls back to the unrecognized-reason text.'
+      priority: high
+      references_constraints: [C-03]
+      inputs:
+        test: frontend/tests/pages/protected-observations.test.ts 'system-sudo-refusal-reason/AC-07 sudo password refusals name the host fix'
+        component: ObservationSummary with observation {evaluation not_evaluated, origin_status current, reason}
+        reasons: [sudo_password_required, sudo_refused]
+      expected_output:
+        sudo_password_required: "Sudo on the host needs a password, and OpenWatch sent none"
+        sudo_refused: "Sudo refused OpenWatch's account without a password"
+        unrecognized_reason_text: absent
+    - id: AC-08
+      description: "The generated FreshnessEntry reason enum accepts sudo_password_required and sudo_refused."
+      priority: medium
+      references_constraints: [C-03]
+      inputs:
+        test: internal/server/sudo_refusal_preview_test.go TestFreshnessReasonEnumNamesSudoRefusal
+        values: [sudo_password_required, sudo_refused]
+      expected_output:
+        api.FreshnessEntryReason(value).Valid(): true

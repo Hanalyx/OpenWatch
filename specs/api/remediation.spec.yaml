@@ -1009,7 +1009,7 @@ spec:
         endpoint_changed: {status: 409, body_contains: account_changed, ssh_commands: 3, authentications: 1}
         account_aba: {status: 409, body_contains: account_changed, ssh_commands: 3, authentications: 1}
         command_lost: {status: 502, body_contains: execution_not_established, ssh_commands: 1, authentications: 1}
-        cached_denial: {status: 502, body_contains: execution_not_established, ssh_commands: 2, authentications: 1}
+        cached_denial: {status: 502, body_contains: sudo_refused, ssh_commands: 2, authentications: 1}
         operation_timeout: {status: 504, body_contains: timeout, ssh_commands: 3, authentications: 1}
         unreviewed_or_mutating_commands: 0
         every_real_case:

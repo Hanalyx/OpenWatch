@@ -37,7 +37,7 @@ func protectedReadSummary(raw []byte, status, reason string) *ProtectedReadSumma
 }
 func publicReadReason(reason string) string {
 	switch reason {
-	case "blocked", "paused", "verifying", "not_verifying", "slot_busy", "cooldown", "allowance_used", "recovery_required", "no_profile", "account_changed", "protection_unavailable", "host_key_refused", "transport", "canceled", "timeout", "auth_unsuccessful", "unsupported_profile", "not_recorded", "method_not_offered", "local_decrypt_failed", "invalid_key", "weak_key", "execution_not_established", "admission_expired", "policy_refused", "no_credential", "corpus_unavailable", "evidence_limit", "recording_unknown", "kensa_error", "superseded", "hmac_rejected", "host_busy":
+	case "blocked", "paused", "verifying", "not_verifying", "slot_busy", "cooldown", "allowance_used", "recovery_required", "no_profile", "account_changed", "protection_unavailable", "host_key_refused", "transport", "canceled", "timeout", "auth_unsuccessful", "unsupported_profile", "not_recorded", "method_not_offered", "local_decrypt_failed", "invalid_key", "weak_key", "execution_not_established", "sudo_password_required", "sudo_refused", "admission_expired", "policy_refused", "no_credential", "corpus_unavailable", "evidence_limit", "recording_unknown", "kensa_error", "superseded", "hmac_rejected", "host_busy":
 		return reason
 	default:
 		return "unavailable"

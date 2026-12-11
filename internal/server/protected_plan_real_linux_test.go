@@ -41,6 +41,12 @@ func TestProtectedPreviewRealCaptureAndOrigin(t *testing.T) {
 	})
 }
 
+// @spec system-sudo-refusal-reason
+// @ac AC-05
+func TestProtectedPreviewRealSudoPasswordRequired(t *testing.T) {
+	t.Run("system-sudo-refusal-reason/AC-05", func(t *testing.T) { testProtectedPreviewReal(t, "cached-password-required") })
+}
+
 // @spec api-remediation
 // @ac AC-31
 func TestProtectedPreviewTLSCancellation(t *testing.T) {
@@ -125,7 +131,7 @@ func testProtectedPreviewReal(t *testing.T, mode string) {
 					_ = s.Close()
 					return
 				}
-				if mode == "cached-denial" {
+				if mode == "cached-denial" || mode == "cached-password-required" {
 					_, _ = io.WriteString(s, "1000\n")
 				} else {
 					_, _ = io.WriteString(s, "0\n")
@@ -140,6 +146,10 @@ func testProtectedPreviewReal(t *testing.T, mode string) {
 				}
 				_, _ = io.WriteString(s, "__KENSA_ABSENT__")
 			case mode == "cached-denial" && strings.HasPrefix(command, "'/usr/bin/sudo' '-n'") && strings.Contains(command, "sysctl -n"):
+				_ = s.Exit(1)
+				return
+			case mode == "cached-password-required" && strings.HasPrefix(command, "'/usr/bin/sudo' '-n'") && strings.Contains(command, "sysctl -n"):
+				_, _ = io.WriteString(s.Stderr(), "sudo: a password is required\n")
 				_ = s.Exit(1)
 				return
 			default:
@@ -427,8 +437,13 @@ func testProtectedPreviewReal(t *testing.T, mode string) {
 				t.Fatalf("lost command status=%d body=%s", response.StatusCode, raw)
 			}
 		} else if mode == "cached-denial" {
-			if response.StatusCode != http.StatusBadGateway || !strings.Contains(string(raw), "execution_not_established") {
+			// No marker and exit 1: sudo refused before the command ran.
+			if response.StatusCode != http.StatusBadGateway || !strings.Contains(string(raw), `"reason":"sudo_refused"`) {
 				t.Fatalf("cached denial status=%d body=%s", response.StatusCode, raw)
+			}
+		} else if mode == "cached-password-required" {
+			if response.StatusCode != http.StatusBadGateway || !strings.Contains(string(raw), `"reason":"sudo_password_required"`) || strings.Contains(string(raw), "a password is required") {
+				t.Fatalf("cached password required status=%d body=%s", response.StatusCode, raw)
 			}
 		} else if response.StatusCode != http.StatusConflict || !strings.Contains(string(raw), "account_changed") {
 			t.Fatalf("stale preview status=%d body=%s", response.StatusCode, raw)
@@ -436,7 +451,7 @@ func testProtectedPreviewReal(t *testing.T, mode string) {
 		expectedCommands := int64(3)
 		if mode == "command-lost" {
 			expectedCommands = 1
-		} else if mode == "cached-denial" {
+		} else if mode == "cached-denial" || mode == "cached-password-required" {
 			expectedCommands = 2
 		}
 		if commands.Load() != expectedCommands || authentications.Load() != 1 {
