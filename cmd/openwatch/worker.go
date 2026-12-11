@@ -130,13 +130,13 @@ func cmdWorker(cfg *config.Config, args []string, stdout, stderr *os.File) int {
 	defer stop()
 	protection, protectionErr := startCredentialProtection(ctx, pool)
 	if protection == nil {
-		slog.ErrorContext(ctx, "credential protection composition unavailable")
+		logProtectionStartup(ctx, false, protectionErr)
 		return 1
 	}
 	ctx = protection.ctx
 	defer protection.Close()
 	if protectionErr != nil {
-		slog.ErrorContext(ctx, "credential protection startup unavailable; protected work refused")
+		logProtectionStartup(ctx, true, protectionErr)
 	}
 
 	if err := audit.EmitSync(bootCtx, audit.SystemStartup, audit.Event{

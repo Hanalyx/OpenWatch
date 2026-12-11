@@ -257,7 +257,7 @@ func (w *ScanWorker) Run(ctx context.Context) error {
 		}
 		if w.remProc.UsesProtectedMutation() {
 			if _, err := w.remProc.mutationStore.ReconcileUnknown(ctx, 10); err != nil && ctx.Err() == nil {
-				slog.WarnContext(ctx, "abandoned mutation recording incomplete")
+				warnReconcileIncomplete(ctx, err)
 			}
 		}
 		// Dequeue with parent ctx — SIGTERM cancels new claims here.

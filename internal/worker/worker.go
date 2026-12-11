@@ -224,7 +224,7 @@ func (w *Worker) drainOnce(parentCtx context.Context) {
 		}
 		if w.remProc.UsesProtectedMutation() {
 			if _, err := w.remProc.mutationStore.ReconcileUnknown(parentCtx, 10); err != nil && parentCtx.Err() == nil {
-				slog.WarnContext(parentCtx, "abandoned mutation recording incomplete")
+				warnReconcileIncomplete(parentCtx, err)
 			}
 		}
 		// parentCtx is used only for cancellation propagation on the

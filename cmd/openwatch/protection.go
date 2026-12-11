@@ -2,9 +2,11 @@ package main
 
 import (
 	"context"
+	"log/slog"
 	"sync"
 
 	"github.com/Hanalyx/openwatch/internal/credprotect"
+	"github.com/Hanalyx/openwatch/internal/errcause"
 	"github.com/Hanalyx/openwatch/internal/secretkey"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -43,4 +45,22 @@ func (p *protectionRuntime) Close() {
 		p.consumers.Wait()
 		p.process.Close()
 	})
+}
+
+// protectionCauseSentinels are errors whose text is fixed and safe to log as
+// part of a credential protection startup cause.
+var protectionCauseSentinels = []error{secretkey.ErrKeyNotLoaded, credprotect.ErrInvalid, credprotect.ErrProcessUnavailable}
+
+// logProtectionStartup logs the outcome of startCredentialProtection when it
+// returned an error: unavailable when no runtime was composed (the process
+// exits), refused when it started without its keyring or owner. Each line
+// carries the redacted cause (errcause.Of), never the connection string or
+// the error's free text.
+func logProtectionStartup(ctx context.Context, composed bool, err error) {
+	cause := errcause.Of(err, protectionCauseSentinels...)
+	if !composed {
+		slog.ErrorContext(ctx, "credential protection composition unavailable", "cause", cause)
+		return
+	}
+	slog.ErrorContext(ctx, "credential protection startup unavailable; protected work refused", "cause", cause)
 }

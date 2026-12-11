@@ -10,6 +10,15 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- When credential protection cannot start, or a worker cannot finish
+  recording an abandoned mutation, the log line now names the cause: the
+  PostgreSQL SQLSTATE and message, a fixed "database connection failed", or
+  a known OpenWatch condition. It never carries the connection string. The
+  reconcile warning repeats a cause at most once a minute and says how many
+  repeats it held back.
+
 ## [0.8.6] Eyrie (2026-11-13)
 
 A patch release. It replaces 0.8.5, which was tagged and never published.

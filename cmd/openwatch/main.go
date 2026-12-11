@@ -323,13 +323,13 @@ func cmdServe(cfg *config.Config, _ []string, stdout, stderr *os.File) int {
 	defer bus.Shutdown()
 	protection, protectionErr := startCredentialProtection(ctx, pool)
 	if protection == nil {
-		slog.ErrorContext(ctx, "credential protection composition unavailable")
+		logProtectionStartup(ctx, false, protectionErr)
 		return 1
 	}
 	ctx = protection.ctx
 	defer protection.Close()
 	if protectionErr != nil {
-		slog.ErrorContext(ctx, "credential protection startup unavailable; protected work refused")
+		logProtectionStartup(ctx, true, protectionErr)
 	}
 
 	// Keep the watermark near real time, not merely at last-boot time.
