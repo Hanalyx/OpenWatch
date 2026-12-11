@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -93,7 +94,13 @@ func TestKensaReadLedgerOwnsEvidence(t *testing.T) {
 }
 
 func ledgerTestRecord(i int) scanLedgerRecord {
-	r := scanLedgerRecord{Input: sha256.Sum256([]byte{byte(i)}), Output: sha256.Sum256([]byte{byte(i), 1}), StdoutLength: uint32(i), Exit: uint16(i % 2), Mode: 1, Execution: 2}
+	id := strconv.Itoa(i)
+	// Distinct nonzero field values, so the layout check below would see two
+	// fields swapped.
+	r := scanLedgerRecord{Input: sha256.Sum256([]byte(id)), Output: sha256.Sum256([]byte(id + "/out")), StdoutLength: 0x0A0B0C0D, Exit: 0x0E0F, Mode: 1, Execution: 2}
+	if i%2 == 1 {
+		r.Exit = 1
+	}
 	return r
 }
 
@@ -128,7 +135,7 @@ func TestScanLedgerRecomputes(t *testing.T) {
 			t.Fatal("stored records", len(raw), e)
 		}
 		first := ledgerTestRecord(0)
-		if string(raw[:32]) != string(first.Input[:]) || string(raw[32:64]) != string(first.Output[:]) || binary.BigEndian.Uint32(raw[64:68]) != 0 || binary.BigEndian.Uint16(raw[68:70]) != 0 || raw[70] != 1 || raw[71] != 2 {
+		if string(raw[:32]) != string(first.Input[:]) || string(raw[32:64]) != string(first.Output[:]) || binary.BigEndian.Uint32(raw[64:68]) != 0x0A0B0C0D || binary.BigEndian.Uint16(raw[68:70]) != 0x0E0F || raw[70] != 1 || raw[71] != 2 {
 			t.Fatal("record packing differs from the documented layout")
 		}
 		head := ledgerTestChain(t, raw)

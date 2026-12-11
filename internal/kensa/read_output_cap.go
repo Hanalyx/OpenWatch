@@ -15,7 +15,7 @@ var ErrScanOutputCap = errors.New("kensa: scan command output exceeded the cap")
 
 // scanReadStdoutCap bounds one scan command's stdout. Provisional until the
 // lab maximum is measured; the criterion records the measured value.
-var scanReadStdoutCap = 4 << 20
+var scanReadStdoutCap uint32 = 4 << 20
 
 // OutputCapOverride records one rule whose verdict OpenWatch replaced with an
 // error because a command it ran exceeded the scan output cap.

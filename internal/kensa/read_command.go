@@ -211,11 +211,16 @@ func (t *readTransport) Run(ctx context.Context, input string) (returned *kensaa
 // scanReadLimits bounds one scan command: the remaining work budget, the scan
 // stdout cap and 1 MiB of stderr.
 func scanReadLimits(work context.Context) owssh.ExecutionLimits {
-	timeout := int64(600000)
+	timeout := uint64(600000)
 	if deadline, ok := work.Deadline(); ok {
-		timeout = min(timeout, max(int64(1), time.Until(deadline).Milliseconds()))
+		switch left := time.Until(deadline).Milliseconds(); {
+		case left < 1:
+			timeout = 1
+		case left < 600000:
+			timeout = uint64(left)
+		}
 	}
-	return owssh.ExecutionLimits{TimeoutMillis: uint64(timeout), StdoutBytes: uint32(scanReadStdoutCap), StderrBytes: 1 << 20}
+	return owssh.ExecutionLimits{TimeoutMillis: timeout, StdoutBytes: scanReadStdoutCap, StderrBytes: 1 << 20}
 }
 
 // runScan runs one scan input. The identity probe stays the catalog's entry;

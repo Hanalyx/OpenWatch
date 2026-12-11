@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"errors"
+	"math"
 
 	owssh "github.com/Hanalyx/openwatch/internal/ssh"
 )
@@ -89,7 +90,11 @@ func scanExecutionCode(e owssh.ExecutionEvidence) uint8 {
 // newScanLedgerRecord describes one command from its input and report.
 func newScanLedgerRecord(mode uint8, input []byte, r owssh.CommandReport) scanLedgerRecord {
 	rec := scanLedgerRecord{Input: sha256.Sum256(input), Output: scanOutputDigest(r.Stdout, r.Stderr), Exit: scanExitNone, Mode: mode, Execution: scanExecutionCode(r.Execution)}
-	rec.StdoutLength = uint32(min(len(r.Stdout), int(^uint32(0))))
+	n := len(r.Stdout)
+	if n > math.MaxUint32 {
+		n = math.MaxUint32
+	}
+	rec.StdoutLength = uint32(n) // #nosec G115 -- n is clamped to MaxUint32 above.
 	if r.ExitStatus != nil && *r.ExitStatus >= 0 && *r.ExitStatus < int(scanExitNone) {
 		rec.Exit = uint16(*r.ExitStatus)
 	}

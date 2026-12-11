@@ -3,7 +3,6 @@ package kensa
 import (
 	"context"
 	"errors"
-	"github.com/google/uuid"
 	"io"
 	"os"
 	"path/filepath"
@@ -15,6 +14,7 @@ import (
 	"github.com/Hanalyx/openwatch/internal/credprotect"
 	owssh "github.com/Hanalyx/openwatch/internal/ssh"
 	gossh "github.com/gliderlabs/ssh"
+	"github.com/google/uuid"
 )
 
 // @spec system-kensa-executor
