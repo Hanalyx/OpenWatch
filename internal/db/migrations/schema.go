@@ -15,8 +15,11 @@ const versionTable = "goose_db_version"
 
 // Latest returns the newest migration version embedded in this binary: the
 // version the schema must be at for this binary to run.
-func Latest() (int64, error) {
-	names, err := fs.Glob(fsys, "*.sql")
+func Latest() (int64, error) { return latestIn(fsys) }
+
+// latestIn returns the highest migration number among the .sql files in f.
+func latestIn(f fs.FS) (int64, error) {
+	names, err := fs.Glob(f, "*.sql")
 	if err != nil {
 		return 0, fmt.Errorf("migrations: list: %w", err)
 	}
