@@ -1484,7 +1484,7 @@ class InternalIds(unittest.TestCase):
 
     def test_clean_names_text_and_lookalikes_pass(self):
         # AC-211. What is not an internal id passes, in every place checked.
-        lookalikes = "AC-07, C-12, CVE-2026-1234, go1.26.12, SP 800-53, SP-800-53, #1234"
+        lookalikes = "AC-07, C-12, CVE-2026-1234, go1.26.12, SP 800-53, SP-800-53, CP-9, #1234"
         body = self.outside / "body.md"
         body.write_text(f"Summary\n{lookalikes}\n")
         probe = FakeProbe(self.root, commits={"c" * 40: f"fix: cite {lookalikes}"})

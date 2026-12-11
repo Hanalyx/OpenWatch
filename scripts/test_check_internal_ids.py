@@ -46,8 +46,6 @@ class TextMode(unittest.TestCase):
             ("OW-1 and KN-2", ["OW-1", "KN-2"]),
             ("ends with an id: OW-12", ["OW-12"]),
             ("OW-96's follow-up", ["OW-96"]),
-            ("the Context Plane's own CP-12", ["CP-12"]),
-            ("two-part CP-OW-3 and OW-CP-4", ["CP-OW-3", "OW-CP-4"]),
             ("an id with its slug OW-OW-224-scan-history", ["OW-OW-224"]),
         ]:
             with self.subTest(text=text):
@@ -60,6 +58,7 @@ class TextMode(unittest.TestCase):
             "built with go1.26.12",
             "maps to NIST SP 800-53 AC-2",
             "maps to SP-800-53 and SP-800-171",
+            "backups meet NIST CP-9 and CP-10",
             "merged in #1234",
             "OW_12 is not an id",
             "SHOW-12 is not an id",
@@ -86,7 +85,6 @@ class BranchMode(unittest.TestCase):
             ("docs/a.hp-ow-3.b", ["hp-ow-3"]),
             ("ow-5-start", ["ow-5"]),
             ("feat/new-Ow-77-thing", ["Ow-77"]),
-            ("fix/cp-7-x", ["cp-7"]),
             ("feat/ow-ow-224-scan-history", ["ow-ow-224"]),
         ]:
             with self.subTest(name=name):
@@ -103,6 +101,8 @@ class BranchMode(unittest.TestCase):
             "dependabot/go_modules/github.com/hanalyx/kensa-0.14.0",
             "dependabot/npm_and_yarn/frontend/vite-7.1.2",
             "fix/show-12",
+            "feat/cp-9-backup-check",
+            "fix/CP-10",
             "fix/ow-12x",
             "main",
         ]:

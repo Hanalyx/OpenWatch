@@ -8,9 +8,10 @@ pull request number instead. File contents and existing history are out of
 scope.
 
 An id is a project symbol, optionally a second symbol, then a number:
-OW-12, OW-OW-12, HP-OW-12. The symbols are the Context Plane's project
-symbols (CP dev/skills/context-plane/namespaces), HP, KN, OW and SP, plus
-CP, the Context Plane's own. An id may be followed by a slug
+OW-12, OW-OW-12, HP-OW-12. The symbols are the official project symbols,
+HP, KN, OW and SP, and nothing else: CP is left out on purpose, because NIST
+SP 800-53 names its contingency planning controls CP-1 to CP-13, and this
+is a compliance product. An id may be followed by a slug
 (OW-OW-12-some-slug); the id part is what is reported.
 
 Usage:
@@ -40,9 +41,9 @@ import subprocess
 import sys
 from typing import NamedTuple
 
-# The Context Plane's project symbols, plus CP for the Context Plane itself.
-# Add a symbol here when a project gets one.
-PREFIXES = ("CP", "HP", "KN", "OW", "SP")
+# The official project symbols. Add a symbol here when a project gets one.
+# Not CP: NIST SP 800-53 contingency planning controls are CP-1 to CP-13.
+PREFIXES = ("HP", "KN", "OW", "SP")
 
 _P = "|".join(PREFIXES)
 _ID = rf"(?:{_P})(?:-(?:{_P}))?-[0-9]+"

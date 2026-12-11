@@ -808,7 +808,7 @@ spec:
         v1.73.0, at the owner's direction. The repository is public, so an
         internal tracker id never appears in a branch name, a commit message
         or a pull request description. An internal tracker id is one of the
-        symbols CP, HP, KN, OW or SP, optionally a second of them, then a
+        symbols HP, KN, OW or SP, optionally a second of them, then a
         number; spec criteria, CVE ids, NIST SP 800 controls and pull request
         numbers are not. scripts/check-internal-ids.py is the one checker.
         Strict local CI enforces the rule first: `internal-ids` is the first
@@ -5683,7 +5683,8 @@ spec:
       description: >-
         v1.73.0. Text that is not an internal id passes the gate in every
         place it checks: spec criteria, CVE ids, Go versions, NIST SP 800
-        controls written either way, and pull request numbers. A run whose
+        controls written either way, NIST contingency planning controls
+        such as CP-9, and pull request numbers. A run whose
         branch, commits and body are clean is COMPLETE, and records what the
         gate checked.
       priority: high
