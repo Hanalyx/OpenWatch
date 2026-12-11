@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/Hanalyx/openwatch/internal/activity"
@@ -121,10 +122,10 @@ type handlers struct {
 	// api-remediation.
 	remediationPlan kensa.PlanFunc
 	readCoordinator *kensa.ReadCoordinator
-	// remediationUnavailable is the stable code for why Kensa's remediation
-	// service did not start at boot, or "". Set once before serving; read by
-	// GetHealth. Spec api-health AC-07.
-	remediationUnavailable string
+	// remediationUnavailable holds the stable code for why Kensa's
+	// remediation cannot run, or "". serve's boot store check sets it in the
+	// background while GetHealth reads it. Spec api-health AC-07.
+	remediationUnavailable atomic.Pointer[string]
 
 	// Host group service (sites + OS categories). Set via
 	// (*Server).WithGroups; nil makes the group endpoints 503.
@@ -224,7 +225,7 @@ func (h *handlers) GetHealth(w http.ResponseWriter, r *http.Request) {
 	// cause stays in the boot log; this body is anonymous. Spec api-health
 	// AC-07.
 	status := api.HealthResponseStatusHealthy
-	if h.remediationUnavailable != "" {
+	if code := h.remediationUnavailable.Load(); code != nil && *code != "" {
 		status = api.HealthResponseStatusDegraded
 	}
 	writeJSON(w, http.StatusOK, api.HealthResponse{

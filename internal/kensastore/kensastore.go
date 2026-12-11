@@ -41,6 +41,11 @@ const LinkedSchema = 3
 // store with interrupted legacy transactions (Kensa v0.14.0, KN-359).
 const RefusingSchema = 4
 
+// ScratchPrefix starts the name of every scratch directory Check makes. A
+// directory with it that outlives its check, because the process was killed,
+// is safe to remove once no check could still be using it.
+const ScratchPrefix = "kensa-store-check-"
+
 // Interrupted names one transaction an earlier release left unfinished.
 type Interrupted struct {
 	TxnID  string
@@ -68,7 +73,7 @@ func Check(ctx context.Context, dbPath, workDir string, targetSchema int) (Resul
 	} else if err != nil {
 		return Result{}, fmt.Errorf("kensastore: stat store: %w", err)
 	}
-	scratch, err := os.MkdirTemp(workDir, "kensa-store-check-")
+	scratch, err := os.MkdirTemp(workDir, ScratchPrefix+"*")
 	if err != nil {
 		return Result{}, fmt.Errorf("kensastore: scratch directory: %w", err)
 	}

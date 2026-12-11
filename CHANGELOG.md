@@ -18,6 +18,16 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   a known OpenWatch condition. It never carries the connection string. The
   reconcile warning repeats a cause at most once a minute and says how many
   repeats it held back.
+- `GET /api/v1/health` answers `degraded` when Kensa's remediation store
+  will not open. Shortly after it starts, `openwatch serve` checks a copy of
+  the store in the background, so a large store does not delay startup;
+  health reads `healthy` until the check finishes, and only two failed
+  checks, 5 seconds apart, mark it `degraded`. The log line
+  `kensa store check failed twice` carries the code
+  `kensa_store_unavailable` and the reason. The check needs free space
+  beside the store of twice its size plus 64 MiB; with less, it logs
+  `kensa store check skipped` and health stays `healthy`. See
+  docs/runbooks/KENSA_REMEDIATION_STORE.md.
 - Protected scans run Kensa's commands without the reviewed-command list,
   as v0.8 did. Remediation previews and fixes still use only reviewed
   commands. A scan never sends a sudo password: on a host whose sudo asks

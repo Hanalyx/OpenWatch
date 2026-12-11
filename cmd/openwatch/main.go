@@ -48,6 +48,7 @@ import (
 	discoveryscheduler "github.com/Hanalyx/openwatch/internal/intelligence/discovery/scheduler"
 	"github.com/Hanalyx/openwatch/internal/intelligence/scheduler"
 	"github.com/Hanalyx/openwatch/internal/kensa"
+	"github.com/Hanalyx/openwatch/internal/kensastore"
 	"github.com/Hanalyx/openwatch/internal/license"
 	"github.com/Hanalyx/openwatch/internal/liveness"
 	openlog "github.com/Hanalyx/openwatch/internal/log"
@@ -662,7 +663,8 @@ func cmdServe(cfg *config.Config, _ []string, stdout, stderr *os.File) int {
 		slog.ErrorContext(bootCtx, "mutation terminal composition unavailable")
 		return 1
 	}
-	mutationCoordinator, err := protectedmutation.NewCoordinator(bootCtx, protectedmutation.MutationDependencies{Signing: evidenceKeySigning(bootCtx, cfg), Store: mutationStore, Process: protection.process, KnownHosts: knownhosts.NewStore(pool), HostKeyMode: owssh.ModeTOFU, Policy: cfgStore, RulesDir: scanRulesDir, NativeStorePath: kensaStorePath(bootCtx), Variables: func(ctx context.Context) (map[string]string, error) { return cfgStore.LoadScanVars(ctx) }})
+	storePath := kensaStorePath(bootCtx)
+	mutationCoordinator, err := protectedmutation.NewCoordinator(bootCtx, protectedmutation.MutationDependencies{Signing: evidenceKeySigning(bootCtx, cfg), Store: mutationStore, Process: protection.process, KnownHosts: knownhosts.NewStore(pool), HostKeyMode: owssh.ModeTOFU, Policy: cfgStore, RulesDir: scanRulesDir, NativeStorePath: storePath, Variables: func(ctx context.Context) (map[string]string, error) { return cfgStore.LoadScanVars(ctx) }})
 	if err != nil {
 		slog.ErrorContext(bootCtx, "protected mutation composition unavailable")
 		return 1
@@ -752,7 +754,24 @@ func cmdServe(cfg *config.Config, _ []string, stdout, stderr *os.File) int {
 		WithScanResults(scanresult.NewReader(pool)).
 		WithNotifications(notifSvc).
 		WithNotifyFeed(notifFeedStore)
+	// Kensa's remediation store is checked once, in the background, so a
+	// large store never delays readiness; health reads healthy until the
+	// check finishes. Spec api-health AC-07.
+	storeChecked := make(chan struct{})
+	go func() {
+		defer close(storeChecked)
+		check := kensaStoreBootCheck{store: storePath, freeSpace: freeBytes, check: kensastore.Check,
+			retryAfter: storeCheckRetryAfter, now: time.Now,
+			degrade: func(code string) { srv.WithRemediationUnavailable(code) }}
+		check.run(ctx)
+	}()
 	runErr := srv.Run(ctx)
+	// The check stops when ctx is canceled; wait briefly so its scratch copy
+	// is removed before exit. A copy left behind is swept on a later boot.
+	select {
+	case <-storeChecked:
+	case <-time.After(5 * time.Second):
+	}
 	_ = mutationCoordinator.Close()
 	protection.Close()
 

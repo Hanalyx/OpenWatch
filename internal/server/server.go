@@ -181,14 +181,14 @@ func (s *Server) WithProtectedRemediationPlan(reads *kensa.ReadCoordinator, p ke
 	return s
 }
 
-// WithRemediationUnavailable records that Kensa's remediation service did
-// not start at boot, as its stable code (kensa.KensaStoreUnavailable or
-// kensa.EngineUnavailable; see kensa.RemediationWiring.ServiceUnavailableCode).
-// The health probe then reports degraded readiness. "" means remediation is
-// wired, or refused for a reason that is not the service (a missing rule
-// corpus, an unusable evidence key). Spec api-health AC-07.
+// WithRemediationUnavailable records that Kensa's remediation cannot run, as
+// its stable code: kensa_store_unavailable when serve's boot store check
+// finds a store that will not open. The health probe then reports degraded
+// readiness. "" clears it. It is safe to call while the server is serving.
+// A missing rule corpus or an unusable evidence key is not recorded here.
+// Spec api-health AC-07.
 func (s *Server) WithRemediationUnavailable(code string) *Server {
-	s.handlers.remediationUnavailable = code
+	s.handlers.remediationUnavailable.Store(&code)
 	return s
 }
 
