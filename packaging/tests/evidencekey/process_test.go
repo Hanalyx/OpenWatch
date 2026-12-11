@@ -76,16 +76,32 @@ func TestKensaEvidenceKey_ScanAndPlanWithUnusableKey(t *testing.T) {
 // admits the catalog and restores the signing proof these criteria made.
 func (l *lab) refusedApply(id uuid.UUID) {
 	l.t.Helper()
+	// A lab upgraded from v0.8.6 keeps the completed job of the remediation
+	// it ran before the upgrade, so the queue is not empty to begin with.
+	// This request must have no action or job, and no other request may gain
+	// one: every count is compared with its value before the execute.
+	counts := func() (status string, actions, jobs, allActions, allJobs int) {
+		l.t.Helper()
+		if err := l.pool.QueryRow(context.Background(), `SELECT status,
+			(SELECT count(*) FROM mutation_actions WHERE request_id=$1),
+			(SELECT count(*) FROM job_queue WHERE job_type='remediation' AND payload->>'request_id'=$1::text),
+			(SELECT count(*) FROM mutation_actions),
+			(SELECT count(*) FROM job_queue WHERE job_type='remediation')
+			FROM remediation_requests WHERE id=$1`, id).Scan(&status, &actions, &jobs, &allActions, &allJobs); err != nil {
+			l.t.Fatalf("read refused request: %v", err)
+		}
+		return
+	}
+	_, _, _, actionsBefore, jobsBefore := counts()
 	if r := l.api("POST", "/api/v1/remediation/requests/"+id.String()+":execute", map[string]any{}); r.status != 503 || r.code != "remediation.unavailable" {
 		l.t.Errorf("execute: %s, want status 503 remediation.unavailable", r)
 	}
-	var status string
-	var actions, jobs int
-	if err := l.pool.QueryRow(context.Background(), `SELECT status,(SELECT count(*) FROM mutation_actions),(SELECT count(*) FROM job_queue WHERE job_type='remediation') FROM remediation_requests WHERE id=$1`, id).Scan(&status, &actions, &jobs); err != nil {
-		l.t.Fatalf("read refused request: %v", err)
-	}
+	status, actions, jobs, allActions, allJobs := counts()
 	if status != "approved" || actions != 0 || jobs != 0 {
-		l.t.Errorf("after a refused execute: request %s, mutation actions %d, remediation jobs %d; want approved, 0, 0", status, actions, jobs)
+		l.t.Errorf("after a refused execute: request %s, its mutation actions %d, its remediation jobs %d; want approved, 0, 0", status, actions, jobs)
+	}
+	if allActions != actionsBefore || allJobs != jobsBefore {
+		l.t.Errorf("a refused execute changed the totals: mutation actions %d to %d, remediation jobs %d to %d", actionsBefore, allActions, jobsBefore, allJobs)
 	}
 }
 

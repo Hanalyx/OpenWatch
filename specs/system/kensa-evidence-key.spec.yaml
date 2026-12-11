@@ -46,6 +46,9 @@ spec:
   # key is proven at the Signing seam (cmd/openwatch evidenceKeySigning and
   # protectedmutation prepareNative) by mutation-checked unit tests. OW-123
   # AC-1 admits the catalog and restores the end-to-end signing proofs.
+  # In AC-19 the refused execute is counted against the request and against
+  # the totals before it: the job of the remediation v0.8.6 ran before the
+  # upgrade stays in the queue as completed (strict CI at 09f149fb).
   version: "1.0.0"
   status: draft
   tier: 1
@@ -759,7 +762,7 @@ spec:
         installed_archive: ["<operator key id>.pub"]
         record_a: {reader_form: legacy_v1_projection, signing_key_id: "<operator key id>", kensa_verify: {exit: 0, valid: true}}
         candidate_startup: {level: INFO, key_id: "<operator key id>"}
-        execute_on_candidate: {status: 503, error_code: remediation.unavailable, remediation_jobs: 0}
+        execute_on_candidate: {status: 503, error_code: remediation.unavailable, request_remediation_jobs: 0, remediation_jobs_added: 0}
         control: {record_a_exit: 1, error_contains: "not found in trust dir"}
     - id: AC-20
       description: >
