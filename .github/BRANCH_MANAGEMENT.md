@@ -42,6 +42,52 @@ prefixes for branches as well as commits. The commitlint config
 | `build/`, `ci/` | Build system, CI config | `ci/add-go-ci-workflow` |
 | `revert/` | Reverting a prior change | `revert/redux-removal` |
 
+### No internal tracker ids on GitHub
+
+This repository is public. Internal tracker ids must not appear in:
+
+- a branch name;
+- a pull request title or description;
+- a new commit message.
+
+An internal tracker id is a project symbol (`HP`, `KN`, `OW` or `SP`),
+optionally a second symbol, then a number: `XX-12` or `XX-YY-12` for those
+symbols. Spec criteria (`AC-07`, `C-12`), CVE ids, Go versions, NIST SP 800
+controls such as `SP-800-53`, and pull request numbers (`#1234`) are not
+internal ids. File contents and existing history are out of scope.
+
+Describe the change in its own words instead. The tracker links to the pull
+request number; the pull request does not link to the tracker.
+
+`scripts/check-internal-ids.py` is the one checker. Three places run it:
+
+- the `Branch naming convention` check, on the head branch name, the PR
+  title, the PR description and every commit message in the PR (for
+  Dependabot PRs, the branch name and title only, since the description and
+  commits quote upstream changelogs);
+- the `internal-ids-commit-msg` pre-commit hook, on each commit message;
+- the `internal-ids-branch` pre-push hook, on the branch name you push. CI
+  only sees a branch name after it is public, so this hook is the one that
+  keeps the name off GitHub.
+
+`pre-commit install` installs all three hook types (pre-commit, commit-msg
+and pre-push). Install Specter's pre-push hook first, as
+[CONTRIBUTING.md](../CONTRIBUTING.md) shows, so pre-commit keeps and runs it.
+
+To fix a failure:
+
+- **Branch name:** rename the branch on GitHub. On the repository's Branches
+  page, choose Rename branch from the branch's menu, or use the API:
+  `gh api -X POST repos/{owner}/{repo}/branches/<old-name>/rename -f new_name=<new-name>`.
+  GitHub moves open pull requests to the new name. Then update your clone:
+  `git branch -m <old-name> <new-name>`, then
+  `git fetch origin && git branch -u origin/<new-name> <new-name>`.
+  `gh pr edit` cannot change a pull request's head branch.
+- **Title or description:** edit them on GitHub or with `gh pr edit <number>
+  --title ... --body-file ...`.
+- **Commit message:** reword the commit before you push. Once pushed, open
+  a new branch with reworded commits.
+
 ### Slice-based naming for the Go rebuild
 
 Spec-driven work follows the slice naming convention:
