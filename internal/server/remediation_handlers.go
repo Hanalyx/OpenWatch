@@ -502,18 +502,8 @@ func (h *handlers) GetRemediationPlan(w http.ResponseWriter, r *http.Request, ri
 	if mapRemediationErr(w, err) {
 		return
 	}
-	if h.remediationPlan == nil && h.remediationPlanUnavailable != "" {
-		// Not an empty plan. An empty preview reads as "this fix does
-		// nothing", which is a different and much worse claim than "we cannot
-		// tell you yet".
-		//
-		// The 503 names the actual cause. An unusable evidence signing key is
-		// never one: planning does not sign, so the preview stays wired when
-		// only the key fails (system-kensa-evidence-key C-04).
-		writeError(w, http.StatusServiceUnavailable, "remediation.plan_unavailable", "server",
-			planUnavailableMessage(h.remediationPlanUnavailable), false)
-		return
-	}
+	// Not an empty plan: an empty preview reads as "this fix does nothing",
+	// a different and much worse claim than "we cannot tell you yet".
 	if h.remediationPlan == nil || h.readCoordinator == nil || h.protection == nil || !h.readCoordinator.UsesObservationStore(h.protection.Observations()) {
 		writeError(w, http.StatusServiceUnavailable, "remediation.plan_unavailable", "server", "protected preview is unavailable on this deployment", false)
 		return
@@ -557,14 +547,6 @@ func (h *handlers) GetRemediationPlan(w http.ResponseWriter, r *http.Request, ri
 		return
 	}
 	writeJSON(w, http.StatusOK, projected)
-}
-
-// planUnavailableMessage names why planning is not wired on this server.
-func planUnavailableMessage(code string) string {
-	if code == kensa.EngineUnavailable {
-		return "planning needs the Kensa engine, which could not start on this server"
-	}
-	return "planning needs the Kensa rule corpus, which is not loaded on this server"
 }
 
 func toAPIPlan(p *kensa.RemediationPlan) api.RemediationPlan {

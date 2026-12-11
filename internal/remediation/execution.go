@@ -143,23 +143,6 @@ func (s *Service) recordExecution(ctx context.Context, id uuid.UUID, ruleID stri
 		}
 		failReason = "Remediation stopped after an engine failure. Host changes may have occurred."
 	}
-	return s.recordFinal(ctx, id, ruleID, txns, final, failReason)
-}
-
-// RecordUnavailable moves an executing request to 'failed' without a
-// journal, because the process that took its job could not run remediation
-// (system-kensa-evidence-key C-05). message is the stable refusal message,
-// never raw error text; review_note reads "Remediation did not start:
-// <message>. No host change was made." Same guards as RecordExecution: the
-// request must be 'executing'.
-func (s *Service) RecordUnavailable(ctx context.Context, id uuid.UUID, ruleID, message string) (Request, error) {
-	return s.recordFinal(ctx, id, ruleID, nil, StatusFailed,
-		"Remediation did not start: "+message+". No host change was made.")
-}
-
-// recordFinal writes txns (if any) and moves the executing request to final
-// with failReason as its review_note when non-empty, atomically.
-func (s *Service) recordFinal(ctx context.Context, id uuid.UUID, ruleID string, txns []ExecTxn, final Status, failReason string) (Request, error) {
 
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
@@ -301,42 +284,6 @@ func (s *Service) EmitExecuted(ctx context.Context, rq Request, actor audit.Acto
 		"status":     string(rq.Status),
 	})
 	s.emitAudit(ctx, auditRemediationExecuted, rq, actor, detail)
-}
-
-// EmitExecutedRefused records remediation.executed for a request failed
-// because remediation was unavailable, with the stable refusal code
-// (system-kensa-evidence-key C-05).
-func (s *Service) EmitExecutedRefused(ctx context.Context, rq Request, actor audit.Actor, reasonCode string) {
-	if s.emit == nil {
-		return
-	}
-	detail, _ := json.Marshal(map[string]any{
-		"request_id":  rq.ID.String(),
-		"host_id":     rq.HostID.String(),
-		"rule_id":     rq.RuleID,
-		"outcome":     string(rq.Status),
-		"status":      string(rq.Status),
-		"reason_code": reasonCode,
-	})
-	s.emitAudit(ctx, auditRemediationExecuted, rq, actor, detail)
-}
-
-// EmitRollbackNotStarted records remediation.rolled_back with outcome
-// not_started for a rollback refused before it reached the host. The request
-// is unchanged (system-kensa-evidence-key C-06).
-func (s *Service) EmitRollbackNotStarted(ctx context.Context, rq Request, actor audit.Actor, reasonCode string) {
-	if s.emit == nil {
-		return
-	}
-	detail, _ := json.Marshal(map[string]any{
-		"request_id":  rq.ID.String(),
-		"host_id":     rq.HostID.String(),
-		"rule_id":     rq.RuleID,
-		"outcome":     "not_started",
-		"status":      string(rq.Status),
-		"reason_code": reasonCode,
-	})
-	s.emitAudit(ctx, auditRemediationRolledBack, rq, actor, detail)
 }
 
 // EmitRolledBack records the remediation.rolled_back audit event.

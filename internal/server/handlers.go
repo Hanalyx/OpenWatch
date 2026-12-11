@@ -121,10 +121,6 @@ type handlers struct {
 	// api-remediation.
 	remediationPlan kensa.PlanFunc
 	readCoordinator *kensa.ReadCoordinator
-	// remediationPlanUnavailable is the stable code for why remediationPlan
-	// is nil (system-kensa-evidence-key C-04), or "" when nothing was
-	// recorded.
-	remediationPlanUnavailable string
 
 	// Host group service (sites + OS categories). Set via
 	// (*Server).WithGroups; nil makes the group endpoints 503.

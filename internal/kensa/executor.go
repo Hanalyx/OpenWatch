@@ -56,30 +56,6 @@ type Executor struct {
 	remediateFunc       RemediateFunc
 	rollbackFunc        RollbackFunc
 	mutationCoordinator *protectedmutation.Coordinator
-
-	// unavailable is why the remediation seams are not wired, set with
-	// WithRemediationUnavailable when startup could not compose remediation
-	// (for example an unusable evidence signing key, OW-106). Remediate and
-	// Rollback return it in a *RemediationUnavailableError so the operator
-	// sees the reason on the request, not only in the startup log.
-	unavailableCode, unavailable string
-}
-
-// RemediationUnavailableError is returned by Remediate and Rollback when the
-// remediation seams are not wired. It is returned before any host is
-// contacted. Code and Message are the stable refusal recorded at startup
-// (system-kensa-evidence-key C-04); both are empty when nothing was recorded.
-type RemediationUnavailableError struct {
-	Path    string // "remediate" or "rollback"
-	Code    string
-	Message string
-}
-
-func (e *RemediationUnavailableError) Error() string {
-	if e.Code == "" {
-		return "kensa: " + e.Path + " path not wired"
-	}
-	return "kensa: " + e.Path + " path not wired: " + e.Code + ": " + e.Message
 }
 
 // LegacyScanFunc is the per-Run scan-invocation closure. Production wires
@@ -142,16 +118,13 @@ func NewExecutor(creds CredentialBridge, emit EmitFunc) *Executor {
 // own inFlight set (no shared sync.Map between original and copy).
 func (e *Executor) WithLegacyScanFunc(fn LegacyScanFunc) *Executor {
 	return &Executor{
-		credential:          e.credential,
-		emit:                e.emit,
-		clock:               e.clock,
-		scanFunc:            fn,
-		readScanFunc:        e.readScanFunc,
-		remediateFunc:       e.remediateFunc,
-		rollbackFunc:        e.rollbackFunc,
-		mutationCoordinator: e.mutationCoordinator,
-		unavailable:         e.unavailable,
-		unavailableCode:     e.unavailableCode,
+		credential:    e.credential,
+		emit:          e.emit,
+		clock:         e.clock,
+		scanFunc:      fn,
+		readScanFunc:  e.readScanFunc,
+		remediateFunc: e.remediateFunc,
+		rollbackFunc:  e.rollbackFunc, mutationCoordinator: e.mutationCoordinator,
 	}
 }
 
@@ -168,23 +141,6 @@ func (e *Executor) WithRemediateFunc(rf RemediateFunc, rbf RollbackFunc) *Execut
 		readScanFunc:  e.readScanFunc,
 		remediateFunc: rf,
 		rollbackFunc:  rbf, mutationCoordinator: e.mutationCoordinator,
-		unavailable: e.unavailable, unavailableCode: e.unavailableCode,
-	}
-}
-
-// WithRemediationUnavailable returns a new Executor that mirrors the
-// receiver's scan hooks, binds no remediation seams, and records why, so
-// Remediate and Rollback fail with that reason before contacting a host.
-func (e *Executor) WithRemediationUnavailable(code, message string) *Executor {
-	return &Executor{
-		credential:          e.credential,
-		emit:                e.emit,
-		clock:               e.clock,
-		scanFunc:            e.scanFunc,
-		readScanFunc:        e.readScanFunc,
-		mutationCoordinator: e.mutationCoordinator,
-		unavailableCode:     code,
-		unavailable:         message,
 	}
 }
 
@@ -199,7 +155,7 @@ func (e *Executor) Remediate(ctx context.Context, hostID uuid.UUID, ruleID strin
 	}
 	defer e.inFlight.Delete(hostID)
 	if e.remediateFunc == nil {
-		return nil, &RemediationUnavailableError{Path: "remediate", Code: e.unavailableCode, Message: e.unavailable}
+		return nil, errors.New("kensa: remediate path not wired")
 	}
 	res, reason, err := e.remediateFunc(ctx, hostID, ruleID)
 	if err != nil {
@@ -219,7 +175,7 @@ func (e *Executor) Rollback(ctx context.Context, hostID uuid.UUID, txnID uuid.UU
 	}
 	defer e.inFlight.Delete(hostID)
 	if e.rollbackFunc == nil {
-		return nil, &RemediationUnavailableError{Path: "rollback", Code: e.unavailableCode, Message: e.unavailable}
+		return nil, errors.New("kensa: rollback path not wired")
 	}
 	res, reason, err := e.rollbackFunc(ctx, hostID, txnID)
 	if err != nil {

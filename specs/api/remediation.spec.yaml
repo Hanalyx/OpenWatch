@@ -876,10 +876,16 @@ spec:
           job_status: completed
     - id: AC-22
       description: >
-        1.10.0 (OW-106, AC-19 before the merge with main 1.9.0).
-        When the rule corpus is not loaded, getRemediationPlan
-        returns 503 naming the corpus, rather than an empty plan, which would
-        read as "this fix does nothing".
+        1.10.0 (OW-106, AC-19 before the merge with main 1.9.0). When the rule
+        corpus does not load, getRemediationPlan answers 503
+        remediation.plan_unavailable with detail.reason corpus_unavailable,
+        rather than an empty plan, which would read as "this fix does
+        nothing", and the host is not contacted. Restated from 1.11.0, where an
+        unloaded corpus left the plan closure nil and the 503 said "planning
+        needs the Kensa rule corpus, which is not loaded on this server": the
+        protected preview loads its corpus for each read, and the protected
+        path names the reason in detail.reason under a fixed message instead
+        of a per-reason sentence.
       priority: critical
       references_constraints: [C-09]
       inputs:
@@ -889,9 +895,8 @@ spec:
           path: /api/v1/remediation/requests/{rid}/plan
           credentials: session cookie of the caller
         caller: {role: viewer, permission: "remediation:read"}
-        remediation_request: {rid: {generated: remediation_requests.id}, rule_id: etc-group-backup-permissions}
-        plan_func: nil
-        plan_unavailable_reason: rule_corpus_unavailable
+        remediation_request: {rid: {generated: remediation_requests.id}}
+        plan_func: "live protected preview (TestProtectedPlanCorpusUnavailable) whose RulesDir does not exist"
       expected_output:
         status: 503
         schema: ErrorEnvelope
@@ -900,35 +905,32 @@ spec:
             code: remediation.plan_unavailable
             fault: server
             retryable: false
-            human_message: planning needs the Kensa rule corpus, which is not loaded on this server
+            human_message: the dependencies needed for a protected preview are unavailable
+            detail: {reason: corpus_unavailable}
+        engine_calls: 0
+        host_commands: 0
     - id: AC-23
       description: >
-        1.10.0 (OW-106, AC-20 before the merge with main 1.9.0).
-        When the Kensa engine could not start,
-        getRemediationPlan returns 503 naming the engine, not the corpus. An
-        unusable evidence signing key is not this case: planning does not
-        sign, and the preview stays live (system-kensa-evidence-key AC-08).
+        1.10.0 (OW-106, AC-20 before the merge with main 1.9.0). No plan
+        endpoint runs without its Kensa engine. Restated from 1.11.0, where
+        serve kept running when the engine could not start and
+        getRemediationPlan answered 503 "planning needs the Kensa engine, which
+        could not start on this server": a failed protected read or Kensa
+        composition is logged and serve and the worker exit 1. An unusable
+        evidence signing key is not this case: planning does not sign, and the
+        preview stays live (system-kensa-evidence-key AC-08). A server with no
+        plan closure bound still answers 503 remediation.plan_unavailable
+        (AC-13).
       priority: critical
       references_constraints: [C-09]
       inputs:
-        operation: getRemediationPlan
-        request:
-          method: GET
-          path: /api/v1/remediation/requests/{rid}/plan
-          credentials: session cookie of the caller
-        caller: {role: viewer, permission: "remediation:read"}
-        remediation_request: {rid: {generated: remediation_requests.id}, rule_id: etc-group-backup-permissions}
-        plan_func: nil
-        plan_unavailable_reason: engine_unavailable
+        source: [cmd/openwatch/main.go, cmd/openwatch/worker.go]
+        calls:
+          kensa.NewReadCoordinator(readDeps): protected read composition unavailable
+          kensa.NewProductionReadFuncs(readDeps): protected Kensa composition unavailable
       expected_output:
-        status: 503
-        schema: ErrorEnvelope
-        body:
-          error:
-            code: remediation.plan_unavailable
-            fault: server
-            retryable: false
-            human_message: planning needs the Kensa engine, which could not start on this server
+        on_error: {log_level: ERROR, log_msg: "<the call's message>", exit_code: 1}
+        test: TestProtectedCompositionFailureStopsTheProcess
     - id: AC-24
       description: >
         1.10.0 (OW-106, AC-21 before the merge with main 1.9.0). When the

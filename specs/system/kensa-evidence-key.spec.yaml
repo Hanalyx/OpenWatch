@@ -408,64 +408,87 @@ spec:
     - id: AC-06
       description: >
         A refused apply fails the request with the stable reason before any
-        host contact.
+        host contact. Restated by OW-96 for the protected mutation path: the
+        1.0.0 inputs named kensa.Executor.WithRemediationUnavailable, which no
+        longer exists; the refusal is now protectedmutation.Signing.Refused,
+        the job fails with last_error "unavailable" and is never retried (the
+        receipt invariant keeps a completed job for a completed or restored
+        decision), and the 1.0.0 rule_corpus_unavailable case is
+        engine_unavailable because a protected apply takes its rule from the
+        reviewed variant and never reads the corpus.
       priority: critical
       references_constraints: [C-04, C-05]
       inputs:
-        path: worker.RemediationWorker.ProcessJob with the real remediation.Service and PostgreSQL
-        executor: "kensa.Executor with a counting RemediateFunc, then WithRemediationUnavailable(<code>, <message>)"
+        path: "worker protected remediation processor with the real protectedmutation.Store and PostgreSQL (TestProtectedApplyRefusedFailsBeforeHost, tag openwatch_adapter_fixture)"
+        signing: "protectedmutation.Signing{Refused: {code: <case>, message: <message>}}"
         cases:
           evidence_key_missing: {message: "the Kensa evidence signing key /etc/openwatch/keys/kensa-evidence.key does not exist"}
           evidence_key_not_configured: {message: "no Kensa evidence signing key is configured"}
           evidence_public_key_missing: {message: "the public key for the Kensa evidence signing key /etc/openwatch/keys/kensa-evidence.key (key ID ab12) is not in /etc/openwatch/keys/kensa-evidence-public"}
           evidence_key_unreadable: {message: "the Kensa evidence signing key /etc/openwatch/keys/kensa-evidence.key cannot be read"}
-          rule_corpus_unavailable: {message: "the Kensa rule corpus is not loaded on this server"}
+          engine_unavailable: {message: "<mutationresult.RefusalEngineUnavailableMessage>"}
       expected_output:
-        remediate_calls: 0
+        host_commands: 0
+        host_authentications: 0
         request_status: failed
         review_note: "Remediation did not start: <message>. No host change was made."
         review_note_excludes: ["permission denied", "lstat", "open ", "kensa:"]
         journal_rows: 0
-        audit: {code: remediation.executed, count: 1, outcome: failed, reason_code: <case>}
-        job_status: completed
+        audit: {code: remediation.executed, count: 1, outcome: failure, detail: {outcome: not_started, reason: unavailable, reason_code: <case>}}
+        terminal_decision: {code: <case>, reason: unavailable, disposition: not_started}
+        job: {status: failed, last_error: unavailable}
+        runnable_jobs_after: 0
+        failure_alerts: "at least 1"
     - id: AC-07
       description: >
         A refused rollback says it did not start and leaves the apply record
-        intact; once the key is usable the same handle rolls back.
+        intact; once the key is usable the same handle rolls back. Restated by
+        OW-96 for the protected mutation path: the 1.0.0 inputs named
+        kensa.Executor.WithRemediationUnavailable, which no longer exists. The
+        refused rollback is TestProtectedRollbackRefusedPreservesApply (tag
+        openwatch_adapter_fixture); the later rollback of the same handle is
+        protectedmutation TestRollbackAttemptAfterRefusal, because the worker
+        fixture's adapter coordinator cannot restore a native rollback.
       priority: critical
       references_constraints: [C-04, C-06]
       inputs:
-        path: worker.RemediationWorker.ProcessJob with the real remediation.Service and PostgreSQL
-        seed: "a request executed through a committed transaction, journal row 1, recovery handle T"
-        first: "rollback job on an executor WithRemediationUnavailable(evidence_key_missing, <message>)"
-        then: "rollback job on an executor with a counting RollbackFunc"
+        path: "worker protected remediation processor with the real protectedmutation.Store and PostgreSQL"
+        seed: "a request executed through a committed protected apply, journal row 1, recovery handle T"
+        first: "rollback of T with protectedmutation.Signing{Refused: {code: evidence_key_missing, message: <message>}}"
+        then: "rollback of T with a usable signing key (protectedmutation TestRollbackAttemptAfterRefusal)"
       expected_output:
         first:
-          rollback_calls: 0
+          host_commands: 0
           request_status: executed
           review_note: unchanged
           journal_rows: 1
           first_reversible_txn: T
-          audit: {code: remediation.rolled_back, outcome: not_started, reason_code: evidence_key_missing}
+          audit: {code: remediation.rolled_back, outcome: failure, detail: {outcome: not_started, reason_code: evidence_key_missing}}
+          terminal_decision: {code: evidence_key_missing}
           job: {status: failed, last_error: "rollback did not start: <message>"}
         then:
-          rollback_calls: 1
-          rollback_txn: T
+          rollback_target: T
           request_status: rolled_back
     - id: AC-08
       description: >
         With apply and rollback refused for an unusable signing key, the plan
-        preview stays wired and answers live.
+        preview stays wired and answers live. Restated by OW-96: the 1.0.0
+        composition case named kensa.NewProductionRemediation, which no longer
+        exists; the protected preview is composed by
+        kensa.NewProductionReadFuncs, which never reads the signing key
+        (TestProtectedPreviewComposesWithoutSigningKey). The 1.0.0 http case
+        is dropped: the server holds no key state and no unavailable reason,
+        so a live plan closure answers the same with any key (api-remediation
+        AC-13), and the process case shows apply refused while the preview
+        answers 200.
       priority: high
       references_constraints: [C-04]
       inputs:
         cases:
-          composition: {function: kensa.NewProductionRemediation, key: "<tmp>/absent.key, or a usable key without its kept public key, or KENSA_SIGNING_KEY=<tmp>/operator-gone.key", rules: internal/kensa/testdata/evidencekey}
-          http: {operation: getRemediationPlan, request: "GET /api/v1/remediation/requests/{rid}/plan with a viewer session", plan_func: live, plan_unavailable_reason: ""}
+          composition: {function: kensa.NewProductionReadFuncs, key: "KENSA_SIGNING_KEY=<tmp>/operator-gone.key", host: local SSH fixture answering the reviewed preview commands}
           process: {process: "dist/openwatch serve", key_file: "<tmp>/absent.key", host: local SSH fixture, request: "GET /api/v1/remediation/requests/{rid}/plan"}
       expected_output:
-        composition: {remediate: nil, rollback: nil, plan: wired, unavailable_code: "<the key's code>", KENSA_SIGNING_KEY_after: "its value before"}
-        http: {status: 200, schema: RemediationPlan, body: {rule_id: etc-group-backup-permissions}}
+        composition: {plan: wired, preview_rule_id: sysctl-net-ipv4-ip-forward, KENSA_SIGNING_KEY_after: "its value before"}
         process: {startup_log: {plan_preview: true}, status: 200, steps: "at least 1", host_file_mode: "0600"}
     - id: AC-09
       description: >

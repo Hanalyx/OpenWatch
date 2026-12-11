@@ -72,28 +72,6 @@ func evidenceKeyRefusal(err error) *mutationresult.Refusal {
 	return r
 }
 
-// applyRemediationWiring binds the composed remediation seams onto the
-// executor, or records why they are unavailable so apply and rollback fail
-// with the stable reason before any host contact. It logs the key Kensa
-// signs with, or one ERROR naming the code, path and reason
-// (system-kensa-evidence-key C-03, C-04).
-func applyRemediationWiring(ctx context.Context, exec *kensa.Executor, w kensa.RemediationWiring) *kensa.Executor {
-	if w.UnavailableCode != "" {
-		slog.ErrorContext(ctx, "remediation unavailable: apply and rollback will be refused without contacting a host; scans continue",
-			slog.String("code", w.UnavailableCode),
-			slog.String("reason", w.UnavailableMessage),
-			slog.String("detail", w.UnavailableDetail),
-			slog.Bool("plan_preview", w.Plan != nil))
-		return exec.WithRemediationUnavailable(w.UnavailableCode, w.UnavailableMessage)
-	}
-	slog.InfoContext(ctx, "kensa evidence signing key loaded",
-		slog.String("key_id", w.Key.KeyID),
-		slog.String("path", w.Key.Path),
-		slog.String("source", w.Key.Source),
-		slog.String("public_key", w.Key.RetainedPublicKey))
-	return exec.WithRemediateFunc(w.Remediate, w.Rollback)
-}
-
 // cmdEvidenceKey reports the Kensa evidence signing key settings this
 // process would use (system-kensa-evidence-key C-07, AC-17).
 //

@@ -47,6 +47,13 @@ const protectedPlanRule = "sysctl-net-ipv4-ip-forward"
 
 func newProtectedPlanFixture(t *testing.T, answer func(call int64) (*kensa.RemediationPlan, kensa.FailureReason, error)) *protectedPlanFixture {
 	t.Helper()
+	return newProtectedPlanFixtureWithRules(t, "", answer)
+}
+
+// newProtectedPlanFixtureWithRules is newProtectedPlanFixture reading its rule
+// corpus from rulesDir, or from the pinned Kensa module when rulesDir is "".
+func newProtectedPlanFixtureWithRules(t *testing.T, rulesDir string, answer func(call int64) (*kensa.RemediationPlan, kensa.FailureReason, error)) *protectedPlanFixture {
+	t.Helper()
 	f := &protectedPlanFixture{}
 	_, pool, server := freshAPIServerWithHandles(t)
 	f.pool = pool
@@ -92,14 +99,17 @@ func newProtectedPlanFixture(t *testing.T, answer func(call int64) (*kensa.Remed
 	if _, err = pool.Exec(context.Background(), `INSERT INTO credentials(id,scope,scope_id,name,username,auth_method,encrypted_password,created_by) VALUES($1,'host',$2,'plan','operator','password',$3,$4)`, uuid.New(), host, encrypted, roleUserIDs[auth.RoleOpsLead]); err != nil {
 		t.Fatal(err)
 	}
-	lookup, stopLookup := context.WithTimeout(context.Background(), 10*time.Second)
-	defer stopLookup()
-	module, err := exec.CommandContext(lookup, "go", "list", "-m", "-f", "{{.Dir}}", "github.com/Hanalyx/kensa").Output()
-	if err != nil {
-		t.Fatal(err)
+	if rulesDir == "" {
+		lookup, stopLookup := context.WithTimeout(context.Background(), 10*time.Second)
+		defer stopLookup()
+		module, err := exec.CommandContext(lookup, "go", "list", "-m", "-f", "{{.Dir}}", "github.com/Hanalyx/kensa").Output()
+		if err != nil {
+			t.Fatal(err)
+		}
+		rulesDir = filepath.Join(strings.TrimSpace(string(module)), "rules")
 	}
 	process := server.handlers.protection
-	deps := kensa.ReadDependencies{Process: process, Store: process.Observations(), KnownHosts: knownhosts.NewStore(pool), HostKeyMode: owssh.ModeTOFU, Policy: systemconfig.NewStore(pool, nil), RulesDir: filepath.Join(strings.TrimSpace(string(module)), "rules")}
+	deps := kensa.ReadDependencies{Process: process, Store: process.Observations(), KnownHosts: knownhosts.NewStore(pool), HostKeyMode: owssh.ModeTOFU, Policy: systemconfig.NewStore(pool, nil), RulesDir: rulesDir}
 	reads, err := kensa.NewReadCoordinator(deps)
 	if err != nil {
 		t.Fatal(err)
@@ -341,6 +351,38 @@ func TestProtectedPlanGateAndNoCache(t *testing.T) {
 			if strings.Contains(strings.ToLower(body), bad) {
 				t.Errorf("the plan must be live; found %q in the handler", bad)
 			}
+		}
+	})
+}
+
+// @spec api-remediation
+// @ac AC-22
+// Restated from 1.10.0 (OW-106), where an unloaded rule corpus left the plan
+// closure nil and the 503 said "planning needs the Kensa rule corpus, which
+// is not loaded on this server": the protected preview loads its corpus per
+// read, and a corpus that does not load is 503 remediation.plan_unavailable
+// with detail.reason corpus_unavailable under the fixed message, never an
+// empty plan, and the host is not contacted.
+func TestProtectedPlanCorpusUnavailable(t *testing.T) {
+	t.Run("api-remediation/AC-22", func(t *testing.T) {
+		f := newProtectedPlanFixtureWithRules(t, filepath.Join(t.TempDir(), "no-rules-here"), func(call int64) (*kensa.RemediationPlan, kensa.FailureReason, error) {
+			return planAnswer(call), "", nil
+		})
+		status, fields, raw := f.read(t)
+		var envelope struct {
+			Code      string         `json:"code"`
+			Fault     string         `json:"fault"`
+			Retryable bool           `json:"retryable"`
+			Message   string         `json:"human_message"`
+			Detail    map[string]any `json:"detail"`
+		}
+		field(t, fields, "error", &envelope)
+		if status != http.StatusServiceUnavailable || envelope.Code != "remediation.plan_unavailable" || envelope.Fault != "server" || envelope.Retryable ||
+			envelope.Message != "the dependencies needed for a protected preview are unavailable" || envelope.Detail["reason"] != "corpus_unavailable" {
+			t.Fatalf("status=%d body=%s", status, raw)
+		}
+		if f.calls.Load() != 0 || f.commands.Load() != 0 {
+			t.Fatalf("with no corpus the engine answered %d times and the host saw %d commands, want 0 and 0", f.calls.Load(), f.commands.Load())
 		}
 	})
 }

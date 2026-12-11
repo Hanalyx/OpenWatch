@@ -181,14 +181,6 @@ func (s *Server) WithProtectedRemediationPlan(reads *kensa.ReadCoordinator, p ke
 	return s
 }
 
-// WithRemediationPlanUnavailable records why the plan closure is nil, as a
-// stable code (kensa.RuleCorpusUnavailable or kensa.EngineUnavailable), so
-// the 503 names the actual cause. Spec system-kensa-evidence-key C-04.
-func (s *Server) WithRemediationPlanUnavailable(code string) *Server {
-	s.handlers.remediationPlanUnavailable = code
-	return s
-}
-
 // WithGroups threads the host group service (sites + OS categories)
 // into the API handlers so /api/v1/groups and its sub-routes are
 // routable. Nil makes the group endpoints 503. Spec api-groups.

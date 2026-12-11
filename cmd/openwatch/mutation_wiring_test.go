@@ -55,3 +55,41 @@ func TestMutationNativeStorePathIsAbsolute(t *testing.T) {
 		}
 	})
 }
+
+// @spec api-remediation
+// @ac AC-23
+// Restated from 1.10.0 (OW-106), where serve kept running without an engine
+// and the plan endpoint answered 503 "planning needs the Kensa engine, which
+// could not start on this server": when the protected read or Kensa
+// composition fails, serve and the worker log it and exit 1, so no plan
+// endpoint runs without its engine. A server with no plan closure bound
+// still answers 503 remediation.plan_unavailable (AC-13 no_plan_closure).
+func TestProtectedCompositionFailureStopsTheProcess(t *testing.T) {
+	t.Run("api-remediation/AC-23", func(t *testing.T) {
+		for _, path := range []string{"main.go", "worker.go"} {
+			raw, e := os.ReadFile(path)
+			if e != nil {
+				t.Fatal(e)
+			}
+			src := string(raw)
+			for _, c := range []struct{ call, log string }{
+				{"kensa.NewReadCoordinator(readDeps)", "protected read composition unavailable"},
+				{"kensa.NewProductionReadFuncs(readDeps)", "protected Kensa composition unavailable"},
+			} {
+				at := strings.Index(src, c.call)
+				if at < 0 {
+					t.Errorf("%s: %s has moved; this check is stale", path, c.call)
+					continue
+				}
+				rest := src[at:]
+				block := rest[strings.Index(rest, "\n")+1:]
+				if end := strings.Index(block, "\n\t}\n"); end > 0 {
+					block = block[:end]
+				}
+				if !strings.HasPrefix(block, "\tif err != nil {") || !strings.Contains(block, c.log) || !strings.HasSuffix(strings.TrimSpace(block), "return 1") {
+					t.Errorf("%s: a failed %s must log %q and exit 1; the block after it is:\n%s", path, c.call, c.log, block)
+				}
+			}
+		}
+	})
+}

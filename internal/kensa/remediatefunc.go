@@ -73,43 +73,20 @@ type RemediateFuncDeps struct {
 	StorePath string
 }
 
-// RemediationWiring is what serve and the standalone worker get from
-// NewProductionRemediation (system-kensa-evidence-key C-03, C-04).
-type RemediationWiring struct {
-	// Remediate and Rollback are nil when UnavailableCode is set.
-	Remediate RemediateFunc
-	Rollback  RollbackFunc
-	// Plan is the read-only preview; nil when PlanUnavailableCode is set.
-	Plan LegacyPlanFunc
-	// Key is the evidence signing key Kensa signs with, when wired.
-	Key EvidenceKey
-
-	// UnavailableCode and UnavailableMessage are the stable refusal for
-	// apply and rollback; UnavailableDetail is the underlying error, for
-	// logs only.
-	UnavailableCode, UnavailableMessage, UnavailableDetail string
-	// PlanUnavailableCode is kensa.RuleCorpusUnavailable or
-	// kensa.EngineUnavailable when Plan is nil.
-	PlanUnavailableCode string
-}
-
-// NewProductionRemediation composes the apply-enabled Kensa service for
-// remediation, rollback and plan preview.
+// NewProductionRemediateFunc loads the rule corpus and composes the full Kensa
+// service over our credential-resolved, APPLY-enabled TransportFactory,
+// returning the remediate + rollback closures the worker binds and the plan
+// closure the API serves.
 //
-// Apply and rollback are composed only with a usable evidence signing key
-// (ComposeWithEvidenceKey), so Kensa never signs evidence with a key pair it
-// generates. When only the key fails, the plan preview is composed on its
-// own, without KENSA_SIGNING_KEY: planning never signs, and an operator can
-// still preview a fix while apply and rollback are refused with the key's
-// stable code. A missing rule corpus or an engine that cannot start refuses
-// all three with their own codes.
-func NewProductionRemediation(ctx context.Context, deps RemediateFuncDeps, keyFile, publicKeyDir string) RemediationWiring {
+// The plan closure shares this composition rather than getting its own. It is
+// read-only, so it does not need the apply-enabled transport, but capture reads
+// root-owned state and therefore needs the same credential resolution and sudo
+// policy. One composition with three closures beats two services that must be
+// kept in agreement about how to reach a host.
+func NewProductionRemediateFunc(ctx context.Context, deps RemediateFuncDeps) (RemediateFunc, RollbackFunc, LegacyPlanFunc, error) {
 	rules, err := pkgkensa.LoadRules(deps.RulesDir, nil, nil)
 	if err != nil {
-		return RemediationWiring{
-			UnavailableCode: RuleCorpusUnavailable, UnavailableMessage: RuleCorpusUnavailableMessage,
-			UnavailableDetail: "load rule corpus: " + err.Error(), PlanUnavailableCode: RuleCorpusUnavailable,
-		}
+		return nil, nil, nil, fmt.Errorf("kensa: load rule corpus: %w", err)
 	}
 	corpus := &corpusCache{rules: rules, dir: deps.RulesDir}
 	factory := &TransportFactory{
@@ -122,55 +99,12 @@ func NewProductionRemediation(ctx context.Context, deps RemediateFuncDeps, keyFi
 		// control-channel-sensitive (apply) operations.
 		Apply: true,
 	}
-	engineDown := func(err error) RemediationWiring {
-		return RemediationWiring{
-			UnavailableCode: EngineUnavailable, UnavailableMessage: EngineUnavailableMessage,
-			UnavailableDetail: "compose remediation service: " + err.Error(), PlanUnavailableCode: EngineUnavailable,
-		}
-	}
-
-	var svc *pkgkensa.Service
-	var composeErr error
-	key, err := ComposeWithEvidenceKey(keyFile, publicKeyDir, func() error {
-		s, err := pkgkensa.DefaultWithTransportFactory(ctx, deps.StorePath, factory)
-		if err != nil {
-			composeErr = err
-			return err
-		}
-		svc = s
-		return nil
-	})
-	if err == nil {
-		return RemediationWiring{
-			Remediate: makeRemediate(deps, corpus, svc),
-			Rollback:  makeRollback(deps, svc),
-			Plan:      makePlan(deps, corpus, svc),
-			Key:       key,
-		}
-	}
-	if composeErr != nil {
-		return engineDown(composeErr)
-	}
-	var kerr *EvidenceKeyError
-	if !errors.As(err, &kerr) {
-		return engineDown(err)
-	}
-	out := RemediationWiring{UnavailableCode: kerr.Code, UnavailableMessage: kerr.Message(), UnavailableDetail: kerr.Detail}
-	// Preview only: a read-only composition for the plan closure. With
-	// KENSA_SIGNING_KEY empty, Kensa v0.12.0 still creates a signer inside
-	// it (a generated key pair), but OpenWatch keeps only the plan closure,
-	// and planning never signs evidence. The operator's KENSA_SIGNING_KEY is
-	// put back afterwards.
-	restore := setEnvFor(KensaSigningKeyEnv, "")
-	preview, err := pkgkensa.DefaultWithTransportFactory(ctx, deps.StorePath, factory)
-	restore()
+	svc, err := pkgkensa.DefaultWithTransportFactory(ctx, deps.StorePath, factory)
 	if err != nil {
-		out.PlanUnavailableCode = EngineUnavailable
-		out.UnavailableDetail += "; plan preview: " + err.Error()
-		return out
+		return nil, nil, nil, fmt.Errorf("kensa: compose remediation service: %w", err)
 	}
-	out.Plan = makePlan(deps, corpus, preview)
-	return out
+	return makeRemediate(deps, corpus, svc), makeRollback(deps, svc),
+		makePlan(deps, corpus, svc), nil
 }
 
 func makeRemediate(deps RemediateFuncDeps, corpus *corpusCache, svc remediateService) RemediateFunc {
