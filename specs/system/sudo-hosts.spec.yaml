@@ -1,0 +1,130 @@
+spec:
+  id: system-sudo-hosts
+  title: List the hosts that used a sudo password, and warn at upgrade
+  version: "1.0.0"
+  status: approved
+  tier: 2
+
+  context:
+    system: openwatch
+    feature: openwatch sudo-password-hosts and its upgrade notice
+    description: >
+      This release never sends a credential's password to sudo, so a host
+      that reached root with a sudo password stops scanning, remediating and
+      reading privileged facts until it is given passwordless sudo for
+      OpenWatch's account or root login with an SSH key. One read-only
+      command names the hosts that may be affected before the upgrade, from
+      host_connection_profile.sudo_mode, and the hosts whose latest scan
+      failed for this reason after it, from scan_runs.failure_reason. The
+      package upgrade helper runs it once, bounded, before it stops the
+      service.
+    related_specs:
+      - system-sudo-refusal-reason
+      - release-upgrade
+
+  objective:
+    summary: >
+      An operator learns which hosts need a change, before and after the
+      upgrade, without raw SQL and without the listing ever blocking an
+      upgrade.
+    scope:
+      includes:
+        - 'cmd/openwatch sudo-password-hosts (report and --notice modes)'
+        - 'packaging/common/openwatch-upgrade.sh: one bounded, non-blocking call before stopping the service'
+      excludes:
+        - 'A fleet filter or API for affected hosts (follow-up)'
+        - "The helper's migrate-failure handling (bugs/OW-OW-198)"
+
+  constraints:
+    - id: C-01
+      description: "openwatch sudo-password-hosts prints two sections. (a) Hosts recorded sudo_mode = 'password', worded as may be affected, with one line saying the list can include a host already given passwordless sudo, because OpenWatch tries the password first once a host is recorded so, and naming `sudo -n true` as the per-host check. (b) Hosts whose latest finished scan failed with sudo_password_required or sudo_refused. Before the database is at this binary's latest migration, (b) says the reason is not recorded yet instead of listing none. Soft-deleted hosts are never listed."
+      type: technical
+      enforcement: error
+    - id: C-02
+      description: "The command only reads: one read-only transaction, parameterized queries, a server-side statement_timeout equal to --timeout (default 10s), and the same bound on the connection. It prints host name, address, the reason label and the row's time, never a credential, DSN or user name; a host name's non-printable characters print as '?'. Failure messages are fixed text without the driver's error. Exit 0 whether or not hosts are listed; exit 1 only when it cannot run."
+      type: security
+      enforcement: error
+    - id: C-03
+      description: "The upgrade helper runs `openwatch sudo-password-hosts --notice` once, after it confirms the database is reachable and before it stops the service, under `timeout 20` as a backstop. Hosts present print the warning; no hosts print nothing; a failure, timeout or unreachable database prints one notice. In every case the upgrade continues to stop, migrate and start as before."
+      type: technical
+      enforcement: error
+
+  acceptance_criteria:
+    - id: AC-01
+      description: "Against a seeded database, the report lists exactly the live hosts recorded password in (a), with address and the profile's updated_at, and exactly the live hosts whose latest finished scan failed with a sudo refusal reason in (b), with the reason and time. It names neither a deleted host, a host whose later scan completed, nor another failure reason. A control character in a host name prints as '?'. The output carries no DSN, password or database host. --notice prints a warning naming the recorded hosts only."
+      priority: critical
+      references_constraints: [C-01, C-02]
+      inputs:
+        test: cmd/openwatch/sudo_hosts_test.go TestSudoPasswordHostsLists
+        database: dbtest.FreshPool clone, OPENWATCH_DATABASE_DSN set to its connection string
+        hosts:
+          alpha: {address: 192.0.2.10, sudo_mode: password, updated_at: "2026-11-30T12:00:00Z", scans_oldest_first: [completed, failed sudo_password_required]}
+          bravo: {address: 192.0.2.11, sudo_mode: nopasswd, scans: [failed sudo_refused]}
+          charlie: {address: 192.0.2.12, sudo_mode: password, deleted: true, scans: [failed sudo_refused]}
+          delta: {address: 192.0.2.13, scans_oldest_first: [failed sudo_refused, completed]}
+          echo: {address: 192.0.2.14, sudo_mode: root, scans: [failed execution_not_established]}
+          "fox<ESC>[31mtrot": {address: 192.0.2.15, sudo_mode: password}
+        invocations: ["openwatch sudo-password-hosts", "openwatch sudo-password-hosts --notice"]
+      expected_output:
+        exit: 0
+        stderr: empty
+        section_a_lines: ["  alpha  192.0.2.10  recorded 2026-11-30T12:00:00Z", "  fox?[31mtrot  192.0.2.15  recorded ..."]
+        section_a_text_contains: [already given passwordless sudo, sudo -n true]
+        section_b_lines: ["  alpha  192.0.2.10  sudo_password_required  <time>", "  bravo  192.0.2.11  sudo_refused  <time>"]
+        never_listed: [charlie, delta, echo in (b), ESC byte]
+        output_excludes: [the DSN, the password, "the database host and port"]
+        notice: {starts_with: "WARNING: 2 host(s) used a sudo password", contains: ["  alpha  192.0.2.10  recorded", sudo -n true], excludes: bravo}
+    - id: AC-02
+      description: "With no affected hosts, both sections say none and exit 0, and --notice prints nothing. With the latest migration's goose_db_version row removed, section (b) says the reason is not available yet rather than none, and the command still exits 0."
+      priority: high
+      references_constraints: [C-01]
+      inputs:
+        test: cmd/openwatch/sudo_hosts_test.go TestSudoPasswordHostsEmptyAndUnmigrated
+        database: an empty dbtest.FreshPool clone; then DELETE FROM goose_db_version WHERE version_id = latest embedded migration
+      expected_output:
+        empty: {exit: 0, stderr: empty, lines_equal_to_none: 2}
+        empty_notice: {exit: 0, stdout: empty, stderr: empty}
+        unmigrated: {exit: 0, section_b_contains: Not available yet, section_b_excludes: none}
+    - id: AC-03
+      description: "Inside the command's transaction, a write is refused with SQLSTATE 25006 (read-only transaction), and SHOW statement_timeout reports the default 10s."
+      priority: critical
+      references_constraints: [C-02]
+      inputs:
+        test: cmd/openwatch/sudo_hosts_test.go TestSudoPasswordHostsReadOnly
+        hook: sudoHostsInTx runs SHOW statement_timeout, then CREATE TABLE sudo_hosts_write_probe(id int), after the listing's queries
+      expected_output:
+        exit: 0
+        write_error_sqlstate: "25006"
+        statement_timeout: 10s
+    - id: AC-04
+      description: "An unreachable database exits 1 with exactly 'openwatch sudo-password-hosts: cannot reach the database' and no stdout. A query blocked by another session's ACCESS EXCLUSIVE lock, with --timeout 1s, exits 1 within 5 s with exactly 'openwatch sudo-password-hosts: timed out after 1s; nothing was listed', and no query from the command is still active afterwards."
+      priority: critical
+      references_constraints: [C-02]
+      inputs:
+        test: cmd/openwatch/sudo_hosts_test.go TestSudoPasswordHostsFailsClosedAndBounded
+        unreachable: the clone's DSN with host 127.0.0.1:1, --timeout 3s
+        slow: another transaction holds LOCK TABLE host_connection_profile IN ACCESS EXCLUSIVE MODE, --timeout 1s
+      expected_output:
+        unreachable: {exit: 1, stdout: empty, stderr: "openwatch sudo-password-hosts: cannot reach the database\\n"}
+        slow: {exit: 1, stdout: empty, stderr: "openwatch sudo-password-hosts: timed out after 1s; nothing was listed\\n", elapsed_max: 5s}
+        active_queries_named_openwatch_sudo_password_hosts_after: 0
+    - id: AC-05
+      description: "The real upgrade helper, with stub systemctl and a stub openwatch whose sudo-password-hosts is this tree's binary, lists before it stops the service and then stops, migrates and starts in every case. No hosts: no warning. A recorded host: the warning names it. An unreachable database: exactly one notice. A blocked query: exactly one notice after the default 10 s bound, the whole helper finishing between 9 and 25 s."
+      priority: critical
+      references_constraints: [C-03]
+      inputs:
+        test: packaging/tests/upgrade_sudo_hosts_test.go TestUpgrade_SudoPasswordHostsNotice
+        script: packaging/common/openwatch-upgrade.sh, AUTO_BACKUP=no
+        stubs: {systemctl: logs and exits 0, openwatch: logs; sudo-password-hosts runs the built binary with OPENWATCH_DATABASE_DSN=LIST_DSN; anything else exits 0}
+        cases:
+          no_hosts: an empty clone
+          hosts_present: one host needs-password 192.0.2.20 recorded sudo_mode password
+          database_unreachable: LIST_DSN host 127.0.0.1:1
+          slow_query: another transaction holds an ACCESS EXCLUSIVE lock on host_connection_profile
+      expected_output:
+        every_case: {exit: 0, call_order: [openwatch sudo-password-hosts --notice, systemctl stop openwatch.service, openwatch migrate, systemctl start openwatch.service], output_contains: migration succeeded}
+        no_hosts: no WARNING and no "sudo password" text
+        hosts_present: ["WARNING: 1 host(s) used a sudo password", "needs-password  192.0.2.20", sudo -n true]
+        database_unreachable: {notice_count: 1, output_excludes: "127.0.0.1:1"}
+        slow_query: {notice_count: 1, elapsed: "9s to 25s"}
+        notice_text: could not list the hosts that used a sudo password

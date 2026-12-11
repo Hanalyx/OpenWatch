@@ -49,6 +49,18 @@ if ! openwatch "${ow_env[@]}" migrate --status >/dev/null 2>&1; then
     exit 0
 fi
 
+# This release no longer sends a credential's password to sudo. Name the hosts
+# that last reached root that way before anything changes. Read only, bounded
+# by the command's 10 s statement timeout with `timeout` as a backstop; a
+# failure prints one notice and never blocks the upgrade.
+if notice=$(timeout 20 openwatch sudo-password-hosts --notice 2>/dev/null); then
+    if [ -n "$notice" ]; then
+        printf '%s\n' "$notice" >&2
+    fi
+else
+    err "could not list the hosts that used a sudo password; after the upgrade, run:  openwatch sudo-password-hosts"
+fi
+
 log "stopping service for migration"
 systemctl stop openwatch.service >/dev/null 2>&1 || :
 

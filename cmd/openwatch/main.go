@@ -165,6 +165,8 @@ func run(args []string, stdout, stderr *os.File) int {
 		return cmdCredentialKey(cfg, rest, stdout, stderr)
 	case "evidence-key":
 		return cmdEvidenceKey(cfg, rest, stdout, stderr)
+	case "sudo-password-hosts":
+		return cmdSudoPasswordHosts(cfg, rest, stdout, stderr)
 	default:
 		fmt.Fprintf(stderr, "openwatch: unknown subcommand %q\n\n", subcommand)
 		printUsage(stderr)
@@ -1051,6 +1053,9 @@ subcommands:
                   rewrap --previous-key-file <path>  re-wrap the fingerprint keys with the active key
                   verify                             check every fingerprint key reads with the active key
   evidence-key   show the Kensa evidence signing key paths (paths) or check the key (check)
+  sudo-password-hosts list hosts that used a sudo password, which this release does not send (read only)
+                  --timeout <d>      give up after this long (default 10s)
+                  --notice           print a warning only when such hosts exist
   setup         provision the database, configure, and start the service
                   --dry-run          show the plan, change nothing
                   --yes              accept defaults without prompting
