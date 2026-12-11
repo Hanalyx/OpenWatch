@@ -35,6 +35,12 @@ var (
 	ErrEntryCommitUnknown    = errors.New("mutation: entry commit status unknown")
 	ErrResultBinding         = errors.New("mutation: result belongs to another operation")
 	ErrOutcomeSealed         = errors.New("mutation: outcome already sealed")
+	// ErrSigningUnavailable refuses an operation that has no checked evidence
+	// signing key to compose with.
+	ErrSigningUnavailable = errors.New("mutation: evidence signing key unavailable")
+	// ErrSigningKeyChanged refuses an operation whose composition loaded a key
+	// other than the one this process reported at startup.
+	ErrSigningKeyChanged = errors.New("mutation: evidence signing key changed since startup")
 )
 
 type CatalogBinding struct {

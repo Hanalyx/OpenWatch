@@ -50,7 +50,7 @@ func networkMutation(t *testing.T, handler func(gossh.Session), authBarriers ...
 	}
 	network := readfixture.AttachWithAuthBarrier(t, f.pool, f.host, cred, handler, barrier)
 	f.store.state.deps.Observations = network.Process.Observations()
-	c, e := NewCoordinator(f.ctx, MutationDependencies{Store: f.store, Process: network.Process, KnownHosts: knownhosts.NewStore(f.pool), HostKeyMode: owssh.ModeTOFU, Policy: network.Policy, NativeStorePath: filepath.Join(t.TempDir(), "native.sqlite")})
+	c, e := NewCoordinator(f.ctx, MutationDependencies{Store: f.store, Process: network.Process, KnownHosts: knownhosts.NewStore(f.pool), HostKeyMode: owssh.ModeTOFU, Policy: network.Policy, NativeStorePath: filepath.Join(t.TempDir(), "native.sqlite"), Signing: fixtureSigning()})
 	if e != nil {
 		t.Fatal(e)
 	}

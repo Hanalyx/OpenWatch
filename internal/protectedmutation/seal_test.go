@@ -25,6 +25,12 @@ func (fixturePolicy) LoadSecurity(context.Context) (systemconfig.SecurityConfig,
 	return systemconfig.SecurityConfig{}, nil
 }
 
+// fixtureSigning composes without touching KENSA_SIGNING_KEY. Tests that
+// assert which key signs use their own Signing (signing_compose_fixture_test.go).
+func fixtureSigning() Signing {
+	return Signing{KeyID: "fixture-key", Compose: func(compose func() error) (string, error) { return "fixture-key", compose() }}
+}
+
 func fixtureOperation(t *testing.T, f *storeFixture, setup ...func(*credprotect.Store, uuid.UUID)) (*Coordinator, *Operation, Claim) {
 	t.Helper()
 	ctx := context.Background()
@@ -57,7 +63,7 @@ func fixtureOperation(t *testing.T, f *storeFixture, setup ...func(*credprotect.
 	for _, configure := range setup {
 		configure(process.Observations(), credentialID)
 	}
-	c, e := NewCoordinator(ctx, MutationDependencies{Store: f.store, Process: process, KnownHosts: knownhosts.NewStore(f.pool), HostKeyMode: owssh.ModeTOFU, Policy: fixturePolicy{}, NativeStorePath: filepath.Join(t.TempDir(), "native.sqlite")})
+	c, e := NewCoordinator(ctx, MutationDependencies{Store: f.store, Process: process, KnownHosts: knownhosts.NewStore(f.pool), HostKeyMode: owssh.ModeTOFU, Policy: fixturePolicy{}, NativeStorePath: filepath.Join(t.TempDir(), "native.sqlite"), Signing: fixtureSigning()})
 	if e != nil {
 		t.Fatal(e)
 	}

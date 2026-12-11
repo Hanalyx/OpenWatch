@@ -24,6 +24,10 @@ func prepareNative(o *Operation) error {
 		return ErrInvalid
 	}
 	s := o.state
+	signing := s.owner.deps.Signing
+	if signing.Compose == nil || signing.KeyID == "" {
+		return ErrSigningUnavailable
+	}
 	if !s.owner.deps.Store.state.dependencyReady {
 		return ErrDependencyUnavailable
 	}
@@ -49,9 +53,28 @@ func prepareNative(o *Operation) error {
 	}
 	// This per-operation service has only an owned factory. It has no default
 	// SSH fallback and no disabled deadman, progress factory or agent option.
-	s.service, e = pkgkensa.DefaultWithTransportFactory(s.work, s.owner.deps.NativeStorePath, s.owner.nativeFactory(o))
+	// Kensa reads KENSA_SIGNING_KEY while it composes, so the composition runs
+	// inside Signing.Compose, which loads only the checked key (C-03).
+	var composeErr error
+	keyID, e := signing.Compose(func() error {
+		s.service, composeErr = pkgkensa.DefaultWithTransportFactory(s.work, s.owner.deps.NativeStorePath, s.owner.nativeFactory(o))
+		return composeErr
+	})
+	if e == nil && keyID != signing.KeyID {
+		e = ErrSigningKeyChanged
+	}
 	if e != nil {
-		return e
+		if s.service != nil {
+			_ = s.service.Close()
+			s.service = nil
+		}
+		if composeErr != nil {
+			return composeErr
+		}
+		if errors.Is(e, ErrSigningKeyChanged) {
+			return e
+		}
+		return errors.Join(ErrSigningUnavailable, e)
 	}
 	file, e := os.Stat(s.owner.deps.NativeStorePath)
 	if e != nil || !file.Mode().IsRegular() {

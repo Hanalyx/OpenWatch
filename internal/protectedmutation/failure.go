@@ -74,7 +74,7 @@ func failureReason(e error) string {
 	if errors.Is(e, context.DeadlineExceeded) {
 		return "timeout"
 	}
-	if errors.Is(e, ErrCatalogUnavailable) || errors.Is(e, ErrDependencyUnavailable) {
+	if errors.Is(e, ErrCatalogUnavailable) || errors.Is(e, ErrDependencyUnavailable) || errors.Is(e, ErrSigningUnavailable) || errors.Is(e, ErrSigningKeyChanged) {
 		return "unavailable"
 	}
 	if errors.Is(e, ErrPreEntryBusy) {
