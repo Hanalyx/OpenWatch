@@ -4,8 +4,8 @@
       "kind": "openwatch",
       "version": "",
       "module_h1": "",
-      "commit": "749ae8c5a17d89e99524ec96e9a0b09c8964c880",
-      "pin": "openwatch:749ae8c5a17d89e99524ec96e9a0b09c8964c880:commands-sha256:f770f8eab5f823878f604b4d80d2d408446790bdbade8e3e492597218cafc3c4",
+      "commit": "c64330a2cdad9477833a193a5ce42540fcb2622a",
+      "pin": "openwatch:c64330a2cdad9477833a193a5ce42540fcb2622a:commands-sha256:0bbb41d60f42330a88baaf68064f6ab88380a9472b3c6b515161207a792b3c88",
       "files": [
         {
           "path": "api/openapi.yaml",
@@ -221,7 +221,7 @@
         },
         {
           "path": "internal/kensa/read_command.go",
-          "sha256": "169c2675f0892d0674f3e39b90a9f316bab04ede1f24e649b189378324b3281a"
+          "sha256": "b1028350fa6f099eb2ebbb4048567ddef8c886183fdfcef4237b32703fd2f712"
         },
         {
           "path": "internal/kensa/read_evidence.go",
@@ -233,7 +233,7 @@
         },
         {
           "path": "internal/kensa/read_ledger.go",
-          "sha256": "a11d085677fcdf005ab41fba32a063f42f277712fcc930495595e43193caaba7"
+          "sha256": "2536e93bd013ad49e1204920cc67dc6332bf0f1d2918e773c49710d67382e176"
         },
         {
           "path": "internal/kensa/read_operation.go",
@@ -241,7 +241,7 @@
         },
         {
           "path": "internal/kensa/read_output_cap.go",
-          "sha256": "4e22b3eec33a071b540b9690403f1b8691f4ee86d379ca9e879be1759373ba6f"
+          "sha256": "aff4073afb7fddd19a56f6850577f886b212b53b484c145a00c5472e48158f5f"
         },
         {
           "path": "internal/kensa/read_transport.go",
