@@ -1,0 +1,212 @@
+spec:
+  id: system-schema-version-gate
+  title: serve and worker refuse a database schema the binary was not built for
+  version: "1.0.0"
+  status: approved
+  tier: 1
+
+  context:
+    system: openwatch
+    feature: The schema version check serve and the dedicated worker run at boot
+    description: >
+      An OpenWatch binary carries its migrations, and its code assumes the
+      schema they produce. Before this spec, serve and the worker never read
+      goose_db_version. Started on a schema one or more migrations behind, as
+      after an upgrade whose migrate step was skipped, serve came up anyway.
+      Its health endpoint then blamed credential protection, and the worker
+      loops logged warnings with no cause, so nothing told the operator to
+      run openwatch migrate (CP bugs/OW-OW-219).
+
+      This spec owns only that gate: what serve and the worker compare at
+      boot, what they print when the versions differ, and that they do it
+      before anything else touches the database or a host. The rest of the
+      boot order belongs to system-daemon-orchestration (serve) and
+      system-worker-subcommand (worker). The migration runner and
+      `openwatch migrate` belong to system-db and release-upgrade.
+    related_specs:
+      - system-daemon-orchestration
+      - system-worker-subcommand
+      - system-db
+      - release-upgrade
+
+  objective:
+    summary: >
+      Immediately after opening the database pool, serve and the worker read
+      the database's schema version and compare it with the newest migration
+      embedded in the binary. Equal, they start. Older or newer, they exit 1
+      before they load keys, write anything, or contact a host, and they print
+      one line naming both versions and what to do.
+    scope:
+      includes:
+        - The comparison in serve and in the dedicated worker
+        - The two refusal messages and the exit status
+        - The read-only version lookup and its agreement with goose
+        - How the binary's version is derived from the embedded migration files
+      excludes:
+        - openwatch migrate, create-admin, setup and the key commands, which
+          must run against an older schema to bring it forward
+        - The order of the boot steps after the gate (system-daemon-orchestration,
+          system-worker-subcommand)
+        - Logging the cause of worker loop errors, which the bug report also
+          names; those sites exist only on the OW-96 branch and are fixed there
+        - systemd restart policy. Under Restart=on-failure a refusing serve is
+          restarted every 5 seconds, and each attempt logs the same message
+
+  constraints:
+    - id: C-01
+      description: serve and the dedicated worker MUST compare the database's schema version with the newest embedded migration before any other use of the database pool, apart from deferring its Close, and MUST NOT continue booting when the two differ
+      type: technical
+      enforcement: error
+    - id: C-02
+      description: 'When the database is older than the binary, the process MUST exit with a non-zero status and write to stderr the line "openwatch <subcommand>: database schema is at <N>, this binary needs <M>; run openwatch migrate"'
+      type: technical
+      enforcement: error
+    - id: C-03
+      description: 'When the database is newer than the binary, the process MUST exit with a non-zero status and write to stderr the line "openwatch <subcommand>: database schema is at <N>, newer than this binary (<M>); migrations are forward-only, so install the openwatch release that migrated this database"'
+      type: technical
+      enforcement: error
+    - id: C-04
+      description: A process that refuses MUST NOT write to the database and MUST NOT contact a host. In particular it writes no system.startup audit event and no license clock watermark, and serve's liveness loop never runs
+      type: technical
+      enforcement: error
+    - id: C-05
+      description: Reading the database's version MUST NOT write. A database with no goose_db_version table reads as version 0 and still has no such table afterwards
+      type: technical
+      enforcement: error
+    - id: C-06
+      description: The database's version MUST be computed as goose computes it, so it equals what openwatch migrate --status reports. The newest record for each version says whether it is applied or rolled back, and the first applied version, newest record first, is the current version
+      type: technical
+      enforcement: error
+    - id: C-07
+      description: The binary's version MUST be the highest number among the embedded migration files. Every embedded migration MUST be named NNNN_<name>.sql with a four-digit number no other file uses, so a misnamed file fails the build instead of being skipped or misread
+      type: technical
+      enforcement: error
+    - id: C-08
+      description: When the database is at exactly the binary's version, serve and the worker MUST start as they did before this gate. serve answers GET /api/v1/health, and both stop cleanly on SIGTERM
+      type: technical
+      enforcement: error
+
+  acceptance_criteria:
+    - id: AC-01
+      description: serve started on a schema one migration behind refuses before it writes or contacts anything, and tells the operator to migrate.
+      priority: critical
+      references_constraints: [C-01, C-02, C-04]
+      inputs:
+        subcommand: serve
+        binary_version: M, the newest embedded migration (69 when this spec was written)
+        database_version: M - 1, by deleting goose_db_version rows above it, as goose down does
+        seeded_host: one host at 127.0.0.1 on a test listener's port
+      expected_output:
+        exits_within_seconds: 20
+        exit_status: non-zero
+        stderr_contains: "database schema is at 68, this binary needs 69; run openwatch migrate"
+        new_system_startup_audit_rows: 0
+        new_license_watermark_rows: 0
+        connections_to_seeded_host: 0
+    - id: AC-02
+      description: serve started on a schema one migration ahead refuses before it writes or contacts anything, and names the downgrade.
+      priority: critical
+      references_constraints: [C-01, C-03, C-04]
+      inputs:
+        subcommand: serve
+        binary_version: M (69)
+        database_version: M + 1, by inserting an applied goose_db_version row
+        seeded_host: one host at 127.0.0.1 on a test listener's port
+      expected_output:
+        exits_within_seconds: 20
+        exit_status: non-zero
+        stderr_contains: "database schema is at 70, newer than this binary (69)"
+        new_system_startup_audit_rows: 0
+        new_license_watermark_rows: 0
+        connections_to_seeded_host: 0
+    - id: AC-03
+      description: The dedicated worker started on a schema one migration behind refuses before it writes anything, and tells the operator to migrate.
+      priority: critical
+      references_constraints: [C-01, C-02, C-04]
+      inputs:
+        subcommand: worker
+        binary_version: M (69)
+        database_version: M - 1
+      expected_output:
+        exits_within_seconds: 20
+        exit_status: non-zero
+        stderr_contains: "database schema is at 68, this binary needs 69; run openwatch migrate"
+        new_system_startup_audit_rows: 0
+        new_license_watermark_rows: 0
+    - id: AC-04
+      description: The dedicated worker started on a schema one migration ahead refuses before it writes anything, and names the downgrade.
+      priority: critical
+      references_constraints: [C-01, C-03, C-04]
+      inputs:
+        subcommand: worker
+        binary_version: M (69)
+        database_version: M + 1
+      expected_output:
+        exits_within_seconds: 20
+        exit_status: non-zero
+        stderr_contains: "database schema is at 70, newer than this binary (69)"
+        new_system_startup_audit_rows: 0
+        new_license_watermark_rows: 0
+    - id: AC-05
+      description: serve and the worker started on a schema at exactly the binary's version start, and stop on SIGTERM.
+      priority: critical
+      references_constraints: [C-08]
+      inputs:
+        database_version: M (69), the package test database as migrated
+        subcommands: [serve, worker]
+      expected_output:
+        serve_health: GET /api/v1/health answers within 30 seconds
+        worker_running_after_seconds: 5
+        stops_on_sigterm_within_seconds: 20
+        output_contains_schema_message: false
+    - id: AC-06
+      description: In cmdServe and cmdWorker the gate is the first statement after db.NewPool that uses the pool, apart from defer pool.Close(), so a boot step added later cannot run before it.
+      priority: high
+      references_constraints: [C-01]
+      inputs:
+        source_files: [cmd/openwatch/main.go, cmd/openwatch/worker.go]
+        functions: [cmdServe, cmdWorker]
+      expected_output:
+        gate_call: "if code := refuseMismatchedSchema(...); code != 0 { return code }"
+        statements_using_pool_before_gate: 0
+    - id: AC-07
+      description: A newest version recorded as rolled back is not the current version. Current agrees with goose's own lookup, and the gate reports the mismatch.
+      priority: high
+      references_constraints: [C-06]
+      inputs:
+        goose_db_version: the migrated rows plus a newer record (69, is_applied false)
+      expected_output:
+        current_version: 68
+        goose_get_db_version: 68
+        check_schema: mismatch, database 68, binary 69
+    - id: AC-08
+      description: A database with no version table reads as version 0, the gate asks for migrate, and the lookup creates nothing.
+      priority: high
+      references_constraints: [C-05, C-02]
+      inputs:
+        search_path: an empty schema with no goose_db_version table
+      expected_output:
+        current_version: 0
+        check_schema_message: "database schema is at 0, this binary needs 69; run openwatch migrate"
+        tables_in_schema_after: 0
+    - id: AC-09
+      description: The binary's version is the highest-numbered embedded migration, and every embedded migration is well named with a number of its own.
+      priority: high
+      references_constraints: [C-07]
+      inputs:
+        embedded_files: internal/db/migrations/*.sql (0001 to 0069 when this spec was written)
+      expected_output:
+        names_matching_NNNN_name_sql: all
+        duplicate_numbers: 0
+        latest: 69, the highest number
+    - id: AC-10
+      description: The refusal messages are exact, for older, empty and newer databases.
+      priority: high
+      references_constraints: [C-02, C-03]
+      inputs:
+        mismatches: [{database: 68, binary: 69}, {database: 0, binary: 69}, {database: 70, binary: 69}]
+      expected_output:
+        messages:
+          - "database schema is at 68, this binary needs 69; run openwatch migrate"
+          - "database schema is at 0, this binary needs 69; run openwatch migrate"
+          - "database schema is at 70, newer than this binary (69); migrations are forward-only, so install the openwatch release that migrated this database"

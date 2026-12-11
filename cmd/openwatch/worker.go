@@ -84,6 +84,12 @@ func cmdWorker(cfg *config.Config, args []string, stdout, stderr *os.File) int {
 	}
 	defer pool.Close()
 
+	// Refuse to run against a schema this binary was not built for, before
+	// anything writes to the database or contacts a host (CP bugs/OW-OW-219).
+	if code := refuseMismatchedSchema(bootCtx, pool, "worker", stderr); code != 0 {
+		return code
+	}
+
 	// JWT key — required by audit / license-feature-check call paths
 	// shared with serve. Same gate as cmdServe.
 	if cfg.Identity.JWTPrivateKey == "" {

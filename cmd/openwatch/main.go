@@ -210,6 +210,12 @@ func cmdServe(cfg *config.Config, _ []string, stdout, stderr *os.File) int {
 	}
 	defer pool.Close()
 
+	// Refuse to run against a schema this binary was not built for, before
+	// anything writes to the database or contacts a host (CP bugs/OW-OW-219).
+	if code := refuseMismatchedSchema(bootCtx, pool, "serve", stderr); code != 0 {
+		return code
+	}
+
 	// Load the JWT signing key. Required for /auth/login and refresh-token
 	// rotation. There is no silent fallback to ephemeral — a binary with
 	// no signing key would 500 every login.
