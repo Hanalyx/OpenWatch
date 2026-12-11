@@ -1,7 +1,7 @@
 spec:
   id: release-ci-gates
   title: CI quality + security gates
-  version: "1.72.0"
+  version: "1.73.0"
   status: approved
   tier: 1
 
@@ -801,6 +801,35 @@ spec:
         WHEN. The rule applies to candidates from `[real_host] applies_from`,
         0.8.7. An earlier candidate, v0.8.6 included, reports I3 and U3 as N/A
         with this rule named, and its verdict is unchanged.
+    - id: C-29
+      type: security
+      enforcement: error
+      description: >-
+        v1.73.0, at the owner's direction. The repository is public, so an
+        internal tracker id never appears in a branch name, a commit message
+        or a pull request title or description. An internal tracker id is one of the
+        symbols HP, KN, OW or SP, optionally a second of them, then a
+        number; spec criteria, CVE ids, NIST SP 800 controls and pull request
+        numbers are not. scripts/check-internal-ids.py is the one checker.
+        Strict local CI enforces the rule first: `internal-ids` is the first
+        gate of scripts/ci-strict.py, has no prerequisite, and runs before
+        preflight and, in commit mode, before the export. It checks the
+        branch name given by `--branch NAME`, else OW_STRICT_BRANCH, else the
+        branch HEAD is on; every commit message in origin/main..HEAD, the
+        commits not on origin/main; and the pull request title and body
+        files given by `--pr-title-file FILE` or OW_STRICT_PR_TITLE_FILE and
+        `--pr-body FILE` or OW_STRICT_PR_BODY. Those files may lie outside
+        the repository and are read as data only, each as itself.
+        FAIL STRICT. A detached HEAD with no branch name supplied fails the
+        gate with "branch not supplied"; it is never skipped. So does a
+        missing origin/main, a commit that cannot be read, and a named title
+        or body file that cannot be read. A failed internal-ids gate makes the run
+        FAILED however far it got, including a run that preflight or a failed
+        export would otherwise leave INCOMPLETE.
+        OUTPUT. The gate prints only each token and where it was found: the
+        branch, a commit's short sha and its subject or line number, or the
+        title's or body's line number. It records in result.json, as the first gate,
+        its outcome, what it checked and each finding.
 
   acceptance_criteria:
     - id: AC-01
@@ -5618,3 +5647,58 @@ spec:
           result: fail
           output_names: [release-registry-gone]
         real_tree_written: false
+    - id: AC-210
+      description: >-
+        v1.73.0. internal-ids is the first gate and needs no prerequisite. It
+        fails the run, as FAILED, on an id in the branch name (from the
+        option, else the environment, else the branch HEAD is on), in a
+        commit message not on origin/main (and only there), or in the title
+        or body file, each reported as itself, and prints only the token and
+        where it was found. It also fails on a detached HEAD with no branch
+        supplied, when origin/main is missing, and when a named title or
+        body file cannot be read. An id fails the run even where preflight
+        stops it, and in commit mode the gate runs before the export.
+      priority: critical
+      references_constraints: [C-29]
+      inputs:
+        suite: scripts/test_ci_strict.py
+        cases:
+          InternalIds:
+            - test_the_gate_is_first_and_needs_no_prerequisite
+            - test_a_detached_head_with_no_branch_supplied_fails_the_run
+            - test_the_current_branch_is_the_default
+            - test_an_id_in_the_branch_name_fails_the_run
+            - test_an_id_in_a_commit_message_fails_and_only_the_token_is_printed
+            - test_an_id_in_the_pr_body_fails_and_the_body_is_read_as_data
+            - test_a_pr_body_that_cannot_be_read_fails_the_run
+            - test_an_id_in_the_pr_title_fails_and_is_kept_apart_from_the_body
+            - test_without_origin_main_the_run_fails
+            - test_an_id_fails_the_run_even_when_preflight_stops_it
+            - test_main_passes_the_branch_and_the_body_through
+          InternalIdsFromGit:
+            - test_only_commits_not_on_origin_main_are_checked_and_before_the_export
+            - test_the_current_branch_is_used_and_a_detached_head_fails
+            - test_without_origin_main_the_run_fails
+      expected_output:
+        verdict: failed
+        exit: 1
+        first_gate: internal-ids
+        missing_branch_reason: branch not supplied
+    - id: AC-211
+      description: >-
+        v1.73.0. Text that is not an internal id passes the gate in every
+        place it checks: spec criteria, CVE ids, Go versions, NIST SP 800
+        controls written either way, NIST contingency planning controls
+        such as CP-9, and pull request numbers. A run whose
+        branch, commits, title and body are clean is COMPLETE, and records what the
+        gate checked.
+      priority: high
+      references_constraints: [C-29]
+      inputs:
+        suite: scripts/test_ci_strict.py
+        cases:
+          InternalIds:
+            - test_clean_names_text_and_lookalikes_pass
+      expected_output:
+        verdict: complete
+        exit: 0

@@ -89,6 +89,24 @@ repos:
         language: script
         stages: [commit-msg]
 
+      # The repository is public: internal tracker ids stay out of commit
+      # messages and branch names (.github/BRANCH_MANAGEMENT.md). Both hooks
+      # call the checker that strict local CI's internal-ids gate runs. The
+      # pre-push hook matters because a branch name is public once pushed.
+      - id: internal-ids-commit-msg
+        name: No internal tracker ids in the commit message
+        entry: python3 -S scripts/check-internal-ids.py commit-msg
+        language: system
+        stages: [commit-msg]
+
+      - id: internal-ids-branch
+        name: No internal tracker ids in the pushed branch name
+        entry: python3 -S scripts/check-internal-ids.py pre-push
+        language: system
+        stages: [pre-push]
+        pass_filenames: false
+        always_run: true
+
       # Spec coverage gate (Go rebuild). Source-walks for @ac AC-NN
       # annotations under specs/; <1s, no tests required. Catches
       # the class of failure that put PR #455 through 3 CI re-runs:
@@ -157,6 +175,9 @@ repos:
 default_language_version:
   python: python3
   node: 18.x
+
+# `pre-commit install` installs every hook type the hooks above use.
+default_install_hook_types: [pre-commit, commit-msg, pre-push]
 
 # Performance optimization
 default_stages: [pre-commit]
