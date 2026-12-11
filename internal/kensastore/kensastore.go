@@ -76,7 +76,7 @@ func Check(ctx context.Context, dbPath, workDir string, targetSchema int) (Resul
 
 	copyPath := filepath.Join(scratch, filepath.Base(dbPath))
 	for _, suffix := range []string{"", "-wal", "-shm"} {
-		if err := copyFile(dbPath+suffix, copyPath+suffix); err != nil {
+		if err := copyFile(ctx, dbPath+suffix, copyPath+suffix); err != nil {
 			return Result{}, err
 		}
 	}
@@ -150,9 +150,17 @@ func storeSchema(ctx context.Context, db *sql.DB) (int, error) {
 	return 0, nil
 }
 
-// copyFile copies src to dst, preserving nothing but the bytes. A missing
-// src is not an error: a store need not have -wal or -shm files.
-func copyFile(src, dst string) error {
+// copyChunk is how much copyFile copies between checks of its context, so a
+// canceled check stops within one chunk of a large store.
+const copyChunk = 1 << 20
+
+// copyFile copies src to dst, preserving nothing but the bytes, and stops
+// with the context's error when ctx is done. A missing src is not an error:
+// a store need not have -wal or -shm files.
+func copyFile(ctx context.Context, src, dst string) error {
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("kensastore: copy %s: %w", filepath.Base(src), err)
+	}
 	in, err := os.Open(src)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
@@ -165,9 +173,26 @@ func copyFile(src, dst string) error {
 	if err != nil {
 		return fmt.Errorf("kensastore: create copy: %w", err)
 	}
-	if _, err := io.Copy(out, in); err != nil {
-		_ = out.Close()
-		return fmt.Errorf("kensastore: copy %s: %w", filepath.Base(src), err)
+	buf := make([]byte, copyChunk)
+	for {
+		if err := ctx.Err(); err != nil {
+			_ = out.Close()
+			return fmt.Errorf("kensastore: copy %s: %w", filepath.Base(src), err)
+		}
+		n, readErr := in.Read(buf)
+		if n > 0 {
+			if _, err := out.Write(buf[:n]); err != nil {
+				_ = out.Close()
+				return fmt.Errorf("kensastore: copy %s: %w", filepath.Base(src), err)
+			}
+		}
+		if errors.Is(readErr, io.EOF) {
+			break
+		}
+		if readErr != nil {
+			_ = out.Close()
+			return fmt.Errorf("kensastore: copy %s: %w", filepath.Base(src), readErr)
+		}
 	}
 	return out.Close()
 }
