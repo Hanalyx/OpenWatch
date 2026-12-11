@@ -1326,7 +1326,14 @@ spec:
         are checked; an accepted enqueue records exactly one action, job and
         queued intent, and a refused one records none. Legacy v1 and missing
         metadata cannot launch, and rejecting an entered job keeps its verified
-        claim and host hold. The store refuses enqueue while the reviewed
+        claim and host hold. A v1 job the earlier version queued and left on the
+        queue across the upgrade is not lost silently: the worker logs one WARN
+        naming the job, the request and the reason legacy_untracked, and when
+        its v1 signature verifies with the queue key, an execute moves its
+        approved request on the same host to failed with a fixed note saying it
+        did not start because it was queued before the upgrade and no host
+        change was made. A rollback, or an execute naming another host, leaves
+        its request as it was. The store refuses enqueue while the reviewed
         catalog or its dependencies are unavailable, and the API answers 503
         when no protected mutation store is bound.
       priority: critical
@@ -1347,6 +1354,7 @@ spec:
           api_execute: {test: TestAPIMutationV2EnqueueAndDuplicate, endpoint: 'POST /api/v1/remediation/requests/{id}:execute on an approved request', callers: 'viewer once, security_admin twice, then GET /api/v1/remediation/requests/{id} as viewer'}
           api_unavailable: {test: TestAPIMutationRefusesUnavailableProductionCatalog, server: freshAPIServer with no mutation store bound, calls: ':execute on approved and :rollback on staged as security_admin'}
           api_rollback_lost_response: {test: TestAPIMutationRollbackLostResponseRetry, fixture: one protected synthetic apply recorded over loopback SSH, calls: 'viewer :rollback; security_admin :rollback with the response discarded after the server answers; 6 concurrent security_admin retries; one admin call'}
+          legacy_job_outcome: {test: TestProtectedWorkerReportsLegacyJob, function: ProtectedRemediationWorker.ProcessMutation, jobs: ['v1 execute signed with the queue key for an approved request', 'v1 rollback signed with the queue key for an executed request', 'v1 rollback signed with the queue key for an approved request', 'v1 execute signed with the queue key naming another host', 'v1 execute signed with a different key']}
           worker_legacy: {test: TestProtectedMutationWorkerRejectsLegacy, function: ProtectedRemediationWorker.ProcessMutation, store: protectedmutation.New with the ProductionCatalog binding, job: legacy MarshalRemediationJob execute payload signed with the queue key, executor: Kensa remediate/rollback stubs counting calls}
       expected_output:
         v2_payload: {roundtrip: equal payload, every_tamper: Verify error, rollback_with_target: round-trips unchanged, rollback_without_target: Marshal error}
@@ -1372,6 +1380,13 @@ spec:
           retries: '6 x 202 {status: queued} with the original job_id'
           admin: 409
           counts: {rollback_actions: 1, remediation_jobs: 2, rolled_back_queued_intents: 1, mutation_entries: 1, payload_unchanged: true, ssh_execs: 2, ssh_authentications: 1}
+        legacy_job_outcome:
+          every_job: {job_queue_status: failed, last_error: legacy_untracked for a verified v1 job, engine_calls: 0}
+          execute: {request_status: failed, review_note: 'Remediation did not start: it was queued before this server was upgraded, and the upgraded server does not run jobs queued by the earlier version; request the fix again to run it. No host change was made.', warn: 'one, with job_id, request_id, reason legacy_untracked, request_status failed'}
+          rollback: {request_status: executed, review_note: unchanged, warn: one with request_status executed}
+          rollback_naming_approved: {request_status: approved, warn: one}
+          other_host: {request_status: approved, warn: one with request_status approved}
+          different_key: {request_status: approved, warn_naming_request: none}
         worker_legacy: {foreign_executor: NewProtectedRemediationWorker error, job_queue_status: failed, mutation_actions: 0, engine_calls: 0}
     - id: AC-30
       description: >

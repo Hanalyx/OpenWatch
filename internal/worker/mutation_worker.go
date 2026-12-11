@@ -49,6 +49,10 @@ func (w *RemediationWorker) ProcessMutation(scope *JobReadScope, j *queue.Job) {
 	work := scope.ctx
 	verified, e := w.mutationStore.VerifyJob(j)
 	if e != nil {
+		if legacy, ok := w.legacyJob(j); ok {
+			w.rejectLegacyMutation(budget, j, legacy)
+			return
+		}
 		w.rejectMutation(budget, j)
 		return
 	}
@@ -162,6 +166,35 @@ func (w *RemediationWorker) rejectMutation(b *credprotect.MutationBudget, j *que
 	}); e != nil {
 		w.mutationRecordingUnknown(b.WorkContext(), j, e)
 	}
+}
+
+// legacyJob reads a job the earlier version queued. Its request is trusted
+// only when the v1 signature verifies with this server's queue key.
+func (w *RemediationWorker) legacyJob(j *queue.Job) (protectedmutation.LegacyJob, bool) {
+	p, tag, e := parseRemediationPayload(j.Payload)
+	if e != nil || !verifyRemediation(w.queueKey, p, tag) {
+		return protectedmutation.LegacyJob{}, false
+	}
+	return protectedmutation.LegacyJob{RequestID: p.RequestID, HostID: p.HostID, Execute: p.Action == RemediationActionExecute}, true
+}
+
+// rejectLegacyMutation fails a job the earlier version queued without running
+// it, gives an approved execute its not-started outcome, and logs one WARN
+// naming the job, the request and the reason, so an approved action is never
+// dropped silently.
+func (w *RemediationWorker) rejectLegacyMutation(b *credprotect.MutationBudget, j *queue.Job, legacy protectedmutation.LegacyJob) {
+	b.FinishWork()
+	var status string
+	if e := b.Record(func(ctx context.Context) error {
+		var reject error
+		status, reject = w.mutationStore.RejectLegacyJob(ctx, j, legacy)
+		return reject
+	}); e != nil {
+		w.mutationRecordingUnknown(b.WorkContext(), j, e)
+		return
+	}
+	slog.WarnContext(b.WorkContext(), "remediation job queued before the upgrade was not run; no host change was made",
+		"job_id", j.ID, "request_id", legacy.RequestID, "reason", "legacy_untracked", "request_status", status)
 }
 
 // mutationRecordingUnknown logs a terminal whose recording outcome is unknown.

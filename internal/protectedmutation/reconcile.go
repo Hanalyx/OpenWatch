@@ -66,7 +66,7 @@ func (s *Store) ReconcileUnknown(parent context.Context, limit int) (ReconcileRe
 				result.Busy++
 				continue
 			}
-			e = s.rejectJob(ctx, job, "recording_unknown")
+			e = s.rejectJob(ctx, job, "recording_unknown", nil)
 			closeErr := guard.Close()
 			if e != nil || closeErr != nil {
 				return result, errors.Join(e, closeErr)

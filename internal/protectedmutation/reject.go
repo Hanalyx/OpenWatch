@@ -12,6 +12,7 @@ import (
 	"github.com/Hanalyx/openwatch/internal/mutationjob"
 	"github.com/Hanalyx/openwatch/internal/mutationresult"
 	"github.com/Hanalyx/openwatch/internal/queue"
+	"github.com/Hanalyx/openwatch/internal/remediation"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 )
@@ -27,9 +28,55 @@ func rejectionAudit(ctx context.Context, id, job uuid.UUID, corr, reason string,
 // RejectJob never obtains a host or actor from an unverified payload. A linked
 // action uses immutable database intent. An existing entry retains its hold.
 func (s *Store) RejectJob(ctx context.Context, j *queue.Job, cause error) error {
-	return s.rejectJob(ctx, j, "payload_invalid")
+	return s.rejectJob(ctx, j, "payload_invalid", nil)
 }
-func (s *Store) rejectJob(ctx context.Context, j *queue.Job, diagnostic string) error {
+
+// LegacyNotStartedMessage is why a request whose job the earlier version
+// queued did not start. Its note is remediation.NotStartedNote of it.
+const LegacyNotStartedMessage = "it was queued before this server was upgraded, and the upgraded server does not run jobs queued by the earlier version; request the fix again to run it"
+
+// LegacyJob is the request of a job the earlier version queued, as the
+// caller read it from a payload whose v1 signature it verified with the
+// queue key. An unverified payload never names a request here.
+type LegacyJob struct {
+	RequestID uuid.UUID
+	HostID    uuid.UUID
+	Execute   bool
+}
+
+// RejectLegacyJob fails a job the earlier version queued, which has no
+// mutation action, as RejectJob does. In the same transaction, an execute
+// moves its approved request through executing to failed with the fixed
+// not-started note (api-remediation C-16), so an approved action is not left
+// waiting for a job that will never run. A rollback leaves its request as it
+// was. It returns the request's status afterwards.
+func (s *Store) RejectLegacyJob(ctx context.Context, j *queue.Job, legacy LegacyJob) (string, error) {
+	if legacy.RequestID == uuid.Nil || legacy.HostID == uuid.Nil {
+		return "", ErrInvalid
+	}
+	var status string
+	e := s.rejectJob(ctx, j, "payload_invalid", func(tx pgx.Tx) error {
+		if legacy.Execute {
+			tag, e := tx.Exec(ctx, "UPDATE remediation_requests SET status='executing',updated_at=now() WHERE id=$1 AND host_id=$2 AND status='approved' AND NOT EXISTS(SELECT 1 FROM mutation_actions WHERE request_id=$1)", legacy.RequestID, legacy.HostID)
+			if e != nil {
+				return e
+			}
+			if tag.RowsAffected() == 1 {
+				if _, e = tx.Exec(ctx, "UPDATE remediation_requests SET status='failed',review_note=$2,updated_at=now() WHERE id=$1 AND status='executing'", legacy.RequestID, remediation.NotStartedNote(LegacyNotStartedMessage)); e != nil {
+					return e
+				}
+			}
+		}
+		e := tx.QueryRow(ctx, "SELECT status FROM remediation_requests WHERE id=$1", legacy.RequestID).Scan(&status)
+		if errors.Is(e, pgx.ErrNoRows) {
+			status = "absent"
+			return nil
+		}
+		return e
+	})
+	return status, e
+}
+func (s *Store) rejectJob(ctx context.Context, j *queue.Job, diagnostic string, legacy func(pgx.Tx) error) error {
 	if s == nil || s.state == nil || ctx == nil || j == nil || !j.Lease().Valid() {
 		return ErrInvalid
 	}
@@ -66,6 +113,11 @@ func (s *Store) rejectJob(ctx context.Context, j *queue.Job, diagnostic string) 
 		}
 		if e = queue.FailLeased(ctx, tx, j.Lease(), reason); e != nil {
 			return e
+		}
+		if legacy != nil {
+			if e = legacy(tx); e != nil {
+				return e
+			}
 		}
 		return tx.Commit(ctx)
 	}
