@@ -115,6 +115,12 @@ Until reviewed issuance is available, password sudo reads without a live exact
 profile refuse that mode. Cached attempts can still fail or stay unknown; they
 do not validate a password. Keep those availability limits visible during rollout.
 
+Hosts whose sudo asks for a password stop scanning and remediating after the
+upgrade, with the reason `sudo_password_required` or `sudo_refused`. The
+upgrade prints the hosts that last used a sudo password. Before upgrading,
+list them and change each one as described in
+[Privileged access without a sudo password](PRIVILEGED_ACCESS.md).
+
 Login tries the key first when both methods are configured. A learned
 password-first hint does not change that order. Password fallback requires the
 accepted no-submission or local-decryption case and ACTIVE account status.

@@ -54,6 +54,7 @@ them.
 | [Backup and recovery](runbooks/BACKUP_RECOVERY.md) | PostgreSQL backup, restore and disaster recovery |
 | [Secret rotation](runbooks/SECRET_ROTATION.md) | Rotating database, session and encryption keys |
 | [Upgrade procedure](runbooks/UPGRADE_PROCEDURE.md) | Upgrading OpenWatch, with the rollback path |
+| [Privileged access without a sudo password](runbooks/PRIVILEGED_ACCESS.md) | Finding hosts whose sudo asks for a password, and changing them to passwordless sudo or root SSH key login |
 | [Releasing](runbooks/RELEASING.md) | The gated pre-release process and signing-key setup |
 
 ## Incident response runbooks
