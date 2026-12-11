@@ -9,6 +9,10 @@ import (
 	"github.com/google/uuid"
 )
 
+// classRefusedInput is the class of a read refused before any command
+// because a Kensa input, the corpus or the variables, is not the reviewed one.
+const classRefusedInput = "Kensa inputs outside the reviewed catalog"
+
 // scanRefusalClass names what a refused protected scan was refused for, from
 // its recorded stable code and its read diagnostics. The class is a fixed
 // text: it never carries a command or a variable value.
@@ -19,7 +23,7 @@ func scanRefusalClass(reason string, d kensa.ReadDiagnostics) string {
 			return "command outside the reviewed catalog"
 		}
 		if d.RefusedInput != "" {
-			return "Kensa inputs outside the reviewed catalog"
+			return classRefusedInput
 		}
 		return "read policy"
 	case "host_key_refused", "method_not_offered", "unsupported_profile", "invalid_key", "weak_key":
@@ -44,7 +48,8 @@ func warnScanRefused(ctx context.Context, scanID, hostID uuid.UUID, ruleID strin
 
 // scanRefusalAttrs is the WARN's fields, apart from the receipt.
 func scanRefusalAttrs(scanID, hostID uuid.UUID, ruleID, reason string, d kensa.ReadDiagnostics) []any {
-	attrs := []any{"scan_id", scanID, "host_id", hostID, "reason", reason, "class", scanRefusalClass(reason, d),
+	class := scanRefusalClass(reason, d)
+	attrs := []any{"scan_id", scanID, "host_id", hostID, "reason", reason, "class", class,
 		"refused_commands", d.Unsupported, "commands", d.Commands}
 	if ruleID != "" {
 		attrs = append(attrs, "rule_id", ruleID)
@@ -52,7 +57,8 @@ func scanRefusalAttrs(scanID, hostID uuid.UUID, ruleID, reason string, d kensa.R
 	if d.CorpusVariant != "" {
 		attrs = append(attrs, "corpus_variant", d.CorpusVariant)
 	}
-	if reason == "policy_refused" && d.Unsupported == 0 && d.RefusedInput != "" {
+	// The input is named exactly when the class says an input was refused.
+	if class == classRefusedInput {
 		attrs = append(attrs, "refused_input", d.RefusedInput)
 	}
 	return attrs
