@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Hanalyx/openwatch/internal/correlation"
 	"github.com/Hanalyx/openwatch/internal/credprotect"
 	"github.com/Hanalyx/openwatch/internal/intelligence/collector"
 	"github.com/Hanalyx/openwatch/internal/intelligence/discovery"
@@ -115,6 +116,9 @@ func TestKensaAndInventoryShareDirectoryAdmission(t *testing.T) {
 				return e
 			}},
 			{"discovery", func(ctx context.Context) error {
+				// Discovery enqueues its follow-up work, which needs a
+				// correlation ID; without one it stopped before admission.
+				ctx = correlation.Set(ctx, correlation.Generate(correlation.PrefixTest))
 				lease, ok, e := discovery.ClaimRun(ctx, f.Pool, f.Host)
 				if e != nil {
 					return e
@@ -126,7 +130,19 @@ func TestKensaAndInventoryShareDirectoryAdmission(t *testing.T) {
 				return e
 			}},
 			{"liveness", func(ctx context.Context) error {
-				return liveness.NewService(f.Pool, nil, nil).WithProtectedPrivilegeProbe(store, sshprivilege.ProtectedProbe(f.Reads)).ProbeScheduledForTest(ctx, f.Host)
+				// Liveness folds the privilege probe's error into its result,
+				// so the probe is wrapped to return the admission outcome.
+				probe := sshprivilege.ProtectedProbe(f.Reads)
+				probeErr := errors.New("privilege probe never ran")
+				wrapped := func(ctx context.Context, origin credprotect.ObservationOrigin, budget *credprotect.ReadBudget, timeout time.Duration) liveness.PrivilegeObservation {
+					o := probe(ctx, origin, budget, timeout)
+					probeErr = o.Err
+					return o
+				}
+				if e := liveness.NewService(f.Pool, nil, nil).WithProtectedPrivilegeProbe(store, wrapped).ProbeScheduledForTest(ctx, f.Host); e != nil {
+					return e
+				}
+				return probeErr
 			}},
 		}
 		for _, wait := range waits {
@@ -134,9 +150,16 @@ func TestKensaAndInventoryShareDirectoryAdmission(t *testing.T) {
 				short, cancel := context.WithTimeout(ctx, 11*time.Second)
 				defer cancel()
 				start := time.Now()
-				_ = wait.run(short)
+				werr := wait.run(short)
 				if time.Since(start) > 4*time.Second {
 					t.Fatal("inventory waiter renewed work while directory slot was held")
+				}
+				// The waiter must reach admission and be refused because the
+				// directory's slot is held, not stop earlier or for another
+				// reason.
+				var failure *credprotect.AttemptFailure
+				if !errors.Is(werr, credprotect.ErrSlotBusy) && !(errors.As(werr, &failure) && failure.Reason == credprotect.FailureSlotBusy) {
+					t.Fatalf("inventory waiter ended with %v, want slot_busy from the held directory slot", werr)
 				}
 				if f.Authentications.Load() != 1 {
 					t.Fatal("inventory repeated directory password during active Kensa admission")
