@@ -38,7 +38,7 @@ type mutationOwnedFixture struct {
 	ctx         context.Context
 }
 
-func newMutationOwnedFixture(t *testing.T, mode protectedmutation.AdapterFixtureMutationMode) *mutationOwnedFixture {
+func newMutationOwnedFixture(t *testing.T, mode protectedmutation.AdapterFixtureMutationMode, configure ...func(*protectedmutation.MutationDependencies)) *mutationOwnedFixture {
 	t.Helper()
 	f := &mutationOwnedFixture{network: readfixture.New(t, func(s gossh.Session) {
 		if s.RawCommand() == "cat /etc/os-release" {
@@ -64,7 +64,11 @@ func newMutationOwnedFixture(t *testing.T, mode protectedmutation.AdapterFixture
 	if e != nil {
 		t.Fatal(e)
 	}
-	f.coordinator, e = protectedmutation.NewAdapterFixtureMutationCoordinator(t, f.ctx, protectedmutation.MutationDependencies{Store: f.store, Process: f.network.Process, KnownHosts: knownhosts.NewStore(pool), HostKeyMode: owssh.ModeTOFU, Policy: f.network.Policy, NativeStorePath: filepath.Join(t.TempDir(), "native.sqlite")}, mode)
+	deps := protectedmutation.MutationDependencies{Store: f.store, Process: f.network.Process, KnownHosts: knownhosts.NewStore(pool), HostKeyMode: owssh.ModeTOFU, Policy: f.network.Policy, NativeStorePath: filepath.Join(t.TempDir(), "native.sqlite")}
+	for _, c := range configure {
+		c(&deps)
+	}
+	f.coordinator, e = protectedmutation.NewAdapterFixtureMutationCoordinator(t, f.ctx, deps, mode)
 	if e != nil {
 		t.Fatal(e)
 	}
