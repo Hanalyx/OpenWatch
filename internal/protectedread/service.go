@@ -190,7 +190,7 @@ func Reason(err error) string {
 		return string(credprotect.FailureSudoRefused)
 	case errors.Is(err, owssh.ErrExecutionNotEstablished):
 		return string(credprotect.FailureExecutionNotEstablished)
-	case errors.Is(err, owssh.ErrManifest), errors.Is(err, owssh.ErrInvalidInvocation):
+	case errors.Is(err, owssh.ErrManifest), errors.Is(err, owssh.ErrInvalidInvocation), errors.Is(err, owssh.ErrUnsupportedInvocation):
 		return string(credprotect.FailurePolicyRefused)
 	}
 	return string(credprotect.RefusalReason(err))

@@ -228,6 +228,11 @@ func (c *ReadCoordinator) BeginWithBudget(ctx context.Context, r ReadRequest, b 
 		return fail(err)
 	}
 	st.diagnostic.CorpusVariant, err = owssh.KensaReadVariant(setup, c.state.deps.RulesDir, raw)
+	if errors.Is(err, owssh.ErrUnsupportedInvocation) {
+		// The installed rules are not the reviewed corpus. This refuses the
+		// read's input, before any command; it is not a protection outage.
+		return fail(credprotect.NewAttemptFailure(credprotect.FailurePolicyRefused, err, nil))
+	}
 	if err != nil {
 		return fail(err)
 	}
