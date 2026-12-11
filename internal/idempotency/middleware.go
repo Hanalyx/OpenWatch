@@ -35,6 +35,12 @@ const HeaderName = "Idempotency-Key"
 // TTL is how long a cached response remains valid. Locked in the spec.
 const TTL = 24 * time.Hour
 
+// storeTimeout bounds the write of a cached response. The write runs after
+// the handler's side effect has committed, on a context detached from the
+// client's cancellation (C-12), so this is the only thing that limits how
+// long a stalled database can hold the request.
+const storeTimeout = 5 * time.Second
+
 // safeMethods bypass the middleware (per RFC 9110: GET/HEAD/OPTIONS are
 // inherently idempotent at the protocol level).
 var safeMethods = map[string]bool{
@@ -143,8 +149,18 @@ func Middleware(pool *pgxpool.Pool) func(http.Handler) http.Handler {
 			next.ServeHTTP(rec, r)
 
 			// Per AC-6: only cache 2xx responses. Errors re-run.
+			//
+			// The handler's side effect has already happened, so the record
+			// must be written even if the client has gone away: a retry that
+			// finds no record runs the side effect again (C-12). The store
+			// therefore runs detached from the request's cancellation, with
+			// its own bound. The lookup above stays on the request context:
+			// nothing has happened yet when it runs.
 			if rec.status >= 200 && rec.status < 300 {
-				if err := store(r.Context(), pool, actor.ID, key, hash, rec.status, rec.body.Bytes()); err != nil {
+				storeCtx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), storeTimeout)
+				err := store(storeCtx, pool, actor.ID, key, hash, rec.status, rec.body.Bytes())
+				cancel()
+				if err != nil {
 					slog.WarnContext(r.Context(), "idempotency: store failed",
 						slog.String("error", err.Error()),
 						slog.String("key", key))

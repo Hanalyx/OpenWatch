@@ -7,7 +7,7 @@ spec:
   # covers method, path, query and body. AC-01 and AC-03 assert different
   # things than they did, and an anonymous caller no longer touches the cache
   # at all. A consumer written against 1.0.0 is wrong against this file.
-  version: "2.1.0"
+  version: "2.2.0"
   status: approved
   tier: 2
 
@@ -130,6 +130,18 @@ spec:
         and body without it. Set-Cookie MUST never be captured or replayed.
       type: security
       enforcement: error
+    - id: C-12
+      description: >
+        After a 2xx response, the record MUST be written on a context
+        detached from the client's cancellation, because the handler's side
+        effect has already happened. A client that disconnects after the
+        handler wrote its response still leaves a record behind, and a retry
+        with the same key and request replays it instead of running the
+        handler again. The detached write MUST be bounded by its own timeout
+        of 5 seconds, so a stalled database cannot hold the request
+        indefinitely. The lookup stays on the request's context.
+      type: technical
+      enforcement: error
 
   acceptance_criteria:
     - id: AC-01
@@ -236,3 +248,41 @@ spec:
         today, and the check fails the build on the day one is added.
       priority: critical
       references_constraints: [C-11]
+    - id: AC-16
+      description: >
+        Actor A sends POST to a scan-shaped route with Idempotency-Key K. The
+        handler enqueues one scan, answers 202 with that scan's ID, and the
+        request's context is then cancelled, as a client disconnect does,
+        before the record is written. The row at (A, K) exists with status
+        202 and the request's hash. A retry with the same key and request
+        returns the stored 202 and the first scan's ID, and exactly one scan
+        was enqueued.
+      priority: critical
+      references_constraints: [C-05, C-12]
+      inputs:
+        actor: actor-a
+        request: {method: POST, path: /api/v1/hosts/6f1c2b9e-0000-4000-8000-000000000001/scans, body: '', idempotency_key: key-cancel}
+        handler: enqueues one scan and answers 202 {"scan_id":"00000000-0000-4000-8000-000000000001","status":"queued","queued_at":"2026-12-11T00:00:00Z"}, then the request context is cancelled
+        retry: the same actor, key, method, path and body, on an uncancelled context
+      expected_output:
+        stored_row: {actor_id: actor-a, key: key-cancel, response_status: 202, request_hash: 'sha256("POST\n/api/v1/hosts/6f1c2b9e-0000-4000-8000-000000000001/scans\n\n")'}
+        retry_status: 202
+        retry_body: {"scan_id": "00000000-0000-4000-8000-000000000001", "status": "queued", "queued_at": "2026-12-11T00:00:00Z"}
+        scans_enqueued: 1
+    - id: AC-17
+      description: >
+        The database stops answering after the lookup, while the handler
+        answers 201. The request is released no sooner than 5 seconds and
+        no later than 10 seconds after it started, with the record not
+        written. The write is bounded; it does not wait on the database
+        forever.
+      priority: high
+      references_constraints: [C-12]
+      inputs:
+        actor: actor-a
+        request: {method: POST, path: /test, body: '{}', idempotency_key: key-stall}
+        database: answers the lookup, then receives but never answers any further bytes on the connection
+        handler: answers 201
+      expected_output:
+        request_released_after_seconds: {min: 5, max: 10}
+        stored_row: none
