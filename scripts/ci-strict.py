@@ -69,6 +69,7 @@ import contextlib
 import copy
 import datetime
 import hashlib
+import importlib.util
 import json
 import os
 import re
@@ -404,7 +405,10 @@ def preflight(probe):
 # ------------------------------------------------------------------ gates
 
 # Each gate: the prerequisites it needs, and how it runs. Order matters.
+# internal-ids runs first, before preflight and before a commit's export:
+# it is cheap, and it fails strict (see internal_ids).
 GATES = [
+    ("internal-ids", ()),
     ("stage-embedded", ("toolchain",)),
     ("check-generated", ("toolchain", "frontend-dependencies")),
     ("vet", ("toolchain",)),
@@ -446,6 +450,73 @@ def run_go_tests(probe, rundir):
     b = probe.run(["go", "test", "-race", "-json", "-timeout", "900s", "-p", "1"] + others,
                   env=env, stdout=rundir / "go-test.json")
     return 0 if a == 0 and b == 0 else 1
+
+
+def load_id_checker():
+    """scripts/check-internal-ids.py, beside this script, as a module."""
+    spec = importlib.util.spec_from_file_location("check_internal_ids",
+                                                  Path(__file__).resolve().parent / "check-internal-ids.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def internal_ids(probe, commit, branch, pr_body, out):
+    """The internal-ids gate: no internal tracker id in the branch name, in
+    any commit message in merge-base(origin/main, commit)..commit, or in the
+    pull request body file. It fails strict: a branch that was not supplied,
+    commits that cannot be listed and a named body that cannot be read each
+    fail it, and none is skipped. It prints only each token and where it was
+    found, never the text around it. The body file may be anywhere; it is
+    read as data and nothing in it is run. Returns the gate's result entry."""
+    ids = load_id_checker()
+    findings, problems = [], []
+    checked = {"branch": branch or None, "commits": 0, "pr_body": pr_body or None}
+    if not branch:
+        problems.append("branch not supplied: pass --branch NAME or set OW_STRICT_BRANCH")
+    else:
+        findings += [("branch", f.token) for f in ids.find_in_branch(branch)]
+    rc, base = probe.capture(["git", "merge-base", "origin/main", commit])
+    if rc != 0 or not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", base):
+        problems.append("no merge base with origin/main, so the commit messages cannot be checked; "
+                        "fetch origin/main first")
+    else:
+        rc, listed = probe.capture(["git", "rev-list", "--reverse", f"{base}..{commit}"])
+        if rc != 0:
+            problems.append(f"cannot list the commits in {base[:12]}..{commit[:12]}")
+        else:
+            for sha in listed.split():
+                rc, msg = probe.capture(["git", "show", "-s", "--format=%B", sha])
+                if rc != 0:
+                    problems.append(f"cannot read the message of commit {sha[:12]}")
+                    continue
+                checked["commits"] += 1
+                for f in ids.find_in_text(msg):
+                    findings.append((f"commit {sha[:12]} " + ("subject" if f.line == 1 else f"line {f.line}"),
+                                     f.token))
+    if pr_body:
+        path = Path(pr_body)
+        try:
+            if not path.is_file():
+                raise OSError("not a regular file")
+            text = path.read_bytes().decode("utf-8", errors="replace")
+        except OSError as e:
+            problems.append(f"cannot read the PR body file {pr_body}: {e.strerror or e}")
+        else:
+            findings += [(f"PR body line {f.line}", f.token) for f in ids.find_in_text(text)]
+    for where, token in findings:
+        out(f'  {where}: "{token}"')
+    for problem in problems:
+        out(f"  {problem}")
+    if findings:
+        out("  Internal tracker ids must not appear in branch names, commit messages or pull request text. "
+            "See .github/BRANCH_MANAGEMENT.md.")
+    failed = bool(findings or problems)
+    entry = {"gate": "internal-ids", "outcome": "failed" if failed else "passed", "exit": 1 if failed else 0,
+             "checked": checked, "findings": [{"where": w, "token": t} for w, t in findings]}
+    if problems:
+        entry["reason"] = "; ".join(problems)
+    return entry
 
 
 def run_gate(gate, probe, rundir):
@@ -750,7 +821,7 @@ def check_result(path, expect_id=None, probe=None, readiness=False):
 
 # ------------------------------------------------------------------- main
 
-def strict(probe, allow, out=print, mode="development"):
+def strict(probe, allow, out=print, mode="development", branch=None, pr_body=None):
     invocation = uuid.uuid4().hex
     state = state_dir(probe)
     lock = Lock(state, probe, invocation)
@@ -770,6 +841,11 @@ def strict(probe, allow, out=print, mode="development"):
             f"{(owner or {}).get('pid', '?')}) is running since {(owner or {}).get('started', '?')}. "
             "Wait for it; two runs would share one test database. Nothing ran.")
         return EXIT_REFUSED
+    # The internal-ids gate's inputs: the options, else the environment.
+    if branch is None:
+        branch = probe.env.get("OW_STRICT_BRANCH")
+    if pr_body is None:
+        pr_body = probe.env.get("OW_STRICT_PR_BODY")
     global BLOCK_RECORD
     owned = []  # temporary directories this run must remove, from the moment they exist
     UNSTOPPED.clear()
@@ -783,6 +859,7 @@ def strict(probe, allow, out=print, mode="development"):
         # Defaults for a run that stops before it gets this far.
         working, tested, commit, tree, export = {}, "nothing: the run stopped first", "", "", None
         gates, tests, unaccepted, verdict = [], None, [], None
+        ids = None  # the internal-ids gate's entry, once it has run
         try:
             working = working_tree_state(probe)
             uncommitted = sum(len(v) for v in working.values())
@@ -797,6 +874,10 @@ def strict(probe, allow, out=print, mode="development"):
                 if uncommitted:
                     out(f"  not tested: {uncommitted} uncommitted, untracked or ignored source file(s) in this "
                         "checkout")
+                # First, before the export: cheap, and in the checkout, whose
+                # origin/main the export does not have.
+                out("== internal-ids")
+                ids = internal_ids(probe, commit, branch, pr_body, out)
                 try:
                     dest = export_commit(probe, commit, owned)
                 except RuntimeError as e:
@@ -826,6 +907,8 @@ def strict(probe, allow, out=print, mode="development"):
                     "evidence for any commit; for that run with --commit.")
                 for p in working["ignored_check_inputs"]:
                     out(f"  ignored source on disk, read by the gates: {p}")
+                out("== internal-ids")
+                ids = internal_ids(probe, commit, branch, pr_body, out)
 
             # A commit run whose export or dependency install failed runs no gate,
             # and neither can be COMPLETE. A failed export is INCOMPLETE. A failed
@@ -840,9 +923,10 @@ def strict(probe, allow, out=print, mode="development"):
                 stop = (EXIT_FAILED, f"dependency installation in the export failed: {export['dependencies']}", [])
             if stop is not None:
                 verdict, reason, unaccepted = stop
-                gates = [{"gate": g, "outcome": "not run", "reason": reason} for g, _ in GATES]
+                gates = [ids if g == "internal-ids" else {"gate": g, "outcome": "not run", "reason": reason}
+                         for g, _ in GATES]
                 tests = summarize_streams(rundir)
-                out(f"ci-strict: {reason}. No gate ran.")
+                out(f"ci-strict: {reason}. No gate ran after internal-ids.")
             else:
                 pre = preflight(gp)
                 out("preflight:")
@@ -861,7 +945,8 @@ def strict(probe, allow, out=print, mode="development"):
                 gates = []
                 if unaccepted_gates:
                     for g, _ in GATES:
-                        gates.append({"gate": g, "outcome": "not run",
+                        gates.append(ids if g == "internal-ids" else
+                                     {"gate": g, "outcome": "not run",
                                       "reason": "preflight failed" if g in blocked else "run stopped at preflight"})
                     tests = summarize_streams(rundir)
                     verdict = EXIT_INCOMPLETE
@@ -870,6 +955,9 @@ def strict(probe, allow, out=print, mode="development"):
                 else:
                     ran = {}
                     for g, needs in GATES:
+                        if g == "internal-ids":
+                            gates.append(ids)
+                            continue
                         if missing & set(needs):
                             gates.append({"gate": g, "outcome": "not run", "accepted": True,
                                           "reason": "missing " + ", ".join(sorted(missing & set(needs)))})
@@ -893,12 +981,20 @@ def strict(probe, allow, out=print, mode="development"):
             # the next command; nothing else starts either.
             out(f"ci-strict: {e}. No further command was started.")
             done = {g["gate"] for g in gates}
+            if ids is not None and "internal-ids" not in done:
+                gates.insert(0, ids)
+                done.add("internal-ids")
             gates += [{"gate": g, "outcome": "not run", "reason": str(e)} for g, _ in GATES if g not in done]
             tests = summarize_streams(rundir)
 
         if UNSTOPPED:
             # The one place this rule lives: a run beside which a process
             # group survived SIGKILL is FAILED, however far it got.
+            verdict = EXIT_FAILED
+        if ids is not None and ids["outcome"] == "failed":
+            # internal-ids fails strict: an id, or a check it could not make,
+            # makes the run FAILED however far it got, even where a stopped
+            # run would otherwise be INCOMPLETE.
             verdict = EXIT_FAILED
         result = {
             "id": invocation, "mode": mode, "tested": tested, "working_tree": working,
@@ -979,6 +1075,12 @@ def main(argv=None):
     ap.add_argument("--check-result", metavar="FILE",
                     help="check a result file: exit 0 only for a finished COMPLETE result for this tree")
     ap.add_argument("--expect-id", help="with --check-result: the invocation the result must belong to")
+    ap.add_argument("--branch", metavar="NAME",
+                    help="the branch name the internal-ids gate checks; else OW_STRICT_BRANCH. Without "
+                         "either the gate fails")
+    ap.add_argument("--pr-body", metavar="FILE",
+                    help="a pull request body file the internal-ids gate checks, read as data; else "
+                         "OW_STRICT_PR_BODY")
     args = ap.parse_args(argv)
     probe = Probe()
     if args.check_result:
@@ -991,7 +1093,8 @@ def main(argv=None):
         print(f"ci-strict: unknown gate or prerequisite {bad}; known: {sorted(known)}", file=sys.stderr)
         return EXIT_REFUSED
     cleanup_on_sigterm()
-    return strict(probe, set(args.allow_not_run), mode="commit" if args.commit else "development")
+    return strict(probe, set(args.allow_not_run), mode="commit" if args.commit else "development",
+                  branch=args.branch, pr_body=args.pr_body)
 
 
 if __name__ == "__main__":

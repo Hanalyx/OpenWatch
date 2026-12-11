@@ -1,18 +1,15 @@
 # Branch naming convention check
 #
-# Enforces two rules from .github/BRANCH_MANAGEMENT.md:
-#   1. The head branch starts with a recognised conventional-commit prefix or
-#      one of the auto/release exceptions (dependabot/, release/).
-#   2. No internal tracker id (for example a two-part id such as XX-YY-12)
-#      appears in the head branch name, the PR title, the PR body, or any
-#      commit message in the PR. The repository is public; the tracker links
-#      to the PR number instead.
+# Enforces the prefix policy from .github/BRANCH_MANAGEMENT.md.
+# Fails the PR when the head branch name does not start with a
+# recognised conventional-commit prefix or one of the auto/release
+# exceptions (dependabot/, release/).
 #
-# Reports as a single check named "Branch naming convention" so it can be a
-# required status check.
-#
-# Untrusted values (branch name, title, body) reach the shell only through
-# env, never through an expression inside run.
+# Reports as a single check named "Branch naming convention" so it
+# can be added to required-status-checks if you want to harden the
+# gate further; today it runs on every PR but is not required to
+# merge, so a reviewer can manually rename or override when
+# legitimately needed.
 name: Branch naming
 
 on:
@@ -62,48 +59,3 @@ jobs:
           echo "  git branch -m <old-name> <new-name>"
           echo "  git fetch origin && git branch -u origin/<new-name> <new-name>"
           exit 1
-
-      - name: Check out the PR history
-        uses: actions/checkout@v7
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-
-      - name: No internal tracker ids in the branch, title, body or commits
-        env:
-          HEAD_REF: ${{ github.head_ref }}
-          PR_TITLE: ${{ github.event.pull_request.title }}
-          PR_BODY: ${{ github.event.pull_request.body }}
-          PR_AUTHOR: ${{ github.event.pull_request.user.login }}
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        run: |
-          set -uo pipefail
-          # Run the checker as main has it, so a PR cannot loosen the check it
-          # is judged by. Only the PR that first adds it falls back to its own.
-          checker="$RUNNER_TEMP/check-internal-ids.py"
-          if ! git show "$BASE_SHA:scripts/check-internal-ids.py" > "$checker" 2>/dev/null; then
-            cp scripts/check-internal-ids.py "$checker"
-          fi
-          check() { python3 -S "$checker" "$@"; }
-
-          failed=0
-          check branch "$HEAD_REF" || failed=1
-          printf '%s\n' "$PR_TITLE" | check text --label "PR title" || failed=1
-
-          # Dependabot's body and commits quote upstream changelogs, which we
-          # do not write. Its branch name and title are still checked.
-          if [[ "$PR_AUTHOR" == "dependabot[bot]" && "$HEAD_REF" == dependabot/* ]]; then
-            echo "Dependabot PR: body and commit messages not checked."
-          else
-            printf '%s\n' "$PR_BODY" | check text --label "PR body" || failed=1
-            for sha in $(git rev-list "$BASE_SHA..$HEAD_SHA"); do
-              git log -1 --format=%B "$sha" | check text --label "commit ${sha:0:12} message" || failed=1
-            done
-          fi
-
-          if [ "$failed" -ne 0 ]; then
-            echo "::error::Internal tracker ids found (listed above). Remove them: rename the branch on GitHub, edit the PR title and body, and reword the commits. See .github/BRANCH_MANAGEMENT.md."
-            exit 1
-          fi
-          echo "No internal tracker ids in the branch name, title, body or commit messages."

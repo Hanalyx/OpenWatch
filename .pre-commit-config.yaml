@@ -91,9 +91,8 @@ repos:
 
       # The repository is public: internal tracker ids stay out of commit
       # messages and branch names (.github/BRANCH_MANAGEMENT.md). Both hooks
-      # call the checker CI's "Branch naming convention" check runs. The
-      # pre-push hook matters because CI only sees a branch name after it
-      # is already public.
+      # call the checker that strict local CI's internal-ids gate runs. The
+      # pre-push hook matters because a branch name is public once pushed.
       - id: internal-ids-commit-msg
         name: No internal tracker ids in the commit message
         entry: python3 -S scripts/check-internal-ids.py commit-msg

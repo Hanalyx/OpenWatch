@@ -29,6 +29,10 @@ _spec.loader.exec_module(cs)
 ALL_TOOLS = {"specter", "golangci-lint", "govulncheck", "rpmbuild", "rpm", "dpkg-deb", "dpkg",
              "go", "git", "node", "npx", "make", "docker"}
 PKGS = ["github.com/Hanalyx/openwatch/internal/a", cs.SERVER_PKG]
+# What the internal-ids gate sees by default: a clean branch name, and a
+# merge base with no commits after it.
+CLEAN_BRANCH = "ci/strict-test-branch"
+BASE = "b" * 40
 
 
 def ev(action, pkg, test=None, output=None):
@@ -56,9 +60,20 @@ class FakeProbe(cs.Probe):
     command prefixes to exit codes; streams sets what go test writes."""
 
     def __init__(self, root, tools=ALL_TOOLS, env=None, versions=None, gate_rc=None,
-                 others=None, server=None, alive=True, on_run=None, docker_up=True):
-        super().__init__(repo=root, env=env if env is not None else
-                         {"OPENWATCH_TEST_DSN": "postgres://u:p@127.0.0.1:5455/openwatch_go_test", "PATH": ""})
+                 others=None, server=None, alive=True, on_run=None, docker_up=True,
+                 strict_branch=CLEAN_BRANCH, commits=None, merge_base=BASE):
+        env = dict(env if env is not None else
+                   {"OPENWATCH_TEST_DSN": "postgres://u:p@127.0.0.1:5455/openwatch_go_test", "PATH": ""})
+        # The branch the internal-ids gate checks, as the environment names
+        # it; None leaves it unsupplied.
+        if strict_branch is not None:
+            env.setdefault("OW_STRICT_BRANCH", strict_branch)
+        super().__init__(repo=root, env=env)
+        # The commits since the merge base, {sha: message}, and the merge base
+        # itself; None makes `git merge-base` fail as it does without origin/main.
+        self.commits = dict(commits or {})
+        self.merge_base = merge_base
+        self.captured = []
         self.tools = set(tools)
         self.versions = versions or {"specter": "specter version 0.15.1", "golangci-lint": "golangci-lint has version 1.64.8"}
         self.gate_rc = gate_rc or {}
@@ -79,6 +94,13 @@ class FakeProbe(cs.Probe):
         return self.alive
 
     def capture(self, cmd, cwd=None):
+        self.captured.append(list(cmd))
+        if cmd[:2] == ["git", "merge-base"]:
+            return (0, self.merge_base) if self.merge_base else (128, "fatal: Not a valid object name origin/main")
+        if cmd[:2] == ["git", "rev-list"]:
+            return 0, "\n".join(self.commits)
+        if cmd[:3] == ["git", "show", "-s"]:
+            return (0, self.commits[cmd[-1]]) if cmd[-1] in self.commits else (128, "fatal: bad object")
         if cmd[:2] == ["git", "rev-parse"] and "--absolute-git-dir" in cmd:
             return 0, str(self.repo / ".git")
         if cmd == ["git", "rev-parse", "HEAD"]:
@@ -408,6 +430,8 @@ def make_git_repo(test):
     (root / "internal" / "x" / "x.go").write_text("package x\n")
     git(root, "add", "-A")
     git(root, "commit", "-q", "-m", "base")
+    # origin/main, from which the internal-ids gate takes its merge base.
+    git(root, "update-ref", "refs/remotes/origin/main", "HEAD")
     # The source checkout has its dependencies installed (ignored).
     (root / "frontend" / "node_modules").mkdir()
     (root / "frontend" / "node_modules" / ".package-lock.json").write_text(json.dumps(lock))
@@ -625,7 +649,9 @@ class ReadinessFromCommit(unittest.TestCase):
         self.assertIn("E_SIMULATED", log.read_text())
         self.assertEqual(merged, [True], "npm's stderr is not recorded")
         self.assertIn("  | npm error simulated install failure", self.lines)
-        self.assertEqual({g["outcome"] for g in res["gates"]}, {"not run"})
+        # internal-ids runs first, before the export (C-29); no other gate runs.
+        self.assertEqual(res["gates"][0], dict(res["gates"][0], gate="internal-ids", outcome="passed"))
+        self.assertEqual({g["outcome"] for g in res["gates"][1:]}, {"not run"})
         self.assertFalse([c for c, _ in probe.calls if "spec-check" in " ".join(map(str, c))])
         self.assertIn("LOCAL CI FAILED", self.lines[-1])
         ok, _ = cs.check_result(results(self.root)[0], probe=probe, readiness=True)
@@ -998,7 +1024,9 @@ class ProcessGroups(unittest.TestCase):
         res = json.loads(results(root)[0].read_text())
         self.assertEqual(res["verdict"], "failed")
         self.assertEqual(res["cleanup"]["unstopped_groups"], [survivor.pid])
-        self.assertEqual({g["outcome"] for g in res["gates"]}, {"not run"})
+        # internal-ids runs first, before the export (C-29); no other gate runs.
+        self.assertEqual(res["gates"][0], dict(res["gates"][0], gate="internal-ids", outcome="passed"))
+        self.assertEqual({g["outcome"] for g in res["gates"][1:]}, {"not run"})
         self.assertFalse([c for c, _ in probe.calls if "spec-check" in " ".join(map(str, c))])
         self.assertNotIn("preflight:", lines, "preflight ran beside a process that could not be stopped")
         lock = root / ".git" / "ci-strict" / "lock"
@@ -1038,7 +1066,10 @@ class ProcessGroups(unittest.TestCase):
         self.assertEqual(len(ran), 1, f"gates kept running after a group survived SIGKILL: {ran}")
         res = json.loads(results(root)[0].read_text())
         self.assertEqual(res["cleanup"]["unstopped_groups"], [survivor.pid])
-        self.assertEqual(sum(g["outcome"] != "not run" for g in res["gates"]), 1)
+        # internal-ids, which runs no command, and the one gate that ran.
+        ran_gates = [g["gate"] for g in res["gates"] if g["outcome"] != "not run"]
+        self.assertEqual(ran_gates[0], "internal-ids")
+        self.assertEqual(len(ran_gates), 2, ran_gates)
 
     def test_a_signal_deferred_in_final_cleanup_keeps_the_first_exception(self):
         # An interrupt is on its way out of strict(); a SIGHUP lands while the
@@ -1325,6 +1356,201 @@ class ProcessGroups(unittest.TestCase):
         self.assertFalse(alive(pid), "the postinstall outlived ci-strict")
         self.assertFalse((root / ".git" / "ci-strict" / "lock").exists())
         self.assertEqual(list((self.tmp / "t").glob("ci-strict-commit-*")), [])
+
+
+# ---------------------------------------------------- internal tracker ids
+#
+# release-ci-gates C-29. The internal-ids gate runs first and fails strict:
+# an internal tracker id in the branch name, in a commit message since
+# merge-base(origin/main, HEAD) or in the pull request body fails the run,
+# and so does a branch name that was not supplied. It prints only the token
+# and where it was found.
+
+def last_result(root):
+    r = json.loads(sorted(results(root), key=lambda p: p.stat().st_mtime)[-1].read_text())
+    return r, next(g for g in r["gates"] if g["gate"] == "internal-ids")
+
+
+class InternalIds(unittest.TestCase):
+    """release-ci-gates C-29, AC-210 and AC-211."""
+
+    def setUp(self):
+        self.root = make_repo()
+        self.addCleanup(shutil.rmtree, self.root, True)
+        # The body file lives outside the repository, as a PR body would.
+        self.outside = Path(tempfile.mkdtemp(prefix="ci-strict-body-"))
+        self.addCleanup(shutil.rmtree, self.outside, True)
+        self.lines = []
+
+    def strict(self, probe, **kw):
+        rc = cs.strict(probe, set(), out=self.lines.append, **kw)
+        r, gate = last_result(self.root)
+        return rc, r, gate
+
+    def printed(self):
+        return "\n".join(self.lines)
+
+    def test_the_gate_is_first_and_needs_no_prerequisite(self):
+        # AC-210.
+        self.assertEqual(cs.GATES[0], ("internal-ids", ()))
+        rc, r, gate = self.strict(FakeProbe(self.root))
+        self.assertEqual(rc, cs.EXIT_COMPLETE, self.printed())
+        self.assertEqual(r["gates"][0]["gate"], "internal-ids")
+        self.assertEqual(gate["outcome"], "passed")
+        first = self.lines.index("== internal-ids")
+        self.assertLess(first, self.lines.index("preflight:"))
+        self.assertEqual([ln for ln in self.lines if ln.startswith("== ")][0], "== internal-ids")
+
+    def test_a_branch_that_is_not_supplied_fails_the_run(self):
+        # AC-210. Neither --branch nor OW_STRICT_BRANCH: FAILED, not skipped.
+        for name, kw in (("absent", {}), ("empty", {"branch": ""})):
+            with self.subTest(name):
+                self.lines.clear()
+                rc, r, gate = self.strict(FakeProbe(self.root, strict_branch=None), **kw)
+                self.assertEqual(rc, cs.EXIT_FAILED, self.printed())
+                self.assertEqual(r["verdict"], "failed")
+                self.assertEqual(gate["outcome"], "failed")
+                self.assertIn("branch not supplied", gate["reason"])
+                self.assertIn("branch not supplied", self.printed())
+
+    def test_an_id_in_the_branch_name_fails_the_run(self):
+        # AC-210, from the option and from the environment. The option wins.
+        cases = (("option", {"branch": "fix/ow-12-thing"}, CLEAN_BRANCH, "ow-12"),
+                 ("environment", {}, "feat/KN-359", "KN-359"))
+        for name, kw, env_branch, token in cases:
+            with self.subTest(name):
+                self.lines.clear()
+                rc, _, gate = self.strict(FakeProbe(self.root, strict_branch=env_branch), **kw)
+                self.assertEqual(rc, cs.EXIT_FAILED, self.printed())
+                self.assertEqual(gate["findings"], [{"where": "branch", "token": token}])
+                self.assertIn(f'  branch: "{token}"', self.lines)
+        self.lines.clear()
+        rc, _, gate = self.strict(FakeProbe(self.root, strict_branch="feat/KN-359"), branch=CLEAN_BRANCH)
+        self.assertEqual(rc, cs.EXIT_COMPLETE, self.printed())
+        self.assertEqual(gate["checked"]["branch"], CLEAN_BRANCH)
+
+    def test_an_id_in_a_commit_message_fails_and_only_the_token_is_printed(self):
+        # AC-210. The subject is named as such; a body line by its number.
+        # Nothing else from the message reaches the output.
+        commits = {"c" * 40: "fix: a clean subject\n\nprivate words before OW-OW-224 and after",
+                   "d" * 40: "fix: KN-359 in the subject"}
+        probe = FakeProbe(self.root, commits=commits)
+        rc, _, gate = self.strict(probe)
+        self.assertEqual(rc, cs.EXIT_FAILED, self.printed())
+        self.assertIn('  commit cccccccccccc line 3: "OW-OW-224"', self.lines)
+        self.assertIn('  commit dddddddddddd subject: "KN-359"', self.lines)
+        self.assertNotIn("private words", self.printed())
+        self.assertNotIn("in the subject", self.printed())
+        self.assertEqual(gate["findings"], [{"where": "commit cccccccccccc line 3", "token": "OW-OW-224"},
+                                            {"where": "commit dddddddddddd subject", "token": "KN-359"}])
+        self.assertEqual(gate["checked"]["commits"], 2)
+        # The range is merge-base(origin/main, HEAD)..HEAD.
+        self.assertIn(["git", "merge-base", "origin/main", "a" * 40], probe.captured)
+        self.assertIn(["git", "rev-list", "--reverse", f"{BASE}..{'a' * 40}"], probe.captured)
+
+    def test_an_id_in_the_pr_body_fails_and_the_body_is_read_as_data(self):
+        # AC-210, from the option and from the environment.
+        body = self.outside / "body.md"
+        marker = self.outside / "ran"
+        body.write_text(f"Summary\nprivate words HP-OW-001 here\n$(touch {marker})\n`touch {marker}`\n")
+        for name, kw, env in (("option", {"pr_body": str(body)}, None),
+                              ("environment", {}, {"OW_STRICT_PR_BODY": str(body)})):
+            with self.subTest(name):
+                self.lines.clear()
+                probe = FakeProbe(self.root)
+                probe.env.update(env or {})
+                rc, _, gate = self.strict(probe, **kw)
+                self.assertEqual(rc, cs.EXIT_FAILED, self.printed())
+                self.assertIn('  PR body line 2: "HP-OW-001"', self.lines)
+                self.assertNotIn("private words", self.printed())
+                self.assertEqual(gate["findings"], [{"where": "PR body line 2", "token": "HP-OW-001"}])
+                self.assertEqual(gate["checked"]["pr_body"], str(body))
+        self.assertFalse(marker.exists(), "the body file's text was run")
+
+    def test_a_pr_body_that_cannot_be_read_fails_the_run(self):
+        # AC-210. A named body that is missing or not a file is not skipped.
+        for name, path in (("missing", self.outside / "absent.md"), ("a directory", self.outside)):
+            with self.subTest(name):
+                self.lines.clear()
+                rc, _, gate = self.strict(FakeProbe(self.root), pr_body=str(path))
+                self.assertEqual(rc, cs.EXIT_FAILED, self.printed())
+                self.assertIn("cannot read the PR body", gate["reason"])
+
+    def test_without_a_merge_base_the_run_fails(self):
+        # AC-210. No origin/main means the commits cannot be checked.
+        rc, _, gate = self.strict(FakeProbe(self.root, merge_base=None))
+        self.assertEqual(rc, cs.EXIT_FAILED, self.printed())
+        self.assertIn("origin/main", gate["reason"])
+
+    def test_clean_names_text_and_lookalikes_pass(self):
+        # AC-211. What is not an internal id passes, in every place checked.
+        lookalikes = "AC-07, C-12, CVE-2026-1234, go1.26.12, SP 800-53, SP-800-53, #1234"
+        body = self.outside / "body.md"
+        body.write_text(f"Summary\n{lookalikes}\n")
+        probe = FakeProbe(self.root, commits={"c" * 40: f"fix: cite {lookalikes}"})
+        rc, _, gate = self.strict(probe, branch="fix/sp-800-53-wording", pr_body=str(body))
+        self.assertEqual(rc, cs.EXIT_COMPLETE, self.printed())
+        self.assertEqual(gate["outcome"], "passed")
+        self.assertEqual(gate["findings"], [])
+        self.assertEqual(gate["checked"], {"branch": "fix/sp-800-53-wording", "commits": 1, "pr_body": str(body)})
+
+    def test_an_id_fails_the_run_even_when_preflight_stops_it(self):
+        # AC-210. Fail strict: a run that preflight would leave INCOMPLETE is
+        # FAILED when the gate found an id.
+        probe = FakeProbe(self.root, tools=ALL_TOOLS - {"specter"}, strict_branch="fix/ow-12")
+        rc, r, gate = self.strict(probe)
+        self.assertEqual(rc, cs.EXIT_FAILED, self.printed())
+        self.assertEqual(gate["outcome"], "failed")
+        self.assertTrue(all(g["outcome"] == "not run" for g in r["gates"][1:]))
+
+    def test_main_passes_the_branch_and_the_body_through(self):
+        seen = []
+        real_strict, real_cleanup = cs.strict, cs.cleanup_on_sigterm
+        cs.strict = lambda probe, allow, **kw: seen.append(kw) or 0
+        cs.cleanup_on_sigterm = lambda: None
+        try:
+            cs.main(["--commit", "--branch", "ci/x", "--pr-body", "/elsewhere/body.md"])
+            cs.main([])
+        finally:
+            cs.strict, cs.cleanup_on_sigterm = real_strict, real_cleanup
+        self.assertEqual(seen[0], {"mode": "commit", "branch": "ci/x", "pr_body": "/elsewhere/body.md"})
+        self.assertEqual(seen[1], {"mode": "development", "branch": None, "pr_body": None})
+
+
+class InternalIdsFromGit(unittest.TestCase):
+    """release-ci-gates C-29, AC-210, with real git."""
+
+    def setUp(self):
+        self.root = make_git_repo(self)
+        self.lines = []
+
+    def commit(self, message):
+        (self.root / "internal" / "x" / "x.go").write_text(f"package x\n\n// {len(self.lines)} {message[:8]}\n")
+        git(self.root, "commit", "-q", "-a", "-m", message)
+        return subprocess.run(["git", "-C", str(self.root), "rev-parse", "HEAD"],
+                              capture_output=True, text=True, check=True).stdout.strip()
+
+    def test_only_commits_since_the_merge_base_are_checked_and_before_the_export(self):
+        # origin/main moves on with an id the branch never contains; the
+        # branch adds one commit with an id in its body.
+        git(self.root, "checkout", "-q", "-b", "side")
+        self.commit("chore: main's own work OW-5")
+        git(self.root, "update-ref", "refs/remotes/origin/main", "HEAD")
+        git(self.root, "checkout", "-q", "main")
+        sha = self.commit("fix: branch work\n\nnotes KN-9")
+        rc = cs.strict(RealGitProbe(self.root), set(), out=self.lines.append, mode="commit")
+        self.assertEqual(rc, cs.EXIT_FAILED, "\n".join(self.lines))
+        _, gate = last_result(self.root)
+        self.assertEqual(gate["findings"], [{"where": f"commit {sha[:12]} line 3", "token": "KN-9"}])
+        self.assertEqual(gate["checked"]["commits"], 1)
+        self.assertLess(self.lines.index("== internal-ids"), self.lines.index("== export: npm ci in the export's frontend"))
+
+    def test_without_origin_main_the_run_fails(self):
+        git(self.root, "update-ref", "-d", "refs/remotes/origin/main")
+        rc = cs.strict(RealGitProbe(self.root), set(), out=self.lines.append, mode="commit")
+        self.assertEqual(rc, cs.EXIT_FAILED, "\n".join(self.lines))
+        _, gate = last_result(self.root)
+        self.assertIn("origin/main", gate["reason"])
 
 
 if __name__ == "__main__":

@@ -28,7 +28,8 @@ The report names each token and where it is, never the text around it.
 
 Exit codes: 0 clean, 1 an id was found, 2 usage error.
 
-Used by .github/workflows/branch-naming.yml and by the commit-msg and
+Used by the internal-ids gate of scripts/ci-strict.py, which loads this
+file and calls find_in_branch and find_in_text, and by the commit-msg and
 pre-push hooks in .pre-commit-config.yaml. Rule: .github/BRANCH_MANAGEMENT.md.
 """
 

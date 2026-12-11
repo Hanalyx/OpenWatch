@@ -32,7 +32,7 @@ gate is `make check` (see the Makefile).
 | Script | Purpose |
 |--------|---------|
 | `check-commit-message.py` | Validate commit messages against OpenWatch conventions. |
-| `check-internal-ids.py` | Refuse internal tracker ids in branch names, PR titles and bodies, and commit messages. Run by the branch-naming workflow and the commit-msg and pre-push hooks. |
+| `check-internal-ids.py` | Refuse internal tracker ids in branch names, PR titles and bodies, and commit messages. Run by the `internal-ids` gate of `ci-strict.py` (branch, commits since `origin/main`, PR body file) and by the commit-msg and pre-push hooks. |
 | `risk_assessment.py` | Security-automation risk scoring (invoked by GitHub workflows). |
 
 ## Release preparation

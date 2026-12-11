@@ -42,7 +42,7 @@ prefixes for branches as well as commits. The commitlint config
 | `build/`, `ci/` | Build system, CI config | `ci/add-go-ci-workflow` |
 | `revert/` | Reverting a prior change | `revert/redux-removal` |
 
-### No internal tracker ids on GitHub
+### No internal tracker ids
 
 This repository is public. Internal tracker ids must not appear in:
 
@@ -61,14 +61,26 @@ request number; the pull request does not link to the tracker.
 
 `scripts/check-internal-ids.py` is the one checker. Three places run it:
 
-- the `Branch naming convention` check, on the head branch name, the PR
-  title, the PR description and every commit message in the PR (for
-  Dependabot PRs, the branch name and title only, since the description and
-  commits quote upstream changelogs);
+- strict local CI. The first gate of `scripts/ci-strict.py`, `internal-ids`,
+  checks the branch name, every commit message since the merge base with
+  `origin/main`, and the pull request description if you give it one.
+  Name the branch with `--branch NAME` or `OW_STRICT_BRANCH`; without one
+  the gate fails rather than skipping. Give the description as a file with
+  `--pr-body FILE` or `OW_STRICT_PR_BODY`. An id, or a check the gate could
+  not make, makes the run FAILED. Fetch `origin/main` first:
+
+  ```bash
+  git fetch origin
+  python3 -S scripts/ci-strict.py --commit --branch "$(git branch --show-current)" --pr-body pr-body.md
+  ```
+
 - the `internal-ids-commit-msg` pre-commit hook, on each commit message;
-- the `internal-ids-branch` pre-push hook, on the branch name you push. CI
-  only sees a branch name after it is public, so this hook is the one that
-  keeps the name off GitHub.
+- the `internal-ids-branch` pre-push hook, on the branch name you push. A
+  branch name is public once pushed, so this hook is the one that keeps it
+  off GitHub.
+
+The hosted `Branch naming convention` check does not look for ids yet, and
+nothing checks a pull request title automatically: check the title yourself.
 
 `pre-commit install` installs all three hook types (pre-commit, commit-msg
 and pre-push). Install Specter's pre-push hook first, as
