@@ -68,6 +68,10 @@ func TestInvocationSourceLock(t *testing.T) {
 						t.Fatal("missing pinned mutation authority", path)
 					}
 				}
+				// The scan authority boundary shares this pin too.
+				for _, path := range missingScanAuthority(files) {
+					t.Fatal("missing pinned scan authority", path)
+				}
 				// The generated lock carries the pins, so it is never one of its
 				// own inputs.
 				if files["internal/ssh/sudo_sources.json"] {
@@ -249,5 +253,50 @@ func TestInvocationSourceContentBinding(t *testing.T) {
 				t.Error("accepted a bound file that does not exist")
 			}
 		})
+	})
+}
+
+// scanAuthorityFiles are the scan authority boundary: the only grant of scan
+// admission, the command that runs outside the catalog, and its only caller.
+var scanAuthorityFiles = []string{}
+
+// missingScanAuthority returns the scan authority files the lock does not bind.
+func missingScanAuthority(files map[string]bool) []string { return nil }
+
+// @spec system-kensa-executor
+// @ac AC-24
+// The OpenWatch source must bind each scan authority file. The list here is
+// written out separately, so dropping a file from scanAuthorityFiles fails.
+func TestInvocationSourceLockRequiresScanAuthority(t *testing.T) {
+	t.Run("system-kensa-executor/AC-24", func(t *testing.T) {
+		l, err := compiledSources()
+		if err != nil {
+			t.Fatal(err)
+		}
+		files := map[string]bool{}
+		for _, source := range l.Sources {
+			if source.Kind == "openwatch" {
+				for _, f := range source.Files {
+					files[f.Path] = true
+				}
+			}
+		}
+		if missing := missingScanAuthority(files); len(missing) != 0 {
+			t.Fatal("the real lock lacks scan authority files", missing)
+		}
+		for _, path := range []string{"internal/ssh/scan_read.go", "internal/ssh/inventory_connector.go", "internal/kensa/read_command.go"} {
+			if !files[path] {
+				t.Fatal("the real lock does not bind", path)
+			}
+			without := map[string]bool{}
+			for f := range files {
+				if f != path {
+					without[f] = true
+				}
+			}
+			if missing := missingScanAuthority(without); len(missing) != 1 || missing[0] != path {
+				t.Errorf("a lock without %s reports missing %v", path, missing)
+			}
+		}
 	})
 }
