@@ -107,7 +107,7 @@ func freezeFinished(c ScanClaim, t ScanTicket, origin credprotect.ObservationOri
 	v := origin.Provenance()
 	rd := canonicalRead{CorpusVariant: d.CorpusVariant, Engine: kensa.KensaModuleVersion, Rules: d.Rules, Commands: d.Commands, Attempts: d.Attempts, PasswordWrites: d.PasswordWrites, Supported: d.Supported, Unsupported: d.Unsupported}
 	if v.OperationID != uuid.Nil {
-		if v != d.Origin || v.HostID != c.state.host || origin.Consumer() != credprotect.ObservationKensaScan {
+		if !v.Equal(d.Origin) || v.HostID != c.state.host || origin.Consumer() != credprotect.ObservationKensaScan {
 			return FrozenTerminal{}, ErrInvalid
 		}
 		rd.Origin = &canonicalOrigin{Operation: v.OperationID, Host: v.HostID, Credential: v.CredentialID, HostRevision: v.HostRevision, CredentialRevision: v.CredentialRevision, Generation: v.Generation, Captured: v.CapturedAt.UnixNano(), Hostname: v.Hostname, Endpoint: v.Endpoint, Username: v.Username, Port: v.Port}

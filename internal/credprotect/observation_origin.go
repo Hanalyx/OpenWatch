@@ -2,6 +2,7 @@ package credprotect
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -107,6 +108,29 @@ type ObservationProvenance struct {
 	CapturedAt         time.Time `json:"captured_at"`
 }
 
+// Equal reports whether p and q name the same origin. It compares each field,
+// and the capture time by instant: a time.Time's == also compares its
+// Location, which a JSON copy changes when the process runs in UTC.
+func (p ObservationProvenance) Equal(q ObservationProvenance) bool {
+	return p.OperationID == q.OperationID && p.HostID == q.HostID && p.CredentialID == q.CredentialID &&
+		p.HostRevision == q.HostRevision && p.CredentialRevision == q.CredentialRevision &&
+		p.Hostname == q.Hostname && p.Endpoint == q.Endpoint && p.Port == q.Port && p.Username == q.Username &&
+		p.Generation == q.Generation && p.CapturedAt.Equal(q.CapturedAt)
+}
+
+// UnmarshalJSON decodes the capture time in UTC, the form capture builds, so
+// a copy read back from JSON has the same canonical value as its origin.
+func (p *ObservationProvenance) UnmarshalJSON(raw []byte) error {
+	type plain ObservationProvenance
+	var v plain
+	if e := json.Unmarshal(raw, &v); e != nil {
+		return e
+	}
+	v.CapturedAt = v.CapturedAt.UTC()
+	*p = ObservationProvenance(v)
+	return nil
+}
+
 func (o ObservationOrigin) Provenance() ObservationProvenance {
 	if o.state == nil {
 		return ObservationProvenance{}
@@ -195,6 +219,8 @@ func (s *Store) CaptureObservation(ctx context.Context, r ObservationSelection) 
 			return e
 		}
 		v.captured, e = s.now(ctx, tx)
+		// Canonical UTC, whatever location the clock or pgx answers in.
+		v.captured = v.captured.UTC()
 		return e
 	})
 	if err != nil {

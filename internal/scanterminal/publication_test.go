@@ -23,6 +23,31 @@ import (
 // Real transport and production entry tests remain separate required evidence.
 func completedFixture(t *testing.T, s *Store, j *queue.Job, ctx context.Context) (ScanClaim, FrozenTerminal) {
 	t.Helper()
+	in := completedInputs(t, s, j, ctx)
+	c, d, result := in.claim, in.diagnostic, in.result
+	f, e := freezeFinished(c, in.ticket, in.origin, d, result, nil)
+	if e != nil {
+		t.Fatal(e)
+	}
+	// Mutating caller-owned bytes after freezing must not alter stored evidence.
+	result.Outcomes[0].Evidence[0] = '!'
+	result.Outcomes[0].FrameworkRefs["test-framework"][0] = "changed"
+	return c, f
+}
+
+// terminalInputs is what completedFixture freezes, before freezing.
+type terminalInputs struct {
+	claim      ScanClaim
+	ticket     ScanTicket
+	origin     credprotect.ObservationOrigin
+	diagnostic kensa.ReadDiagnostics
+	result     *kensa.Result
+}
+
+// completedInputs claims, guards and tickets the job and captures a real
+// retained origin, returning the values a complete freeze takes.
+func completedInputs(t *testing.T, s *Store, j *queue.Job, ctx context.Context) terminalInputs {
+	t.Helper()
 	p := s.state.deps.Pool
 	var owner uuid.UUID
 	if e := p.QueryRow(ctx, `SELECT created_by FROM hosts WHERE id=($1::jsonb->>'host_id')::uuid`, j.Payload).Scan(&owner); e != nil {
@@ -62,14 +87,7 @@ func completedFixture(t *testing.T, s *Store, j *queue.Job, ctx context.Context)
 	b := credprotect.ReadBounds{Start: start, Admission: start.Add(30 * time.Second), Work: start.Add(50 * time.Second), End: start.Add(time.Minute)}
 	d := kensa.ReadDiagnostics{EngineStartedAt: &start, Version: 1, RequestID: j.ID, HostID: host, Origin: origin.Provenance(), Bounds: b, CompletedAt: start.Add(time.Millisecond), Rules: 1, CorpusVariant: "test-corpus"}
 	result := &kensa.Result{HostID: host, StartedAt: start, CompletedAt: d.CompletedAt, PolicyVersion: c.PolicyVersion(), Outcomes: []kensa.RuleOutcome{{RuleID: "terminal-rule", Status: kensa.StatusPass, Severity: "high", Evidence: []byte(`{ "observed": true }`), FrameworkRefs: map[string][]string{"test-framework": {"C1"}}}}}
-	f, e := freezeFinished(c, tk, origin, d, result, nil)
-	if e != nil {
-		t.Fatal(e)
-	}
-	// Mutating caller-owned bytes after freezing must not alter stored evidence.
-	result.Outcomes[0].Evidence[0] = '!'
-	result.Outcomes[0].FrameworkRefs["test-framework"][0] = "changed"
-	return c, f
+	return terminalInputs{claim: c, ticket: tk, origin: origin, diagnostic: d, result: result}
 }
 
 // @spec system-transaction-log-writer

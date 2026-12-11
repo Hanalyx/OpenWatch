@@ -158,7 +158,7 @@ func (s ObservationState) FreshCoverage(keys ...string) bool {
 		}
 		if i == 0 {
 			first = *f.ValueOrigin
-		} else if first != *f.ValueOrigin {
+		} else if !first.Equal(*f.ValueOrigin) {
 			return false
 		}
 	}
