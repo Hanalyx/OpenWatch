@@ -49,6 +49,7 @@ func TestCachedSudoRefusalReasons(t *testing.T) {
 			{name: "direct true probe other exit status", argv: []string{"/usr/bin/true"}, reply: reply{exit: 2}},
 			{name: "direct nft failed without the text", argv: []string{"/usr/sbin/nft", "list", "ruleset"}, reply: reply{stderr: "nft: permission denied\n", exit: 1}},
 			{name: "direct true with an argument", argv: []string{"/usr/bin/true", "x"}, reply: reply{exit: 1}},
+			{name: "direct id without arguments", argv: []string{"/usr/bin/id"}, reply: reply{exit: 1}},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				s, f, p, e := invocationSessionFixture(t, func(remote gossh.Session) {
