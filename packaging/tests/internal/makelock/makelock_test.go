@@ -72,23 +72,32 @@ func stageOnce(dir string) error {
 	return nil
 }
 
-// TestMakeLock_ChildProcess is the body of each child process started by
-// TestMakeLock_ConcurrentMakeInOneCheckoutAllSucceed. It does nothing when
-// run directly.
-func TestMakeLock_ChildProcess(t *testing.T) {
-	dir := os.Getenv(childEnvDir)
-	if dir == "" {
-		t.Skip("child process body; run by TestMakeLock_ConcurrentMakeInOneCheckoutAllSucceed")
+// TestMain runs the child-process body when this binary is started as a
+// child by TestMakeLock_ConcurrentMakeInOneCheckoutAllSucceed, and the tests
+// otherwise. The body is not a test, so a normal run reports no skipped test
+// (ci-strict counts a skip as not run).
+func TestMain(m *testing.M) {
+	if dir := os.Getenv(childEnvDir); dir != "" {
+		os.Exit(childMain(dir))
 	}
+	os.Exit(m.Run())
+}
+
+// childMain stages the fixture the requested number of times through the
+// helper path and returns the process exit code.
+func childMain(dir string) int {
 	runs, err := strconv.Atoi(os.Getenv(childEnvMarks))
 	if err != nil {
-		t.Fatal(err)
+		fmt.Fprintln(os.Stderr, err)
+		return 2
 	}
 	for i := 0; i < runs; i++ {
 		if err := stageOnce(dir); err != nil {
-			t.Fatalf("run %d: %v", i, err)
+			fmt.Fprintf(os.Stderr, "run %d: %v\n", i, err)
+			return 1
 		}
 	}
+	return 0
 }
 
 // Separate processes, as `go test -p N` runs separate test packages, each run
@@ -105,7 +114,7 @@ func TestMakeLock_ConcurrentMakeInOneCheckoutAllSucceed(t *testing.T) {
 		wg.Add(1)
 		go func(p int) {
 			defer wg.Done()
-			cmd := exec.Command(os.Args[0], "-test.run=^TestMakeLock_ChildProcess$", "-test.count=1")
+			cmd := exec.Command(os.Args[0])
 			cmd.Env = append(os.Environ(), childEnvDir+"="+dir, childEnvMarks+"="+strconv.Itoa(childRuns))
 			if out, err := cmd.CombinedOutput(); err != nil {
 				errs[p] = fmt.Sprintf("child %d: %v\n%s", p, err, out)
