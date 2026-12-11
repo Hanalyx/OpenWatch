@@ -42,6 +42,71 @@ prefixes for branches as well as commits. The commitlint config
 | `build/`, `ci/` | Build system, CI config | `ci/add-go-ci-workflow` |
 | `revert/` | Reverting a prior change | `revert/redux-removal` |
 
+### No internal tracker ids
+
+This repository is public. Internal tracker ids must not appear in:
+
+- a branch name;
+- a pull request title or description;
+- a new commit message.
+
+An internal tracker id is a project symbol (`HP`, `KN`, `OW` or `SP`),
+optionally a second symbol, then a number, sometimes followed by a slug:
+`XX-12` or `XX-YY-12-some-slug` for those symbols. Spec criteria (`AC-07`, `C-12`), CVE ids, Go versions, NIST SP 800
+documents and controls such as `SP-800-53` and `CP-9`, and pull request
+numbers (`#1234`) are not internal ids. File contents and existing history are out of scope.
+
+Describe the change in its own words instead. The tracker links to the pull
+request number; the pull request does not link to the tracker.
+
+`scripts/check-internal-ids.py` is the one checker. Three places run it:
+
+- strict local CI. The first gate of `scripts/ci-strict.py`, `internal-ids`,
+  checks the branch name, every commit message not on `origin/main`, and
+  the pull request title and description if you give them.
+  - The branch name is `--branch NAME`, else `OW_STRICT_BRANCH`, else the
+    branch you are on. On a detached HEAD with neither, the gate fails
+    rather than skipping.
+  - Give the title and the description as two files, with
+    `--pr-title-file FILE` (or `OW_STRICT_PR_TITLE_FILE`) and
+    `--pr-body FILE` (or `OW_STRICT_PR_BODY`). Each is checked as itself.
+  - An id, or a check the gate could not make, makes the run FAILED.
+
+  Fetch `origin/main` first, so commits already on `main` are not counted
+  as yours:
+
+  ```bash
+  git fetch origin main
+  python3 -S scripts/ci-strict.py --commit --pr-title-file pr-title.txt --pr-body pr-body.md
+  ```
+
+- the `internal-ids-commit-msg` pre-commit hook, on each commit message;
+- the `internal-ids-branch` pre-push hook, on the branch name you push. A
+  branch name is public once pushed, so this hook is the one that keeps it
+  off GitHub.
+
+The hosted `Branch naming convention` check does not look for ids yet.
+Nothing checks issues automatically: check an issue's title and text
+yourself before you file it.
+
+`pre-commit install` installs all three hook types (pre-commit, commit-msg
+and pre-push). Install Specter's pre-push hook first, as
+[CONTRIBUTING.md](../CONTRIBUTING.md) shows, so pre-commit keeps and runs it.
+
+To fix a failure:
+
+- **Branch name:** rename the branch on GitHub. On the repository's Branches
+  page, choose Rename branch from the branch's menu, or use the API:
+  `gh api -X POST repos/{owner}/{repo}/branches/<old-name>/rename -f new_name=<new-name>`.
+  GitHub moves open pull requests to the new name. Then update your clone:
+  `git branch -m <old-name> <new-name>`, then
+  `git fetch origin && git branch -u origin/<new-name> <new-name>`.
+  `gh pr edit` cannot change a pull request's head branch.
+- **Title or description:** edit them on GitHub or with `gh pr edit <number>
+  --title ... --body-file ...`.
+- **Commit message:** reword the commit before you push. Once pushed, open
+  a new branch with reworded commits.
+
 ### Slice-based naming for the Go rebuild
 
 Spec-driven work follows the slice naming convention:

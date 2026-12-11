@@ -1,7 +1,7 @@
 // @spec frontend-scan-detail
 //
 // AC traceability (this file):
-//   AC-10  frontend-scan-detail/AC-10 — the scan detail names an off-pin corpus and a truncated command ledger
+//   AC-11  frontend-scan-detail/AC-11 — the scan detail names an off-pin corpus and a truncated command ledger
 
 import { describe, expect, test } from 'vitest';
 import { render, screen } from '@testing-library/react';
@@ -20,8 +20,8 @@ const READ = {
 };
 
 describe('frontend-scan-detail', () => {
-  // @ac AC-10
-  test('frontend-scan-detail/AC-10 — off-pin corpus and truncated ledger are named', () => {
+  // @ac AC-11
+  test('frontend-scan-detail/AC-11 — off-pin corpus and truncated ledger are named', () => {
     const { rerender } = render(<ScanReadNotes read={READ} />);
     expect(screen.queryByText(/not the pinned corpus/i)).toBeNull();
     expect(screen.queryByText(/command ledger truncated/i)).toBeNull();
@@ -36,8 +36,8 @@ describe('frontend-scan-detail', () => {
     expect(screen.getByText(/8000 of 9100/)).toBeTruthy();
   });
 
-  // @ac AC-10
-  test('frontend-scan-detail/AC-10 — a legacy scan without a read summary shows nothing', () => {
+  // @ac AC-11
+  test('frontend-scan-detail/AC-11 — a legacy scan without a read summary shows nothing', () => {
     const { container } = render(<ScanReadNotes read={undefined} />);
     expect(container.textContent).toBe('');
   });

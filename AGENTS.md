@@ -73,6 +73,12 @@ Before pushing, run the strict local gate:
 python3 -S scripts/ci-strict.py   # or: make ci-strict (make ci-local is an alias)
 ```
 
+Its first gate, `internal-ids`, fails the run on an internal tracker id in the
+branch name, in a commit message not on `origin/main`, or in the pull request
+title and description files given with `--pr-title-file FILE` and
+`--pr-body FILE`. The branch is the one you are on unless you pass `--branch`;
+on a detached HEAD without it, the gate fails. See `.github/BRANCH_MANAGEMENT.md`.
+
 It checks every prerequisite first: a `_test` database, the pinned Specter and
 golangci-lint versions, lockfile-matching `node_modules`, the packaging tools, and
 a running Docker daemon for the sshd container tests.
@@ -87,7 +93,7 @@ any ignored source file on disk. It says so, and it is not evidence about a comm
 For a pull request or release, run it on the commit:
 
 ```bash
-python3 -S scripts/ci-strict.py --commit   # or: make ci-strict-commit
+python3 -S scripts/ci-strict.py --commit --pr-title-file pr-title.txt --pr-body pr-body.md   # or: make ci-strict-commit
 ```
 
 That runs every gate in a clean export of HEAD outside your checkout, so a file you

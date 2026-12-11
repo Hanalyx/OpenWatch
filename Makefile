@@ -245,6 +245,7 @@ release-status-test:
 	python3 -S scripts/test_release_packets.py
 	python3 -S scripts/test_release_prep_pr.py
 	python3 -S scripts/test_trace_test_reads.py
+	python3 -S scripts/test_check_internal_ids.py
 
 # docs-style: the Hanalyx documentation style gate (em dashes, emojis, AI
 # speak, US English, reading level). The ONE shared invocation: CI's "Doc Style"
@@ -295,6 +296,9 @@ license-bundle: internal/server/openapi_embed.yaml $(SPA_DIR)/index.html
 # `python3 -S scripts/ci-strict.py` directly, or checks the result file with
 # `python3 -S scripts/ci-strict.py --check-result FILE --expect-id ID`.
 # Pass gaps through CI_STRICT_ARGS, e.g. CI_STRICT_ARGS="--allow-not-run lint".
+# The first gate, internal-ids, checks the branch you are on; on a detached
+# HEAD pass CI_STRICT_ARGS="--branch NAME" or set OW_STRICT_BRANCH. Pass the
+# pull request text with --pr-title-file FILE and --pr-body FILE.
 .PHONY: ci-strict ci-local ci-quick
 ci-strict:
 	python3 -S scripts/ci-strict.py $(CI_STRICT_ARGS)
