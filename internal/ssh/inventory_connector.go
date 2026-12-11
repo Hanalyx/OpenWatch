@@ -29,7 +29,15 @@ func (c *ProtectedConnector) ConnectInventory(ctx context.Context, r InventoryCo
 	if e != nil {
 		return nil, report, ownedError(e)
 	}
-	return c.connectOrigin(ctx, r, b, w)
+	client, report, e := c.connectOrigin(ctx, r, b, w)
+	if client != nil && consumer == credprotect.ObservationKensaScan && r.Use == General {
+		// The only grant of scan admission: a kensa_scan origin on a General
+		// connection whose budget is this read budget.
+		if owned, ok := client.budget.(*credprotect.ReadBudget); ok && owned == b {
+			client.scanRead = true
+		}
+	}
+	return client, report, e
 }
 
 func (c *ProtectedConnector) connectOrigin(ctx context.Context, r InventoryConnectRequest, b ownedBudget, w credprotect.AdmissionWindow) (*ProtectedClient, ConnectReport, error) {

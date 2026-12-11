@@ -19,6 +19,18 @@ func invocationExecWithStart(ctx context.Context, client *cryptossh.Client, d in
 	return invocationExecWithSecretContext(ctx, client, d, password, verify, window, func(context.Context) (string, error) { return secret() })
 }
 func invocationExecWithSecretContext(ctx context.Context, client *cryptossh.Client, d invocationData, password, verify bool, window *credprotect.AdmissionWindow, secret func(context.Context) (string, error)) (*sudoExchange, error) {
+	return invocationExecCapture(ctx, client, d, password, verify, window, secret, false)
+}
+
+// invocationExecCapture is the exchange. With allowCap, an exchange whose only
+// defect is output past its limit stays complete, keeps the transport open and
+// is marked capped: the exit status arrived, both streams drained to EOF and
+// the transport answered. Only a scan read passes allowCap; it never sends a
+// password.
+func invocationExecCapture(ctx context.Context, client *cryptossh.Client, d invocationData, password, verify bool, window *credprotect.AdmissionWindow, secret func(context.Context) (string, error), allowCap bool) (*sudoExchange, error) {
+	if allowCap && (password || verify) {
+		return &sudoExchange{exit: -1}, ErrInvalidInvocation
+	}
 	x := &sudoExchange{out: sudoCapture{limit: int(d.limits.StdoutBytes)}, exit: -1, verifiedOnly: verify}
 	x.prompt.capture.limit = int(d.limits.StderrBytes)
 	nonce := ""
@@ -131,12 +143,19 @@ func invocationExecWithSecretContext(ctx context.Context, client *cryptossh.Clie
 			x.complete = true
 		}
 	}
-	if x.out.truncated || x.prompt.capture.truncated || x.prompt.err != nil || readErr != nil || ctx.Err() != nil {
+	truncated := x.out.truncated || x.prompt.capture.truncated
+	if truncated && allowCap && x.complete {
+		x.capped = true
+		truncated = false
+	}
+	if truncated || x.prompt.err != nil || readErr != nil || ctx.Err() != nil {
 		x.complete = false
+		x.capped = false
 	}
 	if x.complete {
 		if _, _, e := client.SendRequest("keepalive@openssh.com", true, nil); e != nil {
 			x.complete = false
+			x.capped = false
 			return x, fmt.Errorf("ssh: confirm invocation transport: %w", e)
 		}
 	}
