@@ -61,6 +61,8 @@ func TestInvocationSourceLock(t *testing.T) {
 					"internal/ssh/mutation_connector.go", "internal/kensa/mutation_protected.go",
 					"internal/worker/mutation_worker.go", "internal/server/remediation_handlers.go",
 					"internal/db/migrations/0078_mutation_ownership.sql",
+					"internal/db/migrations/0079_mutation_refusal.sql",
+					"internal/remediation/rollback_target.go",
 				} {
 					if !files[path] {
 						t.Fatal("missing pinned mutation authority", path)
