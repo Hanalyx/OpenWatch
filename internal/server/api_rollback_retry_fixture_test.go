@@ -88,7 +88,7 @@ func protectedApplyAPIFixture(t *testing.T, mode protectedmutation.AdapterFixtur
 		t.Fatal(e)
 	}
 	defer func() { _ = op.Close() }()
-	complete := mode == protectedmutation.AdapterFixtureMutationComplete
+	complete := mode == protectedmutation.AdapterFixtureMutationComplete || mode == protectedmutation.AdapterFixtureMutationStaged
 	if _, e = coordinator.Apply(budget.WorkContext(), op); e != nil && complete {
 		t.Fatal(e)
 	}

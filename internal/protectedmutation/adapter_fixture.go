@@ -24,6 +24,9 @@ const (
 	AdapterFixtureMutationPartialError
 	AdapterFixtureMutationWait
 	AdapterFixtureMutationTwoCommands
+	// AdapterFixtureMutationStaged completes like Complete, with the one
+	// transaction staged instead of committed.
+	AdapterFixtureMutationStaged
 )
 
 // AdapterFixtureMutationBarrier coordinates only the two fixed commands.
@@ -59,7 +62,7 @@ func NewAdapterFixtureMutationStore(t testing.TB, d Dependencies) (*Store, error
 // result, backend callback or runtime catalog registration.
 func NewAdapterFixtureMutationCoordinator(t testing.TB, ctx context.Context, d MutationDependencies, mode AdapterFixtureMutationMode, barriers ...AdapterFixtureMutationBarrier) (*Coordinator, error) {
 	t.Helper()
-	if mode < AdapterFixtureMutationComplete || mode > AdapterFixtureMutationTwoCommands {
+	if mode < AdapterFixtureMutationComplete || mode > AdapterFixtureMutationStaged {
 		return nil, ErrInvalid
 	}
 	var barrier AdapterFixtureMutationBarrier
@@ -112,6 +115,9 @@ func NewAdapterFixtureMutationCoordinator(t testing.TB, ctx context.Context, d M
 		}
 		result := &mutationresult.ApplyResult{HostID: o.HostID(), RuleID: "mutation-fixture", StartedAt: time.Now().UTC(), CompletedAt: time.Now().UTC(), Transactions: []mutationresult.Transaction{{TxnID: uuid.New(), Status: "committed", Evidence: []byte(`{"synthetic_fixture":true}`)}}}
 		switch mode {
+		case AdapterFixtureMutationStaged:
+			result.Transactions[0].Status = "staged"
+			return result, nil, nil
 		case AdapterFixtureMutationPartialError:
 			return result, nil, errors.New("synthetic engine validation failure")
 		case AdapterFixtureMutationTwoCommands:

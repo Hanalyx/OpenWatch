@@ -1,7 +1,7 @@
 spec:
   id: api-remediation
   title: Remediation governance - request/approve lifecycle, projected lift, and queued single-rule execute/rollback (OpenWatch Core, free)
-  version: "1.13.0"
+  version: "1.14.0"
   status: approved
   tier: 1
 
@@ -387,7 +387,13 @@ spec:
         message MUST NOT claim no host change was committed. Rollback is
         reachable from staged: the rollback precondition accepts staged as
         well as executed, and the rollback transaction handle resolves from a
-        staged journal row as well as a committed one.
+        staged journal row as well as a committed one. Restated in 1.14.0
+        (OW-96) for the rollback floor of AC-38: a staged request passes the
+        precondition, and then reaches the support gate only when a protected
+        apply recorded its staged step; one with no protected record is
+        refused with the permanent 409 remediation.rollback_unavailable, a
+        different code from the remediation.wrong_state of a request that
+        changed nothing.
       priority: critical
       references_constraints: [C-09]
       inputs:
@@ -404,8 +410,18 @@ spec:
             operation: rollbackRemediation
             caller: security_admin
             request: POST /api/v1/remediation/requests/<id>:rollback
-            row_status: [staged, not_applied, reverted, failed]
-            expected: {staged: 202, not_applied: 409, reverted: 409, failed: 409}
+            test: TestAPI_Remediation_RollbackAcceptsStaged
+            server: freshAPIServer with no mutation store bound
+            rows: [staged with no journal row, staged with a pre-protection committed journal row, not_applied, reverted, failed]
+            expected: {staged_unprotected: {status: 409, code: remediation.rollback_unavailable}, not_applied: {status: 409, code: remediation.wrong_state}, reverted: {status: 409, code: remediation.wrong_state}, failed: {status: 409, code: remediation.wrong_state}}
+            replaces: '1.13.0 rollback_endpoint, row_status [staged, not_applied, reverted, failed] expecting {staged: 202, not_applied: 409, reverted: 409, failed: 409}, whose staged row had no protected record and so is refused by the AC-38 floor; its test expected the unbound 503'
+          protected_staged_endpoint:
+            test: TestAPIRollbackStagedReachesGate
+            build_tag: openwatch_adapter_fixture
+            fixture: protectedApplyAPIFixture with AdapterFixtureMutationStaged, so a protected apply leaves the request staged with a staged journal step carrying its mutation action
+            rows: [the protected staged request, a pre-protection staged request on its host]
+            calls: [GET the protected staged request as viewer, ':rollback on each with no mutation store bound, then with it bound']
+            expected: {rollback_available: true, unbound: {protected_staged: {status: 503, code: remediation.unavailable, retryable: true}, pre_protection_staged: {status: 409, code: remediation.rollback_unavailable}}, bound: {pre_protection_staged: {status: 409, code: remediation.rollback_unavailable}, protected_staged: 202}}
       expected_output:
         result: $expected
     - id: AC-12

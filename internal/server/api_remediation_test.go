@@ -233,33 +233,40 @@ func TestAPI_Remediation_ExecuteFreeCore(t *testing.T) {
 // Found by running the release verification against a real immutable-audit host
 // (auditctl `enabled 2`), where the Roll back button the UI offers on a staged
 // remediation failed and stranded the change on the host.
+//
+// Restated for the rollback floor (AC-38): a staged request that no protected
+// apply recorded passes the precondition and is then refused with the
+// permanent 409 remediation.rollback_unavailable, so this test tells the two
+// apart by code. A literal executed comparison answers remediation.wrong_state
+// instead. The protected staged request that reaches the support gate (503
+// unbound, 202 bound) is TestAPIRollbackStagedReachesGate, which needs the
+// protected apply fixture.
 func TestAPI_Remediation_RollbackAcceptsStaged(t *testing.T) {
 	t.Run("api-remediation/AC-09", func(t *testing.T) {
 		url, pool := freshAPIServer(t)
 		hostID := seedHostForIntel(t, pool)
-		base := url + "/api/v1/remediation/requests"
 
-		// A staged request: the persist layer is written and the host HAS
-		// changed, so the change is reversible and rollback must be reachable.
-		stagedID := seedRemediationInStatus(t, pool, hostID,
-			roleUserIDs[auth.RoleOpsLead], "rule-staged", "staged")
-		rb := doReq(t, asRole(t, "POST", base+"/"+stagedID.String()+":rollback",
-			auth.RoleSecurityAdmin, map[string]any{}))
-		rb.Body.Close()
-		if rb.StatusCode != http.StatusServiceUnavailable {
-			t.Errorf("staged precondition must reach support gate: got %d want 503; a literal executed comparison incorrectly returns 409", rb.StatusCode)
+		// Staged, with no protected record: past the precondition, then the
+		// floor. Before the floor this answered the 503 support gate.
+		for _, seed := range []struct {
+			name string
+			id   uuid.UUID
+		}{
+			{"staged with no journal row", seedRemediationInStatus(t, pool, hostID, roleUserIDs[auth.RoleOpsLead], "rule-staged", "staged")},
+			{"staged with a pre-protection journal row", seedPreProtectionRemediation(t, pool, hostID, "rule-staged-pre", "staged")},
+		} {
+			code, env := postRollbackError(t, url, seed.id)
+			wantRollbackUnavailable(t, seed.name, code, env)
 		}
 
 		// The negative direction still holds: an outcome that mutated nothing
-		// has nothing to reverse.
+		// has nothing to reverse, and says so with its own code.
 		for _, st := range []string{"not_applied", "reverted", "failed"} {
 			id := seedRemediationInStatus(t, pool, hostID,
 				roleUserIDs[auth.RoleOpsLead], "rule-"+st, st)
-			r := doReq(t, asRole(t, "POST", base+"/"+id.String()+":rollback",
-				auth.RoleSecurityAdmin, map[string]any{}))
-			r.Body.Close()
-			if r.StatusCode != http.StatusConflict {
-				t.Errorf("rollback of a %s request = %d, want 409", st, r.StatusCode)
+			code, env := postRollbackError(t, url, id)
+			if code != http.StatusConflict || env["code"] != "remediation.wrong_state" {
+				t.Errorf("rollback of a %s request = %d %v, want 409 remediation.wrong_state", st, code, env["code"])
 			}
 		}
 	})
