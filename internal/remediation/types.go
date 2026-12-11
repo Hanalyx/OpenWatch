@@ -218,26 +218,37 @@ type ExecTxn struct {
 	// Err is the transaction error string, empty on success.
 	Err string
 	// HostUnchanged mirrors api.TransactionResult.HostUnchanged: true if and
-	// only if Kensa can PROVE the host is in its pre-transaction state.
+	// only if Kensa can PROVE the host is in its pre-transaction state. Kensa
+	// defines false as "not provably unchanged" (api/transaction.go), which is
+	// not the same claim as "mutated".
 	//
-	// Carried into the journal for evidence, and NOT used to decide severity
-	// with one exception, `refused`. It is a bool, so false is ambiguous in
-	// general: it means either "Kensa proved the host was mutated" or "nobody
-	// populated this field". An errored transaction synthesized for an
-	// unreachable host arrives with it unset, and escalating on that would send
-	// an operator to inspect a host nothing ever touched. Alarm fatigue is its
-	// own failure mode, and building severity on an ambiguous signal is the
-	// same mistake as pattern-matching step prose.
+	// It decides severity for the two statuses whose meaning depends on it,
+	// and is evidence only for the rest:
 	//
-	// The exception: OutcomeOf maps `refused` to not_applied only when this is
-	// true, and to partially_applied when it is false. That is sound because
-	// the ambiguity does not exist there. OpenWatch never synthesizes a
-	// `refused` transaction, so the field always comes from Kensa, and Kensa's
-	// contract for `refused` (KN-OW-014, condition K1) requires it to be true.
-	// False on a refusal is a contradiction from the engine about whether a
-	// root-run transaction touched the host, and that escalates
-	// (api-remediation AC-20). If Kensa ever gives this three states, or a
-	// positive "host was mutated" assertion, revisit the general rule.
+	//   - errored: true is a plain failure (failed); false escalates to
+	//     partially_applied, because Kensa could not prove it left the host
+	//     alone. api-remediation AC-21, AC-25.
+	//   - refused: true is not_applied; false is a contradiction of Kensa's
+	//     refused contract (KN-OW-014, condition K1) and escalates to
+	//     partially_applied. api-remediation AC-19, AC-20.
+	//
+	// The value is always Kensa's own. OpenWatch never synthesizes an errored
+	// or refused transaction: every ExecTxn comes from a Kensa result through
+	// mapTxns and mapExecTxns, and a host OpenWatch cannot connect to
+	// produces no transaction at all (the worker records an empty journal).
+	// Kensa sets true on every pre-apply errored path it can prove harmless:
+	// the platform gate, implementation selection, a failed check, and a held
+	// host (Kensa v0.12.0 and 4623e651, internal/scan/scan.go and
+	// internal/engine/commit.go). An earlier version of this comment said
+	// errored arrived with the field unset and so could not drive severity;
+	// that premise does not hold.
+	//
+	// The one false that does not mean a possible change: Kensa reports a
+	// failure to open or lock its own recover lock file, before any host
+	// command, as errored with false (scan.go, the engine.Run error path).
+	// That is a fault on the OpenWatch server, not the host, it fails every
+	// rule the same way, and its text names the lock file, so the escalation
+	// costs an inspection and loses nothing.
 	HostUnchanged bool
 }
 
@@ -320,7 +331,15 @@ func OutcomeOf(t ExecTxn) (Status, bool) {
 		}
 		return StatusPartiallyApplied, true
 	case kensaErrored:
-		return StatusFailed, true
+		// Kensa proved the host untouched (a held host, an unreachable one, a
+		// failed check): a failure the operator retries or unblocks. Without
+		// that proof the engine may have changed the host before it failed,
+		// so the operator must inspect it. See the HostUnchanged field.
+		// api-remediation AC-21, AC-25.
+		if t.HostUnchanged {
+			return StatusFailed, true
+		}
+		return StatusPartiallyApplied, true
 	default:
 		// Fail closed: unknown means unknown, never a success-shaped outcome.
 		return StatusFailed, false

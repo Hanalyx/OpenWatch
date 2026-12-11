@@ -106,7 +106,14 @@ func genTLS(t *testing.T, app, outDir string) {
 // CI's service container included, with no openwatch-db container required.
 func freshTestDB(t *testing.T, parentDSN string) string {
 	t.Helper()
-	const testDBName = "openwatch_runtime_boot_test"
+	return freshNamedTestDB(t, parentDSN, "openwatch_runtime_boot_test")
+}
+
+// freshNamedTestDB drops and recreates the named database on the server in
+// parentDSN and returns a DSN pointing at it. testDBName is a fixed
+// identifier chosen by the caller, never input.
+func freshNamedTestDB(t *testing.T, parentDSN, testDBName string) string {
+	t.Helper()
 	ctx := context.Background()
 
 	u, err := url.Parse(parentDSN)

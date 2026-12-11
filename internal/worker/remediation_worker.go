@@ -68,7 +68,7 @@ type RemediationWorker struct {
 // the interface to avoid importing the feed package. Best-effort at the call
 // site — a notify error never fails the job. Spec system-notifications (Slice 3).
 type GovernanceNotifier interface {
-	RemediationFailed(ctx context.Context, hostID uuid.UUID, ruleID, action, finalStatus string) error
+	RemediationFailed(ctx context.Context, hostID uuid.UUID, ruleID, action, finalStatus, reason string) error
 }
 
 // RemediationConfig is the constructor bundle. All fields except Bus/Clock/Emit
@@ -111,14 +111,49 @@ func NewRemediationWorker(cfg RemediationConfig) *RemediationWorker {
 	}
 }
 
+// Fixed notification reasons, one per outcome (api-remediation AC-27). The
+// bell is read by every remediation:execute holder, so it never carries
+// Kensa's or the engine's own text, which can name host paths and
+// internals. That text stays on the request's review note (execute) and in
+// the job's last_error (rollback).
+const (
+	executeFailedNotice  = "Remediation did not complete. Open the request for the reason."
+	executePartialNotice = "Remediation did not complete, and the host may have been changed. " +
+		"Inspect this host and open the request for the reason."
+	rollbackFailedNotice  = "rollback did not restore the host. The request stays executed; the job's error has the reason."
+	rollbackPartialNotice = "rollback restored the host only in part. Inspect this host. " +
+		"The request stays executed; the job's error has the reason."
+)
+
+// executeNotice is the notification reason for an execute that ended in
+// final. This worker's execute never refuses before host contact: on the
+// protected path a refusal answers the API call and queues nothing.
+func executeNotice(final remediation.Request) string {
+	if final.Status == remediation.StatusPartiallyApplied {
+		return executePartialNotice
+	}
+	return executeFailedNotice
+}
+
+// rollbackNotice is the notification reason for a rollback that did not
+// restore, by its outcome status.
+func rollbackNotice(status string) string {
+	if status == "partially_restored" {
+		return rollbackPartialNotice
+	}
+	return rollbackFailedNotice
+}
+
 // notifyRemediationFailed fans a terminal-failure notification to the operators
 // who can act (remediation:execute holders). Best-effort + nil-safe: a notify
-// error is logged, never propagated.
-func (w *RemediationWorker) notifyRemediationFailed(ctx context.Context, hostID uuid.UUID, ruleID, action string) {
+// error is logged, never propagated. reason is one of the fixed reasons above
+// or a refusal code's fixed notice, never engine text or a server path; it
+// is presented, never parsed (api-remediation AC-27).
+func (w *RemediationWorker) notifyRemediationFailed(ctx context.Context, hostID uuid.UUID, ruleID, action, reason string) {
 	if w.gov == nil {
 		return
 	}
-	if err := w.gov.RemediationFailed(ctx, hostID, ruleID, action, "failed"); err != nil {
+	if err := w.gov.RemediationFailed(ctx, hostID, ruleID, action, "failed", reason); err != nil {
 		slog.WarnContext(ctx, "remediation failure notification failed",
 			slog.String("host_id", hostID.String()),
 			slog.String("rule_id", ruleID),
@@ -321,7 +356,7 @@ func (w *RemediationWorker) finishExecuteResult(ctx context.Context, j *queue.Jo
 	// not an alert either: it succeeded, it just needs a reboot.
 	// api-remediation AC-10.
 	if final.Status == remediation.StatusFailed || final.Status == remediation.StatusPartiallyApplied {
-		w.notifyRemediationFailed(ctx, final.HostID, final.RuleID, RemediationActionExecute)
+		w.notifyRemediationFailed(ctx, final.HostID, final.RuleID, RemediationActionExecute, executeNotice(final))
 	}
 
 	if err := queue.Complete(ctx, w.pool, j.ID); err != nil {
@@ -416,9 +451,11 @@ func (w *RemediationWorker) processRollback(ctx context.Context, j *queue.Job, p
 	detail := status
 	if rbErr != nil {
 		detail = rbErr.Error()
+	} else if res != nil && res.Err != "" {
+		detail = status + ": " + res.Err
 	}
 	_ = queue.Fail(ctx, w.pool, j.ID, "rollback did not restore: "+detail)
-	w.notifyRemediationFailed(ctx, p.HostID, p.RuleID, RemediationActionRollback)
+	w.notifyRemediationFailed(ctx, p.HostID, p.RuleID, RemediationActionRollback, rollbackNotice(status))
 }
 
 // flipRuleToPass writes a single-rule transaction-log batch marking p.RuleID

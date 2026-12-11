@@ -18,6 +18,7 @@ import (
 	"testing"
 
 	"github.com/Hanalyx/openwatch/internal/isotree"
+	"github.com/Hanalyx/openwatch/packaging/tests/internal/makelock"
 )
 
 // appDir is the project root (one directory up from packaging/tests/).
@@ -56,6 +57,11 @@ func requirePackagingBuild(t *testing.T) {
 func runMake(t *testing.T, dir, target string) {
 	t.Helper()
 	requirePackagingBuild(t)
+	unlock, err := makelock.Lock(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unlock()
 	cmd := exec.Command("make", target)
 	cmd.Dir = dir
 	var stdout, stderr bytes.Buffer
@@ -1074,6 +1080,34 @@ func TestPackaging_HarnessStagesASuffixedCandidate(t *testing.T) {
 			if strings.Contains(out, "cannot stat") {
 				t.Errorf("%s %s looked for a file that does not exist:\n%s", tc.script, tc.kind, out)
 			}
+		}
+	})
+}
+
+// @ac AC-31
+// AC-31: the unit gives an in-flight remediation time to finish on stop. On
+// SIGTERM openwatch stops claiming jobs and waits for the running ones; a
+// remediation job's context is not canceled, so the wait is the rest of the
+// Kensa transaction. systemd's default 90 s would SIGKILL a long one (aide
+// --init, a find over /, a package transaction) mid-apply and leave an
+// interrupted transaction in Kensa's store, which holds the host and which
+// Kensa v0.14.0 refuses to migrate. The bound is finite: Kensa has no
+// per-command timeout, so a hung command must not hold the stop forever.
+func TestUnit_StopTimeoutCoversAnInFlightRemediation(t *testing.T) {
+	t.Run("release-package-build/AC-31", func(t *testing.T) {
+		unit, err := os.ReadFile(filepath.Join(appDir(t), "packaging", "common", "openwatch.service"))
+		if err != nil {
+			t.Fatalf("read openwatch.service: %v", err)
+		}
+		m := regexp.MustCompile(`(?m)^TimeoutStopSec=(\S+)$`).FindAllStringSubmatch(string(unit), -1)
+		if len(m) != 1 {
+			t.Fatalf("openwatch.service sets TimeoutStopSec %d times, want exactly once", len(m))
+		}
+		if m[0][1] != "30min" {
+			t.Errorf("TimeoutStopSec=%s, want 30min", m[0][1])
+		}
+		if regexp.MustCompile(`(?m)^KillMode=(none|process)$`).Match(unit) {
+			t.Error("KillMode must stay control-group so the bound applies to the whole service")
 		}
 	})
 }

@@ -7,6 +7,7 @@
 //	AC-17  TestGovernance_RemediationFailedFansToOperators — failure → remediation operators only
 //	AC-18  TestGovernance_ExceptionExpiry — expiring-soon (quiet/sticky) + expired → approvers
 //	AC-20  TestGovernance_PasswordExpiring — password expiry → host:read (quiet/sticky)
+//	AC-25  TestGovernance_RemediationFailedCarriesReason - the failure notification names the reason
 //
 // Skipped without OPENWATCH_TEST_DSN. Assertions filter by the per-test-unique
 // group_key so the role-scoped fan-out from other tests on the shared DB does
@@ -15,6 +16,7 @@ package notifyfeed
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -143,7 +145,7 @@ func TestGovernance_RemediationFailedFansToOperators(t *testing.T) {
 		creator := seedUser(t, pool, "creator-"+uniq())
 		host := seedHost(t, pool, creator, "db-"+uniq(), "DB One")
 
-		if err := g.RemediationFailed(ctx, host, "rule.firewalld", "execute", "failed"); err != nil {
+		if err := g.RemediationFailed(ctx, host, "rule.firewalld", "execute", "failed", ""); err != nil {
 			t.Fatalf("RemediationFailed: %v", err)
 		}
 		gk := "remediation_failed:" + host.String() + ":rule.firewalld"
@@ -266,6 +268,49 @@ func TestGovernance_PasswordExpiring(t *testing.T) {
 		hi := notifByGroupKey(t, s, viewer, expiredGK)
 		if hi == nil || hi.Severity != "high" || hi.ReadAt != nil {
 			t.Errorf("expired should be a fresh unread high notification, got %+v", hi)
+		}
+	})
+}
+
+// @ac AC-25
+// AC-25: a remediation-failure notification carries the reason. The bell used
+// to say only that an automated fix did not complete, so an operator had to
+// open the request to learn why, and a host Kensa holds read the same as any
+// other failure. The reason is presented after the fixed guidance, never
+// parsed; an empty reason leaves the guidance alone; an overlong one is cut.
+func TestGovernance_RemediationFailedCarriesReason(t *testing.T) {
+	t.Run("system-notifications/AC-25", func(t *testing.T) {
+		pool := dbtest.Pool(t)
+		ctx := context.Background()
+		s := NewStore(pool)
+		g := NewGovernanceProjector(s)
+
+		opsLead := seedUserWithRole(t, pool, "ops-"+uniq(), "ops_lead")
+		creator := seedUser(t, pool, "creator-"+uniq())
+		host := seedHost(t, pool, creator, "web-"+uniq(), "Web Seven")
+		const guidance = "An automated fix did not complete successfully. Review the host and re-run or remediate manually."
+		const route = "host web-07 holds unfinished transaction 0193a5c2-0000-7000-8000-000000000359: " +
+			"run `kensa recover --host web-07` to finish it before new work"
+
+		cases := []struct {
+			name, rule, reason, wantBody string
+		}{
+			{"held_host_route", "rule.audit-sudo-log", route, guidance + " Reason: " + route},
+			{"no_reason", "rule.auditd-enabled", "", guidance},
+			{"overlong_reason", "rule.sshd-banner", strings.Repeat("x", 1200),
+				guidance + " Reason: " + strings.Repeat("x", 1000) + "..."},
+		}
+		for _, c := range cases {
+			if err := g.RemediationFailed(ctx, host, c.rule, "execute", "failed", c.reason); err != nil {
+				t.Fatalf("%s: RemediationFailed: %v", c.name, err)
+			}
+			n := notifByGroupKey(t, s, opsLead, "remediation_failed:"+host.String()+":"+c.rule)
+			if n == nil {
+				t.Fatalf("%s: ops_lead did not receive the notification", c.name)
+			}
+			if n.Body != c.wantBody {
+				t.Errorf("%s: body = %q, want %q", c.name, n.Body, c.wantBody)
+			}
 		}
 	})
 }

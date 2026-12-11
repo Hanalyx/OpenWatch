@@ -4,7 +4,7 @@
 //
 //	AC-03  TestUpgrade_MigrateFlagsAndFailClosed
 //	AC-04  TestUpgrade_ScriptletGuardedOnUpgradeOnly
-//	AC-05  TestUpgrade_HelperSequenceAndFailSafe
+//	AC-05  in upgrade_migrate_failure_test.go
 //	AC-06  TestUpgrade_CleanupTimerShippedAndKeepsNewest
 //	AC-07  TestUpgrade_PayloadShipsUpgradeFiles
 //	AC-08  TestUpgrade_PackagesDeclareEngineCorpusPairing
@@ -56,32 +56,6 @@ func TestUpgrade_ScriptletGuardedOnUpgradeOnly(t *testing.T) {
 		post := readAppFile(t, "packaging/deb/postinst")
 		if !strings.Contains(post, `[ -n "${2:-}" ]`) || !strings.Contains(post, "openwatch-upgrade.sh") {
 			t.Error("DEB postinst must guard openwatch-upgrade.sh on a non-empty old-version $2 (upgrade only)")
-		}
-	})
-}
-
-// @ac AC-05
-// AC-05: the helper stops the service, migrates with a backup, starts on
-// success, and on failure leaves the service stopped + exits non-zero.
-func TestUpgrade_HelperSequenceAndFailSafe(t *testing.T) {
-	t.Run("release-upgrade/AC-05", func(t *testing.T) {
-		h := readAppFile(t, "packaging/common/openwatch-upgrade.sh")
-		for _, needle := range []string{
-			"systemctl stop openwatch.service",
-			"openwatch migrate",
-			"--backup-dir",
-			"systemctl start openwatch.service",
-			"STOPPED", // the fail-safe message
-			"exit 1",  // non-zero on migration failure
-		} {
-			if !strings.Contains(h, needle) {
-				t.Errorf("openwatch-upgrade.sh missing %q", needle)
-			}
-		}
-		// Start must be gated on migrate success, not unconditional: the
-		// success path returns before the failure block.
-		if strings.Index(h, "systemctl start openwatch.service") > strings.Index(h, "MIGRATION FAILED") {
-			t.Error("service start must be on the success path, before the failure block")
 		}
 	})
 }

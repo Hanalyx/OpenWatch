@@ -167,6 +167,8 @@ func run(args []string, stdout, stderr *os.File) int {
 		return cmdEvidenceKey(cfg, rest, stdout, stderr)
 	case "sudo-password-hosts":
 		return cmdSudoPasswordHosts(cfg, rest, stdout, stderr)
+	case "kensa-store-check":
+		return cmdKensaStoreCheck(rest, stdout, stderr)
 	default:
 		fmt.Fprintf(stderr, "openwatch: unknown subcommand %q\n\n", subcommand)
 		printUsage(stderr)
@@ -210,6 +212,12 @@ func cmdServe(cfg *config.Config, _ []string, stdout, stderr *os.File) int {
 		return 1
 	}
 	defer pool.Close()
+
+	// Refuse to run against a schema this binary was not built for, before
+	// anything writes to the database or contacts a host (CP bugs/OW-OW-219).
+	if code := refuseMismatchedSchema(bootCtx, pool, "serve", stderr); code != 0 {
+		return code
+	}
 
 	// Load the JWT signing key. Required for /auth/login and refresh-token
 	// rotation. There is no silent fallback to ephemeral — a binary with
@@ -1056,6 +1064,9 @@ subcommands:
   sudo-password-hosts list hosts that used a sudo password, which this release does not send (read only)
                   --timeout <d>      give up after this long (default 10s)
                   --notice           print a warning only when such hosts exist
+  kensa-store-check report whether this release would refuse the Kensa store
+                  --db <path>        the remediation store
+                  --work-dir <dir>   where the scratch copy is made
   setup         provision the database, configure, and start the service
                   --dry-run          show the plan, change nothing
                   --yes              accept defaults without prompting

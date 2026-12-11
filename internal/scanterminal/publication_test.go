@@ -428,9 +428,9 @@ func TestTerminalCanonicalEvidence(t *testing.T) {
 }
 
 // @spec system-notifications
-// @ac AC-25
+// @ac AC-26
 func TestTerminalRegressionProjectionRollback(t *testing.T) {
-	t.Run("system-notifications/AC-25", func(t *testing.T) {
+	t.Run("system-notifications/AC-26", func(t *testing.T) {
 		for _, table := range []string{"notifications", "host_backoff_state"} {
 			for _, silent := range []bool{false, true} {
 				t.Run(fmt.Sprintf("%s/silent-%t", table, silent), func(t *testing.T) {

@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Hanalyx/openwatch/internal/kensa"
 	"github.com/Hanalyx/openwatch/internal/perftest"
 )
 
@@ -152,6 +153,62 @@ func TestAPI_Health_NoAuditEmission(t *testing.T) {
 			`SELECT count(*) FROM audit_events`).Scan(&after)
 		if after != before {
 			t.Errorf("audit_events grew by %d after 10 /health calls; want 0", after-before)
+		}
+	})
+}
+
+// @ac AC-07
+// api-health/AC-07: when Kensa's remediation service did not start at boot,
+// health reports degraded readiness: still 200 (scans, reads and the UI
+// work), status "degraded", db_connected true. The anonymous body carries
+// no cause: not Kensa's text, not the store path, not even the code. With
+// nothing recorded the status stays healthy.
+func TestAPI_Health_RemediationUnavailableIsDegraded(t *testing.T) {
+	t.Run("api-health/AC-07", func(t *testing.T) {
+		url, _, srv := freshAPIServerWithHandles(t)
+		get := func() (string, []byte) {
+			t.Helper()
+			resp := doGet(t, url+"/api/v1/health")
+			defer resp.Body.Close()
+			if resp.StatusCode != http.StatusOK {
+				t.Errorf("status code = %d, want 200", resp.StatusCode)
+			}
+			raw, err := io.ReadAll(resp.Body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got struct {
+				Status      string `json:"status"`
+				DbConnected bool   `json:"db_connected"`
+				Version     string `json:"version"`
+			}
+			if err := json.Unmarshal(raw, &got); err != nil {
+				t.Fatalf("decode: %v", err)
+			}
+			if !got.DbConnected || got.Version == "" {
+				t.Errorf("db_connected = %v, version = %q; want true and non-empty", got.DbConnected, got.Version)
+			}
+			return got.Status, raw
+		}
+
+		if st, _ := get(); st != "healthy" {
+			t.Errorf("nothing recorded: status = %q, want healthy", st)
+		}
+		for _, code := range []string{kensa.KensaStoreUnavailable, kensa.EngineUnavailable} {
+			srv.WithRemediationUnavailable(code)
+			st, raw := get()
+			if st != "degraded" {
+				t.Errorf("%s: status = %q, want degraded", code, st)
+			}
+			for _, leak := range []string{code, "kensa", "remediation.db", "store", "engine"} {
+				if strings.Contains(string(raw), leak) {
+					t.Errorf("%s: the anonymous health body carries %q: %s", code, leak, raw)
+				}
+			}
+		}
+		srv.WithRemediationUnavailable("")
+		if st, _ := get(); st != "healthy" {
+			t.Errorf("cleared: status = %q, want healthy", st)
 		}
 	})
 }

@@ -165,8 +165,10 @@ func (g *GovernanceProjector) PasswordExpiring(ctx context.Context, hostID uuid.
 // for the operators who can act on it (remediation:execute → ops_lead,
 // security_admin, admin). Grouped per (host, rule). finalStatus is the
 // terminal remediation status ("failed" | "rolled_back"); action is
-// "execute" | "rollback".
-func (g *GovernanceProjector) RemediationFailed(ctx context.Context, hostID uuid.UUID, ruleID, action, finalStatus string) error {
+// "execute" | "rollback". reason, when set, follows the fixed guidance in the
+// body, cut to maxReasonRunes; it is presented, never parsed
+// (system-notifications AC-25).
+func (g *GovernanceProjector) RemediationFailed(ctx context.Context, hostID uuid.UUID, ruleID, action, finalStatus, reason string) error {
 	host := g.store.hostName(ctx, hostID)
 	h := hostID
 	lead := "Remediation failed"
@@ -177,7 +179,7 @@ func (g *GovernanceProjector) RemediationFailed(ctx context.Context, hostID uuid
 		Kind:     "remediation_failed",
 		Severity: "high",
 		Title:    fmt.Sprintf("%s: %s on %s", lead, ruleID, host),
-		Body:     "An automated fix did not complete successfully. Review the host and re-run or remediate manually.",
+		Body:     remediationFailedBody(reason),
 		HostID:   &h,
 		Link:     "/hosts/" + hostID.String(),
 		GroupKey: "remediation_failed:" + hostID.String() + ":" + ruleID,
@@ -186,6 +188,23 @@ func (g *GovernanceProjector) RemediationFailed(ctx context.Context, hostID uuid
 		return fmt.Errorf("notifyfeed: remediation failed: %w", err)
 	}
 	return nil
+}
+
+// maxReasonRunes caps the engine text a failure notification carries. The
+// request keeps the full reason; the bell only needs enough to say why.
+const maxReasonRunes = 1000
+
+// remediationFailedBody is the fixed guidance, then the reason when there is
+// one.
+func remediationFailedBody(reason string) string {
+	const guidance = "An automated fix did not complete successfully. Review the host and re-run or remediate manually."
+	if reason == "" {
+		return guidance
+	}
+	if r := []rune(reason); len(r) > maxReasonRunes {
+		reason = string(r[:maxReasonRunes]) + "..."
+	}
+	return guidance + " Reason: " + reason
 }
 
 // roleStrings adapts auth.RoleID values to the plain strings RecordForRoles

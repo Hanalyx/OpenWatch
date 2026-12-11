@@ -57,9 +57,9 @@ func TestMutationJournalRequiresAffectedRow(t *testing.T) {
 }
 
 // @spec system-notifications
-// @ac AC-26
+// @ac AC-27
 func TestMutationFeedRequiresAffectedRow(t *testing.T) {
-	t.Run("system-notifications/AC-26", func(t *testing.T) {
+	t.Run("system-notifications/AC-27", func(t *testing.T) {
 		f := newStoreFixture(t, true)
 		if _, e := f.pool.Exec(f.ctx, "INSERT INTO user_roles(user_id,role_id) SELECT requested_by,'security_admin' FROM remediation_requests WHERE id=$1", f.request); e != nil {
 			t.Fatal(e)

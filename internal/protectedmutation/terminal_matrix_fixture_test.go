@@ -230,9 +230,9 @@ func TestMutationCurrentCorpusIdentity(t *testing.T) {
 }
 
 // @spec system-notifications
-// @ac AC-26
+// @ac AC-27
 func TestMutationAtomicFeedAndLostSignalReply(t *testing.T) {
-	t.Run("system-notifications/AC-26", func(t *testing.T) {
+	t.Run("system-notifications/AC-27", func(t *testing.T) {
 		f, _, _, claim, frozen := mutationTerminalFixture(t, true)
 		result, e := f.store.Finalize(f.ctx, claim, frozen)
 		if e != nil {

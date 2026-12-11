@@ -37,7 +37,9 @@ spec:
   # AC-04, AC-25, AC-26, AC-28). AC-26 then compared /srv and the fixture's
   # service directory before and after each refusal, with checks that an
   # unexpected k.key, pub/ or mode change is reported (owner, 2026-12-05).
-  # Amended by OW-96 (2026-12-11), which puts apply and rollback on the
+  # 1.1.0 (OW-114, 2026-12-10): C-04 adds kensa_store_unavailable, a Kensa
+  # remediation store that will not open; C-05 is unchanged.
+  # 1.2.0, amended by OW-96 (2026-12-11), which puts apply and rollback on the
   # protected mutation path: until a reviewed mutation catalog is admitted,
   # :execute answers 503 remediation.unavailable and queues nothing, so no
   # process writes a signed record. AC-10 to AC-14, AC-18 and AC-19 are
@@ -49,7 +51,7 @@ spec:
   # In AC-19 the refused execute is counted against the request and against
   # the totals before it: the job of the remediation v0.8.6 ran before the
   # upgrade stays in the queue as completed (strict CI at 09f149fb).
-  version: "1.1.0"
+  version: "1.2.0"
   status: draft
   tier: 1
 
@@ -179,8 +181,10 @@ spec:
         it, but OpenWatch keeps only the plan closure, and planning signs no
         evidence. The operator's KENSA_SIGNING_KEY is restored after that
         composition. Other setup failures map to the stable codes
-        rule_corpus_unavailable and engine_unavailable; raw dependency error
-        text appears only in logs.
+        rule_corpus_unavailable, engine_unavailable and, since 1.1.0 (OW-114),
+        kensa_store_unavailable for a Kensa remediation store that will not
+        open (api-remediation AC-28); raw dependency error text appears only
+        in logs.
       type: technical
       enforcement: error
     - id: C-05

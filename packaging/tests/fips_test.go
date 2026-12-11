@@ -163,6 +163,22 @@ func TestFIPS_TLSHandshakeAndHealth(t *testing.T) {
 		genJWTKey(t, jwtKey)
 		genDEK(t, dek)
 
+		// serve refuses a database whose schema is not at the binary's
+		// newest migration (CP bugs/OW-OW-219), so boot against an owned,
+		// freshly migrated database, migrated by the FIPS binary itself.
+		dsn = freshNamedTestDB(t, dsn, "openwatch_fips_boot_test")
+		mig := exec.Command(bin, "migrate")
+		mig.Env = append(os.Environ(),
+			"OPENWATCH_DATABASE_DSN="+dsn,
+			"OPENWATCH_SERVER_TLS_CERT="+filepath.Join(certDir, "cert.pem"),
+			"OPENWATCH_SERVER_TLS_KEY="+filepath.Join(certDir, "key.pem"),
+			"OPENWATCH_IDENTITY_JWT_PRIVATE_KEY="+jwtKey,
+			"OPENWATCH_IDENTITY_CREDENTIAL_KEY_FILE="+dek,
+		)
+		if out, err := mig.CombinedOutput(); err != nil {
+			t.Fatalf("migrate: %v: %s", err, out)
+		}
+
 		port := pickFreePortStr(t)
 		// Launch the FIPS binary with an env-driven config. --listen is a
 		// global flag and must precede the subcommand.

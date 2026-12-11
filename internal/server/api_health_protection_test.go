@@ -12,9 +12,9 @@ import (
 )
 
 // @spec api-health
-// @ac AC-07
+// @ac AC-08
 func TestAPIHealthRequiresProtectionProcess(t *testing.T) {
-	t.Run("api-health/AC-07", func(t *testing.T) {
+	t.Run("api-health/AC-08", func(t *testing.T) {
 		_, pool, ready := freshAPIServerWithHandles(t)
 		missing := New(ready.cfg, pool)
 		recorder := httptest.NewRecorder()
@@ -26,9 +26,9 @@ func TestAPIHealthRequiresProtectionProcess(t *testing.T) {
 }
 
 // @spec api-health
-// @ac AC-07
+// @ac AC-08
 func TestAPIHealthProtectionStates(t *testing.T) {
-	t.Run("api-health/AC-07", func(t *testing.T) {
+	t.Run("api-health/AC-08", func(t *testing.T) {
 		_, pool, base := freshAPIServerWithHandles(t)
 		wrapper, err := secretkey.Active()
 		if err != nil {

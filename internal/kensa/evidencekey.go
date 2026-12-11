@@ -62,12 +62,20 @@ const (
 	// Other setup failures (C-04). Raw dependency errors go to logs only.
 	RuleCorpusUnavailable = "rule_corpus_unavailable"
 	EngineUnavailable     = "engine_unavailable"
+	// Kensa's remediation store (its transaction log and rollback
+	// pre-state) would not open. Its own code, because the operator's fix
+	// is the store, not the engine (OW-114, api-remediation AC-28).
+	KensaStoreUnavailable = "kensa_store_unavailable"
 )
 
 // Stable messages for the other setup failures.
 const (
 	RuleCorpusUnavailableMessage = "the Kensa rule corpus is not loaded on this server"
 	EngineUnavailableMessage     = "the Kensa remediation engine could not start on this server"
+	// Fixed text: Kensa's own error can name host paths and internals, so
+	// it goes to the boot log only (UnavailableDetail), never here.
+	KensaStoreUnavailableMessage = "the Kensa remediation store could not be opened on this server; " +
+		"see docs/runbooks/KENSA_REMEDIATION_STORE.md"
 )
 
 // ErrNoEvidenceKey is matched by errors.Is for EvidenceKeyNotConfigured.
@@ -129,6 +137,43 @@ func (e *EvidenceKeyError) Message() string {
 	}
 	return "the Kensa evidence signing key cannot be used"
 }
+
+// UnavailableNotice is the fixed text for a refusal code, for the
+// remediation-failure notification (api-remediation AC-27). Every
+// remediation:execute holder reads that notification, so it names no server
+// path, key ID or directory; Message, with those, stays on the request's
+// review note and the job's last_error for the operator who fixes it.
+func UnavailableNotice(code string) string {
+	switch code {
+	case EvidenceKeyNotConfigured:
+		return "no Kensa evidence signing key is configured"
+	case EvidenceKeyMissing:
+		return "the Kensa evidence signing key does not exist"
+	case EvidenceKeyUnreadable:
+		return "the Kensa evidence signing key cannot be read"
+	case EvidenceKeyInsecureMode:
+		return "the Kensa evidence signing key is not a private key file with mode 0600"
+	case EvidenceKeyInvalid:
+		return "the Kensa evidence signing key is not an Ed25519 private key"
+	case EvidencePublicKeyMissing:
+		return "the public key for the Kensa evidence signing key is not kept"
+	case EvidencePublicKeyInvalid:
+		return "the kept public key does not match the Kensa evidence signing key"
+	case EvidenceKeyUnsupportedPath:
+		return "a Kensa evidence key path contains a control character"
+	case RuleCorpusUnavailable:
+		return RuleCorpusUnavailableMessage
+	case EngineUnavailable:
+		return EngineUnavailableMessage
+	case KensaStoreUnavailable:
+		return KensaStoreUnavailableMessage
+	}
+	return unavailableNoticeFallback
+}
+
+// unavailableNoticeFallback is the notice for a code UnavailableNotice does
+// not name.
+const unavailableNoticeFallback = "remediation is unavailable on this server"
 
 func (e *EvidenceKeyError) Error() string {
 	if e.Detail == "" || e.Detail == detailSymlink {

@@ -10,9 +10,9 @@ import (
 )
 
 // @spec system-notifications
-// @ac AC-25
+// @ac AC-26
 func TestScanFeedAtomicTerminal(t *testing.T) {
-	t.Run("system-notifications/AC-25", func(t *testing.T) {
+	t.Run("system-notifications/AC-26", func(t *testing.T) {
 		pool := dbtest.FreshPool(t)
 		user := seedUser(t, pool, "terminal-recipient")
 		host := seedHost(t, pool, user, "terminal-host", "Terminal Host")

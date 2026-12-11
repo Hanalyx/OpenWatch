@@ -121,6 +121,10 @@ type handlers struct {
 	// api-remediation.
 	remediationPlan kensa.PlanFunc
 	readCoordinator *kensa.ReadCoordinator
+	// remediationUnavailable is the stable code for why Kensa's remediation
+	// service did not start at boot, or "". Set once before serving; read by
+	// GetHealth. Spec api-health AC-07.
+	remediationUnavailable string
 
 	// Host group service (sites + OS categories). Set via
 	// (*Server).WithGroups; nil makes the group endpoints 503.
@@ -215,8 +219,16 @@ func (h *handlers) GetHealth(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Degraded, not 503: scans, reads and the UI still work, so the service
+	// stays in rotation, but a probe can see that remediation cannot run. The
+	// cause stays in the boot log; this body is anonymous. Spec api-health
+	// AC-07.
+	status := api.HealthResponseStatusHealthy
+	if h.remediationUnavailable != "" {
+		status = api.HealthResponseStatusDegraded
+	}
 	writeJSON(w, http.StatusOK, api.HealthResponse{
-		Status:      "healthy",
+		Status:      status,
 		DbConnected: true,
 		Version:     version.Version,
 	})
