@@ -49,7 +49,7 @@ func prepareNative(o *Operation) error {
 	}
 	// This per-operation service has only an owned factory. It has no default
 	// SSH fallback and no disabled deadman, progress factory or agent option.
-	s.service, e = pkgkensa.DefaultWithTransportFactory(s.work, s.owner.deps.NativeStorePath, &mutationFactory{o})
+	s.service, e = pkgkensa.DefaultWithTransportFactory(s.work, s.owner.deps.NativeStorePath, s.owner.nativeFactory(o))
 	if e != nil {
 		return e
 	}

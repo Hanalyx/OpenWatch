@@ -31,6 +31,17 @@ type MutationDependencies struct {
 	RulesDir, NativeStorePath string
 	Variables                 func(context.Context) (map[string]string, error)
 	Ceiling                   time.Duration
+	Signing                   Signing
+}
+
+// Signing is how each protected operation composes its Kensa engine with the
+// evidence signing key checked at startup (system-kensa-evidence-key C-03).
+type Signing struct {
+	// Compose runs one engine composition so that Kensa loads only the checked
+	// key, and returns the ID of the key Kensa loaded.
+	Compose func(compose func() error) (keyID string, err error)
+	// KeyID is the key reported at startup. Compose must return it.
+	KeyID string
 }
 type coordinatorState struct {
 	deps            MutationDependencies
@@ -43,6 +54,7 @@ type coordinatorState struct {
 	selectCommand   func(bool, []byte) (owssh.ManifestSelection, owssh.ExecutionLimits, error)
 	configureClient func(*owssh.ProtectedClient) error
 	run             func(context.Context, *Operation) (*mutationresult.ApplyResult, *mutationresult.RollbackResult, error)
+	nativeFactory   func(*Operation) kensaapi.TransportFactory
 }
 type Coordinator struct{ state *coordinatorState }
 type operationState struct {
@@ -122,6 +134,7 @@ func NewCoordinator(ctx context.Context, d MutationDependencies) (*Coordinator, 
 	state.prepare = prepareNative
 	state.selectVariant = selectNativeVariant
 	state.selectCommand = selectMutationCommand
+	state.nativeFactory = func(o *Operation) kensaapi.TransportFactory { return &mutationFactory{o} }
 	return &Coordinator{state}, nil
 }
 
