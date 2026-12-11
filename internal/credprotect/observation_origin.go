@@ -108,14 +108,15 @@ type ObservationProvenance struct {
 	CapturedAt         time.Time `json:"captured_at"`
 }
 
-// Equal reports whether p and q name the same origin. It compares each field,
-// and the capture time by instant: a time.Time's == also compares its
-// Location, which a JSON copy changes when the process runs in UTC.
+// Equal reports whether p and q name the same origin: every field equal, and
+// the capture times the same instant. Both capture times are normalized to
+// UTC first, which drops the Location a JSON copy changes when the process
+// runs in UTC and any monotonic reading, so struct == is then exact and
+// covers every field, including one added later.
 func (p ObservationProvenance) Equal(q ObservationProvenance) bool {
-	return p.OperationID == q.OperationID && p.HostID == q.HostID && p.CredentialID == q.CredentialID &&
-		p.HostRevision == q.HostRevision && p.CredentialRevision == q.CredentialRevision &&
-		p.Hostname == q.Hostname && p.Endpoint == q.Endpoint && p.Port == q.Port && p.Username == q.Username &&
-		p.Generation == q.Generation && p.CapturedAt.Equal(q.CapturedAt)
+	p.CapturedAt = p.CapturedAt.UTC()
+	q.CapturedAt = q.CapturedAt.UTC()
+	return p == q
 }
 
 // UnmarshalJSON decodes the capture time in UTC, the form capture builds, so

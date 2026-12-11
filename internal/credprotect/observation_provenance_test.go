@@ -27,28 +27,32 @@ func TestObservationProvenanceComparesInstants(t *testing.T) {
 			if !a.Equal(b) || !b.Equal(a) {
 				t.Fatal("the same provenance with its capture time in another location is not equal")
 			}
-			changes := map[string]func(*ObservationProvenance){
-				"OperationID":        func(p *ObservationProvenance) { p.OperationID = uuid.New() },
-				"HostID":             func(p *ObservationProvenance) { p.HostID = uuid.New() },
-				"CredentialID":       func(p *ObservationProvenance) { p.CredentialID = uuid.New() },
-				"HostRevision":       func(p *ObservationProvenance) { p.HostRevision++ },
-				"CredentialRevision": func(p *ObservationProvenance) { p.CredentialRevision++ },
-				"Hostname":           func(p *ObservationProvenance) { p.Hostname = "host-b" },
-				"Endpoint":           func(p *ObservationProvenance) { p.Endpoint = "192.0.2.11" },
-				"Port":               func(p *ObservationProvenance) { p.Port++ },
-				"Username":           func(p *ObservationProvenance) { p.Username = "other" },
-				"Generation":         func(p *ObservationProvenance) { p.Generation++ },
-				"CapturedAt":         func(p *ObservationProvenance) { p.CapturedAt = p.CapturedAt.Add(time.Nanosecond) },
-			}
-			if n := reflect.TypeOf(ObservationProvenance{}).NumField(); n != len(changes) {
-				t.Fatalf("ObservationProvenance has %d fields and this test changes %d; cover the new field", n, len(changes))
-			}
-			for name, change := range changes {
+			// Every field, found by reflection, changed alone. A field added to
+			// ObservationProvenance is covered without editing this test, and
+			// one of a type this test cannot change fails it until it can.
+			v := reflect.ValueOf(&a).Elem()
+			for i := 0; i < v.NumField(); i++ {
+				name := v.Type().Field(i).Name
 				c := a
-				change(&c)
+				changeField(t, name, reflect.ValueOf(&c).Elem().Field(i))
 				if a.Equal(c) || c.Equal(a) {
-					t.Errorf("a provenance differing in %s is equal", name)
+					t.Errorf("a provenance differing only in %s is equal", name)
 				}
+			}
+			// A capture time carrying a monotonic reading equals its JSON copy,
+			// which has none.
+			now := a
+			now.CapturedAt = time.Now()
+			raw, e := json.Marshal(now)
+			if e != nil {
+				t.Fatal(e)
+			}
+			var copied ObservationProvenance
+			if e = json.Unmarshal(raw, &copied); e != nil {
+				t.Fatal(e)
+			}
+			if !now.Equal(copied) || !copied.Equal(now) {
+				t.Error("a provenance is not equal to its JSON copy when its capture time has a monotonic reading")
 			}
 		})
 		t.Run("json_decodes_utc", func(t *testing.T) {
@@ -98,4 +102,30 @@ func TestObservationProvenanceComparesInstants(t *testing.T) {
 			}
 		})
 	})
+}
+
+// changeField sets f to a different value of its type.
+func changeField(t *testing.T, name string, f reflect.Value) {
+	t.Helper()
+	if f.Type() == reflect.TypeOf(time.Time{}) {
+		f.Set(reflect.ValueOf(f.Interface().(time.Time).Add(time.Nanosecond)))
+		return
+	}
+	switch f.Kind() {
+	case reflect.Array:
+		if f.Len() == 0 || f.Index(0).Kind() != reflect.Uint8 {
+			t.Fatalf("field %s: cannot change an array of %s; extend changeField", name, f.Type().Elem())
+		}
+		f.Index(0).SetUint(f.Index(0).Uint() ^ 0xff)
+	case reflect.String:
+		f.SetString(f.String() + "-changed")
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+		f.SetInt(f.Int() + 1)
+	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
+		f.SetUint(f.Uint() + 1)
+	case reflect.Bool:
+		f.SetBool(!f.Bool())
+	default:
+		t.Fatalf("field %s: cannot change a %s; extend changeField", name, f.Type())
+	}
 }
