@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"io"
+	"path"
 	"regexp"
+	"strings"
 	"testing"
 
 	"github.com/Hanalyx/openwatch/internal/credprotect"
@@ -25,6 +27,7 @@ func TestCachedSudoRefusalReasons(t *testing.T) {
 			name     string
 			shell    bool
 			password bool
+			argv     []string // direct form's input, executable and args; default the fixture's cat
 			reply    reply
 			want     error // nil: neither sudo sentinel
 		}{
@@ -39,6 +42,13 @@ func TestCachedSudoRefusalReasons(t *testing.T) {
 			{name: "shell other exit status", shell: true, reply: reply{stderr: required, exit: 2}},
 			{name: "direct command failed", reply: reply{stderr: "iptables: permission denied\n", exit: 1}},
 			{name: "password mode", shell: true, password: true, reply: reply{stderr: required, exit: 1}},
+			// /usr/bin/true cannot exit 1 itself, so there exit 1 is sudo's refusal in any locale.
+			{name: "direct true probe silent refusal", argv: []string{"/usr/bin/true"}, reply: reply{exit: 1}, want: ErrSudoRefused},
+			{name: "direct true probe other locale", argv: []string{"/usr/bin/true"}, reply: reply{stderr: "sudo: se requiere una contraseña\n", exit: 1}, want: ErrSudoRefused},
+			{name: "direct true probe password required", argv: []string{"/usr/bin/true"}, reply: reply{stderr: required, exit: 1}, want: ErrSudoPasswordRequired},
+			{name: "direct true probe other exit status", argv: []string{"/usr/bin/true"}, reply: reply{exit: 2}},
+			{name: "direct nft failed without the text", argv: []string{"/usr/sbin/nft", "list", "ruleset"}, reply: reply{stderr: "nft: permission denied\n", exit: 1}},
+			{name: "direct true with an argument", argv: []string{"/usr/bin/true", "x"}, reply: reply{exit: 1}},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				s, f, p, e := invocationSessionFixture(t, func(remote gossh.Session) {
@@ -54,6 +64,11 @@ func TestCachedSudoRefusalReasons(t *testing.T) {
 				})
 				if tc.shell {
 					e.form, e.executable, e.script, e.args, e.exit = "shell", "", "exit 1", nil, "negative_as_data"
+					s.catalog = catalogFixture(t, e)
+				}
+				if tc.argv != nil {
+					e.input = strings.Join(append([]string{path.Base(tc.argv[0])}, tc.argv[1:]...), " ")
+					e.executable, e.args, e.modes = tc.argv[0], tc.argv[1:], []CommandMode{CommandCached}
 					s.catalog = catalogFixture(t, e)
 				}
 				mode, auth := CommandCached, credprotect.PreparedAuthentication{}
@@ -130,17 +145,22 @@ func TestCachedSudoRefusalBoundaries(t *testing.T) {
 		for _, tc := range []struct {
 			name string
 			x    *sudoExchange
+			only bool // the command cannot exit 1 itself
 			want error
 		}{
-			{"shell refused with text", exchange(true, 1, marker, "sudo: a password is required\n"), ErrSudoPasswordRequired},
-			{"shell refused silently", exchange(true, 1, marker, ""), ErrSudoRefused},
-			{"direct refused with text", exchange(true, 1, "", "sudo: a password is required\n"), ErrSudoPasswordRequired},
-			{"started then failed", exchange(true, 1, marker, marker+"sudo: a password is required\n"), nil},
-			{"exit 1 but incomplete", exchange(false, 1, marker, "sudo: a password is required\n"), nil},
-			{"exit 2", exchange(true, 2, marker, "sudo: a password is required\n"), nil},
-			{"direct without text", exchange(true, 1, "", "denied\n"), nil},
+			{"shell refused with text", exchange(true, 1, marker, "sudo: a password is required\n"), false, ErrSudoPasswordRequired},
+			{"shell refused silently", exchange(true, 1, marker, ""), false, ErrSudoRefused},
+			{"direct refused with text", exchange(true, 1, "", "sudo: a password is required\n"), false, ErrSudoPasswordRequired},
+			{"started then failed", exchange(true, 1, marker, marker+"sudo: a password is required\n"), false, nil},
+			{"exit 1 but incomplete", exchange(false, 1, marker, "sudo: a password is required\n"), false, nil},
+			{"exit 2", exchange(true, 2, marker, "sudo: a password is required\n"), false, nil},
+			{"direct without text", exchange(true, 1, "", "denied\n"), false, nil},
+			{"true probe without text", exchange(true, 1, "", ""), true, ErrSudoRefused},
+			{"true probe with text", exchange(true, 1, "", "sudo: a password is required\n"), true, ErrSudoPasswordRequired},
+			{"true probe incomplete", exchange(false, 1, "", ""), true, nil},
+			{"true probe exit 2", exchange(true, 2, "", ""), true, nil},
 		} {
-			if got := cachedSudoRefusal(tc.x); got != tc.want {
+			if got := cachedSudoRefusal(tc.x, tc.only); got != tc.want {
 				t.Errorf("%s: got %v want %v", tc.name, got, tc.want)
 			}
 		}

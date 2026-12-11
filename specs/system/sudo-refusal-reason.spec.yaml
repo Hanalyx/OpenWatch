@@ -42,7 +42,7 @@ spec:
 
   constraints:
     - id: C-01
-      description: "A cached sudo exchange that completes with exit status 1 and no command-start marker is sudo refusing before the command ran. If stderr contains sudo's 'a password is required' (case-insensitive), the error carries ErrSudoPasswordRequired and the owned reason is sudo_password_required. Otherwise, when the invocation's shell form expected a marker, the error carries ErrSudoRefused and the reason is sudo_refused. Both stay joined with ErrExecutionNotEstablished, so every existing not-established handling is unchanged. Everything else keeps execution_not_established: a started command (marker present), an incomplete exchange, another exit status, password mode, and a direct-form exit 1 without the text, since without a marker the command's own exit 1 cannot be told from sudo's. The text matcher is the one in internal/intelligence/probe, shared rather than copied."
+      description: "A cached sudo exchange that completes with exit status 1 and no command-start marker is sudo refusing before the command ran. If stderr contains sudo's 'a password is required' (case-insensitive), the error carries ErrSudoPasswordRequired and the owned reason is sudo_password_required. Otherwise, when the invocation's shell form expected a marker, or the direct command is /usr/bin/true with no arguments (the liveness privilege probe, which cannot exit 1 itself), the error carries ErrSudoRefused and the reason is sudo_refused. Both stay joined with ErrExecutionNotEstablished, so every existing not-established handling is unchanged. Everything else keeps execution_not_established: a started command (marker present), an incomplete exchange, another exit status, password mode, and any other direct-form exit 1 without the text (such as nft), since without a marker the command's own exit 1 cannot be told from sudo's. The text matcher is the one in internal/intelligence/probe, shared rather than copied."
       type: technical
       enforcement: error
     - id: C-02
@@ -56,12 +56,12 @@ spec:
 
   acceptance_criteria:
     - id: AC-01
-      description: "Over a test SSH server, a cached shell-form exchange that exits 1 without the marker and prints 'sudo: a password is required' (any case) returns ErrSudoPasswordRequired joined with ErrExecutionNotEstablished, and the owned client's failure reason is sudo_password_required. The same exchange printing another message, or nothing, returns ErrSudoRefused and sudo_refused. A direct-form exit 1 with the text gives sudo_password_required. Controls carry neither sentinel: the marker present with exit 1 is an established answer, a dropped channel, exit status 2, a direct-form exit 1 without the text, and password mode. No error text contains the host's stderr."
+      description: "Over a test SSH server, a cached shell-form exchange that exits 1 without the marker and prints 'sudo: a password is required' (any case) returns ErrSudoPasswordRequired joined with ErrExecutionNotEstablished, and the owned client's failure reason is sudo_password_required. The same exchange printing another message, or nothing, returns ErrSudoRefused and sudo_refused. A direct-form exit 1 with the text gives sudo_password_required. A direct /usr/bin/true with no arguments that exits 1 without the text, silent or in another language, gives sudo_refused. Controls carry neither sentinel: the marker present with exit 1 is an established answer, a dropped channel, exit status 2, a direct nft or cat exit 1 without the text, a direct /usr/bin/true with an argument or with exit 2, and password mode. No error text contains the host's stderr."
       priority: critical
       references_constraints: [C-01, C-02]
       inputs:
         test: internal/ssh/sudo_refusal_test.go TestCachedSudoRefusalReasons
-        boundary_test: "internal/ssh/sudo_refusal_test.go TestCachedSudoRefusalBoundaries calls cachedSudoRefusal on built exchanges: complete exit 1 with the text (shell and direct), shell silent, marker then the text, exit 1 incomplete, exit 2, direct without the text"
+        boundary_test: "internal/ssh/sudo_refusal_test.go TestCachedSudoRefusalBoundaries calls cachedSudoRefusal on built exchanges: complete exit 1 with the text (shell and direct), shell silent, marker then the text, exit 1 incomplete, exit 2, direct without the text, and with the command marked as unable to exit 1: true probe silent (ErrSudoRefused), with the text, incomplete and exit 2"
         server: gliderlabs test SSH server; SudoCommandSession.Run, then ProtectedClient.RunSudo in cached mode
         shell_form: catalog entry form shell, script "exit 1", exit negative_as_data
         cases:
@@ -74,6 +74,12 @@ spec:
           shell_incomplete_exchange: {stderr: "sudo: a password is required\n", channel: closed without exit status}
           shell_other_exit_status: {stderr: "sudo: a password is required\n", exit: 2}
           direct_command_failed: {form: direct, stderr: "iptables: permission denied\n", exit: 1}
+          direct_true_probe_silent_refusal: {form: direct, argv: [/usr/bin/true], stderr: "", exit: 1}
+          direct_true_probe_other_locale: {form: direct, argv: [/usr/bin/true], stderr: "sudo: se requiere una contraseña\n", exit: 1}
+          direct_true_probe_password_required: {form: direct, argv: [/usr/bin/true], stderr: "sudo: a password is required\n", exit: 1}
+          direct_true_probe_other_exit_status: {form: direct, argv: [/usr/bin/true], exit: 2}
+          direct_nft_failed_without_the_text: {form: direct, argv: [/usr/sbin/nft, list, ruleset], stderr: "nft: permission denied\n", exit: 1}
+          direct_true_with_an_argument: {form: direct, argv: [/usr/bin/true, x], exit: 1}
           password_mode: {mode: password, stderr: "sudo: a password is required\n", exit: 1}
       expected_output:
         shell_password_required: {sentinel: ErrSudoPasswordRequired, joined_with: ErrExecutionNotEstablished, owned_reason: sudo_password_required}
@@ -85,8 +91,14 @@ spec:
         shell_incomplete_exchange: {sentinel: none}
         shell_other_exit_status: {sentinel: none, owned_reason: execution_not_established}
         direct_command_failed: {sentinel: none, owned_reason: execution_not_established}
+        direct_true_probe_silent_refusal: {sentinel: ErrSudoRefused, joined_with: ErrExecutionNotEstablished, owned_reason: sudo_refused}
+        direct_true_probe_other_locale: {sentinel: ErrSudoRefused, owned_reason: sudo_refused}
+        direct_true_probe_password_required: {sentinel: ErrSudoPasswordRequired, owned_reason: sudo_password_required}
+        direct_true_probe_other_exit_status: {sentinel: none, owned_reason: execution_not_established}
+        direct_nft_failed_without_the_text: {sentinel: none, owned_reason: execution_not_established}
+        direct_true_with_an_argument: {sentinel: none, owned_reason: execution_not_established}
         password_mode: {sentinel: none}
-        boundary: {shell_text: ErrSudoPasswordRequired, shell_silent: ErrSudoRefused, direct_text: ErrSudoPasswordRequired, started: nil, incomplete: nil, exit_2: nil, direct_without_text: nil}
+        boundary: {shell_text: ErrSudoPasswordRequired, shell_silent: ErrSudoRefused, direct_text: ErrSudoPasswordRequired, started: nil, incomplete: nil, exit_2: nil, direct_without_text: nil, true_probe_without_text: ErrSudoRefused, true_probe_with_text: ErrSudoPasswordRequired, true_probe_incomplete: nil, true_probe_exit_2: nil}
         every_case_error_text_matches: "none of: password is required, contraseña, permission denied"
     - id: AC-02
       description: "protectedread.Reason maps an error joining ErrExecutionNotEstablished with ErrSudoPasswordRequired to sudo_password_required and with ErrSudoRefused to sudo_refused; plain ErrExecutionNotEstablished stays execution_not_established, and an AttemptFailure keeps its own reason."
@@ -156,7 +168,7 @@ spec:
         real_password_required_body_excludes: a password is required
         plain_not_established: {status: 502, reason: execution_not_established, body_mentions_sudo: false}
     - id: AC-06
-      description: "Through the shared protected read, the liveness privilege probe, a collector shadow read and a discovery nft read that sudo refuses with 'sudo: a password is required' each report not evaluated with reason sudo_password_required, the reason those consumers store per field. The same direct-form refusal with other text keeps execution_not_established. No password reaches sudo and the error text carries no host stderr."
+      description: "Through the shared protected read, the liveness privilege probe, a collector shadow read and a discovery nft read that sudo refuses with 'sudo: a password is required' each report not evaluated with reason sudo_password_required, the reason those consumers store per field. With other text, the liveness probe (/usr/bin/true, which cannot exit 1 itself) reports sudo_refused, while the collector and discovery reads keep execution_not_established, since their commands can exit 1 themselves. No password reaches sudo and the error text carries no host stderr."
       priority: critical
       references_constraints: [C-01, C-02]
       inputs:
@@ -166,7 +178,8 @@ spec:
         stderr: ["sudo: a password is required\n", "nft: permission denied\n"]
       expected_output:
         password_required: {evaluation: not_evaluated, observed_reason: sudo_password_required, Reason_of_error: sudo_password_required}
-        other_text: {evaluation: not_evaluated, observed_reason: execution_not_established}
+        other_text_liveness: {evaluation: not_evaluated, observed_reason: sudo_refused, Reason_of_error: sudo_refused}
+        other_text_collector_and_discovery: {evaluation: not_evaluated, observed_reason: execution_not_established}
         error_is_ErrExecutionNotEstablished: true
         stdin_bytes: 0
         error_text_contains_stderr: false

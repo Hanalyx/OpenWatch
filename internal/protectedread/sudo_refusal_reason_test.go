@@ -29,10 +29,15 @@ func TestReadNamesCachedSudoRefusal(t *testing.T) {
 			{"collector", pr.Collector, credprotect.ObservationCollector, pr.Shadow},
 			{"discovery", pr.Discovery, credprotect.ObservationDiscovery, pr.NFTRules},
 		} {
+			// Direct form has no marker: without the text, exit 1 may be the
+			// command's own, except /usr/bin/true's, which cannot exit 1.
+			withoutText := "execution_not_established"
+			if c.command == pr.PrivilegeTrue {
+				withoutText = "sudo_refused"
+			}
 			for _, reply := range []struct{ stderr, want string }{
 				{"sudo: a password is required\n", "sudo_password_required"},
-				// Direct form has no marker: without the text, exit 1 may be the command's own.
-				{"nft: permission denied\n", "execution_not_established"},
+				{"nft: permission denied\n", withoutText},
 			} {
 				t.Run(c.name+"/"+reply.want, func(t *testing.T) {
 					f := newReadFixture(t, 1, "1001\n", "ops", func(cmd string) (string, int) {

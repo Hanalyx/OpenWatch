@@ -44,10 +44,11 @@ Where the reasons appear:
 Nothing runs unprivileged in place of a privileged command, and no password
 reaches `sudo`.
 
-Some privileged reads cannot tell sudo's refusal apart from the command's
-own failure unless sudo's message is in English. On such a host those reads
-show `execution_not_established` instead. Scans and remediation always show
-one of the two reasons above.
+The privileged facts that the collector and discovery read cannot tell
+sudo's refusal apart from the command's own failure unless sudo's message is
+in English. On such a host those facts show `execution_not_established`
+instead. Scans, remediation and the connection check's privilege layer
+always show one of the two reasons above.
 
 ## Find the affected hosts
 
