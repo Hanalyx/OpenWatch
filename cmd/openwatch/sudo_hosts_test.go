@@ -96,7 +96,7 @@ func TestSudoPasswordHostsLists(t *testing.T) {
 		if code != 0 || errs != "" {
 			t.Fatalf("exit %d stderr %q", code, errs)
 		}
-		recorded, failed, ok := strings.Cut(out, "Hosts whose latest scan failed because sudo needs a password:")
+		recorded, failed, ok := strings.Cut(out, sudoHostsFailedHeading)
 		if !ok || !strings.HasPrefix(recorded, "Hosts that may be affected") {
 			t.Fatalf("sections missing:\n%s", out)
 		}
@@ -162,7 +162,7 @@ func TestSudoPasswordHostsEmptyAndUnmigrated(t *testing.T) {
 			t.Fatal(err)
 		}
 		code, out, errs = runSudoHosts(t, dsn)
-		_, failed, _ := strings.Cut(out, "because sudo needs a password:")
+		_, failed, _ := strings.Cut(out, sudoHostsFailedHeading)
 		if code != 0 || errs != "" || !strings.Contains(failed, "Not available yet") || strings.Contains(failed, "none") {
 			t.Fatalf("unmigrated: exit %d %q %q", code, out, errs)
 		}
@@ -239,3 +239,7 @@ func TestSudoPasswordHostsFailsClosedAndBounded(t *testing.T) {
 		}
 	})
 }
+
+// sudoHostsFailedHeading is section (b)'s exact heading. It names both
+// reasons it lists: sudo_password_required and sudo_refused.
+const sudoHostsFailedHeading = "Hosts whose latest scan failed because sudo refused OpenWatch's account without a password:"

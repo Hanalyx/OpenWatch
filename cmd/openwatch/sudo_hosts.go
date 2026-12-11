@@ -199,7 +199,7 @@ func writeSudoHostsReport(w io.Writer, r sudoHostsReport) {
 	writeSudoHostLines(w, r.recorded, false)
 	fmt.Fprintln(w, sudoHostsCaveat)
 	fmt.Fprintln(w)
-	fmt.Fprintln(w, "Hosts whose latest scan failed because sudo needs a password:")
+	fmt.Fprintln(w, "Hosts whose latest scan failed because sudo refused OpenWatch's account without a password:")
 	if !r.migrated {
 		fmt.Fprintln(w, "  Not available yet: the database is not migrated to this release, the first to record this reason. Run this command again after the upgrade.")
 		return

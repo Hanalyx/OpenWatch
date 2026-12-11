@@ -68,10 +68,10 @@ times, never a credential. It has two sections:
   that also works on a host that was later given passwordless sudo. A host
   that is not listed did not use a password the last time OpenWatch reached
   root on it.
-- **Hosts whose latest scan failed because sudo needs a password.** Before
-  the upgrade, this section says it is not available yet: only this release
-  records the reason. Run the command again after the upgrade and the first
-  scan cycle.
+- **Hosts whose latest scan failed because sudo refused OpenWatch's account
+  without a password.** Before the upgrade, this section says it is not
+  available yet: only this release records the reason. Run the command again
+  after the upgrade and the first scan cycle.
 
 The package upgrade runs the same command and prints a warning that names
 the hosts in the first section. If it cannot reach the database in time, it

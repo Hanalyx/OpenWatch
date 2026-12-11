@@ -70,6 +70,7 @@ spec:
         stderr: empty
         section_a_lines: ["  alpha  192.0.2.10  recorded 2026-11-30T12:00:00Z", "  fox?[31mtrot  192.0.2.15  recorded ..."]
         section_a_text_contains: [already given passwordless sudo, sudo -n true]
+        section_b_heading: "Hosts whose latest scan failed because sudo refused OpenWatch's account without a password:"
         section_b_lines: ["  alpha  192.0.2.10  sudo_password_required  <time>", "  bravo  192.0.2.11  sudo_refused  <time>"]
         never_listed: [charlie, delta, echo in (b), ESC byte]
         output_excludes: [the DSN, the password, "the database host and port"]
