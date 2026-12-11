@@ -4,7 +4,7 @@ spec:
   # 1.15.0 (OW-96, merged with main 566c6580): main's AC-25 to AC-28
   # (OW-114, 1.11.0) sit before OW-96's AC-29 to AC-38, which were numbered
   # after them. AC-28 is restated for the protected path, which composes its
-  # engine per operation.
+  # engine per operation, and AC-25 gains its protected-path case.
   version: "1.15.0"
   status: approved
   tier: 1
@@ -1009,7 +1009,14 @@ spec:
         mapExecTxns), RecordExecution and finishExecute: the request ends
         partially_applied with that reason as its review note, exactly one
         remediation-failure notification is raised, no rule is flipped, and no
-        reversible transaction is offered for rollback.
+        reversible transaction is offered for rollback. Restated in 1.15.0
+        (OW-96): the same holds on the protected terminal path. The native
+        conversion, MutationOutcome and chooseDecision give
+        partially_applied with disposition failed, no rollback and no
+        projection; Finalize journals partially_applied, raises one failure
+        notification, and RecordMutationWith writes the same reason as the
+        review note. The same error with HostUnchanged=true is failed and
+        keeps the protected path's general note.
       priority: critical
       references_constraints: [C-09]
       inputs:
@@ -1033,6 +1040,10 @@ spec:
             executor: Kensa remediate stubbed to return kensa.NewRemediationRunResult over one kensaapi.TransactionResult with Status errored, HostUnchanged false, no steps and Error $kensa_text
             governance_notifier: a recorder of RemediationFailed calls
             expected_reason: "$inspect_copy Kensa reported: $kensa_text"
+          protected:
+            function: protectedmutation envelopeApply, MutationOutcome, chooseDecision and Store.Finalize, with one security_admin recipient
+            transaction: {status: errored, host_unchanged: false, error: "sign evidence envelope: signing key unavailable after apply"}
+            control: {status: errored, host_unchanged: true, the same error}
       expected_output:
         recognized: true
         request_status: partially_applied
@@ -1048,6 +1059,16 @@ spec:
           host_rule_state_row_for_rule: absent
           first_reversible_txn: none
           job_status: completed
+        protected:
+          request_status: partially_applied
+          disposition: failed
+          queue_status: failed
+          project_current: false
+          phase_result: partially_applied
+          failure_notifications: 1
+          rule_current_status: fail
+          review_note: "$inspect_copy Kensa reported: sign evidence envelope: signing key unavailable after apply"
+          control: {request_status: failed, phase_result: skipped, failure_notifications: 1, review_note: "Remediation did not complete. Inspect the host. Host changes may have occurred."}
     - id: AC-26
       description: >
         v1.11.0 - a success that carries an Error is still a success. Kensa

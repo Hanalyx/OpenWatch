@@ -67,6 +67,29 @@ func MutationOutcome(ctx context.Context, execution mutationresult.ExecutionReco
 	return final
 }
 
+// unconfirmedApplyNote is the review note of an apply whose engine reported
+// an errored transaction without proving the host unchanged: the instruction
+// to inspect the host, then Kensa's text, as rollUpOutcome gives it
+// (api-remediation AC-25). ok is false for any other result.
+func unconfirmedApplyNote(ctx context.Context, execution mutationresult.ExecutionRecord) (string, bool) {
+	if execution.Apply == nil {
+		return "", false
+	}
+	unconfirmed := false
+	txns := make([]ExecTxn, len(execution.Apply.Transactions))
+	for i, t := range execution.Apply.Transactions {
+		txns[i] = ExecTxn{TxnID: t.TxnID, Status: t.Status, AlreadyCompliant: t.AlreadyCompliant, HostUnchanged: t.HostUnchanged, Err: t.Err}
+		if t.Status == kensaErrored && !t.HostUnchanged {
+			unconfirmed = true
+		}
+	}
+	if !unconfirmed {
+		return "", false
+	}
+	final, reason := rollUpOutcome(ctx, txns)
+	return reason, final == StatusPartiallyApplied
+}
+
 // NotStartedNote is the review note of an apply that refused before any host
 // contact: message is the stable message of the refusal code
 // (system-kensa-evidence-key C-05).
@@ -167,6 +190,11 @@ func (s *Service) RecordMutationWith(ctx context.Context, db DBTX, in MutationRe
 		note = NotStartedNote(refusal.Message)
 	case d.QueueStatus != "completed":
 		note = "Remediation did not complete. Inspect the host. Host changes may have occurred."
+		if in.Kind == mutationjob.Apply {
+			if unconfirmed, ok := unconfirmedApplyNote(ctx, in.Execution); ok {
+				note = unconfirmed
+			}
+		}
 	}
 	tag, e := db.Exec(ctx, `UPDATE remediation_requests SET status=$2,active_mutation_action_id=NULL,last_mutation_action_id=$3,protected_mutation=$4::jsonb,updated_at=$5,review_note=CASE WHEN $6<>'' THEN $6 ELSE review_note END WHERE id=$1 AND status=$7 AND (active_mutation_action_id=$3 OR ($8 AND active_mutation_action_id IS NULL))`, in.RequestID, string(d.RequestAfter), in.ActionID, summary, in.Execution.CompletedAt, note, string(d.RequestBefore), in.EntryID == uuid.Nil)
 	if e != nil {
