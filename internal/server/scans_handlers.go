@@ -304,6 +304,18 @@ func toAPIScanSummary(s scanresult.ScanSummary) api.ScanSummary {
 			reason := read.Reason
 			out.ProtectedRead.Reason = &reason
 		}
+		if read.CorpusPinned != nil {
+			pinned := *read.CorpusPinned
+			out.ProtectedRead.CorpusPinned = &pinned
+		}
+		if read.TotalCommands > 0 {
+			total := read.TotalCommands
+			out.ProtectedRead.TotalCommands = &total
+		}
+		if read.TruncatedAt > 0 {
+			truncated := read.TruncatedAt
+			out.ProtectedRead.TruncatedAt = &truncated
+		}
 	}
 	out.StartedAt = s.StartedAt
 	out.FinishedAt = s.FinishedAt

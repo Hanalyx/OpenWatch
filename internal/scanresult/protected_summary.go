@@ -12,6 +12,10 @@ type ProtectedReadSummary struct {
 	PasswordWrites int64  `json:"password_writes"`
 	Supported      int64  `json:"supported"`
 	Unsupported    int64  `json:"unsupported"`
+	// CorpusPinned is nil for a scan recorded before it was kept.
+	CorpusPinned  *bool `json:"corpus_pinned,omitempty"`
+	TotalCommands int64 `json:"total_commands,omitempty"`
+	TruncatedAt   int64 `json:"truncated_at,omitempty"`
 }
 
 func protectedReadSummary(raw []byte, status, reason string) *ProtectedReadSummary {
@@ -19,7 +23,7 @@ func protectedReadSummary(raw []byte, status, reason string) *ProtectedReadSumma
 		return nil
 	}
 	var summary ProtectedReadSummary
-	if len(raw) > 1<<20 || json.Unmarshal(raw, &summary) != nil || summary.Version != 1 || summary.Commands < 0 || summary.Attempts < 0 || summary.PasswordWrites < 0 || summary.Supported < 0 || summary.Unsupported < 0 {
+	if len(raw) > 1<<20 || json.Unmarshal(raw, &summary) != nil || summary.Version != 1 || summary.Commands < 0 || summary.Attempts < 0 || summary.PasswordWrites < 0 || summary.Supported < 0 || summary.Unsupported < 0 || summary.TotalCommands < 0 || summary.TruncatedAt < 0 || summary.TruncatedAt > summary.TotalCommands {
 		return &ProtectedReadSummary{Version: 1, Coverage: "unavailable", Reason: "unavailable"}
 	}
 	// Coverage is derived from the authoritative run, never a caller JSON field.
