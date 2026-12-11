@@ -141,6 +141,8 @@ func TestRemediationWorker_CommittedJournalColumns(t *testing.T) {
 // @ac AC-07
 // AC-07: a host-side failure (an executor error that is not a lost race for
 // the host) drives the request to failed, journals nothing and flips nothing.
+// The note does not claim the host is unchanged: the engine failed, so
+// OpenWatch cannot know how far it got.
 func TestRemediationWorker_HostSideFailureIsFailedNoFlip(t *testing.T) {
 	t.Run("api-remediation/AC-07", func(t *testing.T) {
 		h := newRemHarness(t)
@@ -160,8 +162,8 @@ func TestRemediationWorker_HostSideFailureIsFailedNoFlip(t *testing.T) {
 		if st := requestStatus(t, h.pool, reqID); st != "failed" {
 			t.Errorf("request status = %q, want failed", st)
 		}
-		if note := reviewNote(t, h.pool, reqID); note != "Remediation did not complete. No host change was committed." {
-			t.Error("review_note is not the no-change failure sentence")
+		if note := reviewNote(t, h.pool, reqID); note != "Remediation stopped after an engine failure. Host changes may have occurred." {
+			t.Errorf("review_note = %q, want the engine-failure sentence", note)
 		}
 		if n := journalCount(t, h.pool, reqID); n != 0 {
 			t.Errorf("journal rows = %d, want 0", n)

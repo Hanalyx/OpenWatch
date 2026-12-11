@@ -1,7 +1,7 @@
 spec:
   id: api-remediation
   title: Remediation governance - request/approve lifecycle, projected lift, and queued single-rule execute/rollback (OpenWatch Core, free)
-  version: "1.12.1"
+  version: "1.12.2"
   status: approved
   tier: 1
 
@@ -350,7 +350,8 @@ spec:
           host_side_failure:
             job: HMAC-signed with the worker's queue key, rule auditd-enabled
             executor: Kensa remediate stubbed to return reason kensa_error and an error
-            expected: {executor_calls: 1, request_status: failed, review_note: "Remediation did not complete. No host change was committed.", journal_rows: 0, host_rule_state_row: absent, job_status: completed}
+            expected: {executor_calls: 1, request_status: failed, review_note: "Remediation stopped after an engine failure. Host changes may have occurred.", journal_rows: 0, host_rule_state_row: absent, job_status: completed}
+            replaces: '#992 review_note "Remediation did not complete. No host change was committed.", which claims no change after an engine failure OpenWatch cannot see past'
           hmac_mismatch:
             job: signed with a different key, rule rule-z
             executor: Kensa remediate stubbed to return committed
