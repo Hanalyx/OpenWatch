@@ -1,6 +1,7 @@
 package kensa
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -234,6 +235,61 @@ func TestProtectedPreviewComposesWithoutSigningKey(t *testing.T) {
 		}
 		if got := os.Getenv(KensaSigningKeyEnv); got != gone {
 			t.Fatalf("KENSA_SIGNING_KEY = %q after the preview, want the operator's %q", got, gone)
+		}
+	})
+}
+
+// @spec api-remediation
+// @ac AC-28
+// The protected plan preview composes over an in-memory store, never Kensa's
+// remediation store, so a remediation store that will not open cannot take
+// the preview down: with OPENWATCH_KENSA_STORE_PATH naming a store that will
+// not open, the preview still returns the rule's plan, and the store is left
+// as it was, with nothing new beside it.
+func TestPlanPreviewIndependentOfRemediationStore(t *testing.T) {
+	t.Run("api-remediation/AC-28", func(t *testing.T) {
+		f := newOwnedReadHandlerFixture(t, func(s gossh.Session) {
+			command := s.RawCommand()
+			switch {
+			case strings.Contains(command, "/usr/bin/id"):
+				_, _ = io.WriteString(s, "0\n")
+			case command == "sysctl -n 'net.ipv4.ip_forward'":
+				_, _ = io.WriteString(s, "0\n")
+			case strings.HasPrefix(command, "if [ -e '/etc/sysctl.d/99-kensa_net.ipv4.ip_forward.conf'"):
+				_, _ = io.WriteString(s, "__KENSA_ABSENT__")
+			default:
+				_ = s.Exit(99)
+				return
+			}
+			_ = s.Exit(0)
+		})
+		store := filepath.Join(t.TempDir(), "remediation.db")
+		corrupt := bytes.Repeat([]byte("not a sqlite store "), 64)
+		if e := os.WriteFile(store, corrupt, 0o600); e != nil {
+			t.Fatal(e)
+		}
+		t.Setenv("OPENWATCH_KENSA_STORE_PATH", store)
+		_, preview, e := NewProductionReadFuncs(f.coordinator.state.deps)
+		if e != nil {
+			t.Fatal(e)
+		}
+		op := f.begin(t, PreviewRead)
+		plan, reason, e := preview(context.Background(), op)
+		if e != nil || reason != "" || plan == nil || plan.RuleID != "sysctl-net-ipv4-ip-forward" {
+			t.Fatalf("preview with a remediation store that will not open: plan %v reason %q err %v; want the rule's plan", plan != nil, reason, e)
+		}
+		if _, e = op.Finish(); e != nil {
+			t.Fatal(e)
+		}
+		after, e := os.ReadFile(store)
+		if e != nil {
+			t.Fatal(e)
+		}
+		if !bytes.Equal(after, corrupt) {
+			t.Errorf("the preview changed the remediation store: %d bytes, want the original %d", len(after), len(corrupt))
+		}
+		if entries, e := os.ReadDir(filepath.Dir(store)); e != nil || len(entries) != 1 {
+			t.Errorf("the remediation store's directory holds %d entries (%v), want only the store", len(entries), e)
 		}
 	})
 }

@@ -3,7 +3,8 @@ spec:
   title: Remediation governance - request/approve lifecycle, projected lift, and queued single-rule execute/rollback (OpenWatch Core, free)
   # 1.15.0 (OW-96, merged with main 566c6580): main's AC-25 to AC-28
   # (OW-114, 1.11.0) sit before OW-96's AC-29 to AC-38, which were numbered
-  # after them.
+  # after them. AC-28 is restated for the protected path, which composes its
+  # engine per operation.
   version: "1.15.0"
   status: approved
   tier: 1
@@ -1185,28 +1186,27 @@ spec:
         notification_contains_key_path: false
     - id: AC-28
       description: >
-        v1.11.0 - a Kensa remediation store that will not open refuses
-        remediation with its own stable code, kensa_store_unavailable, and a
-        fixed message that names the runbook, never Kensa's text. When the
-        rule corpus loads and the evidence key is usable but Kensa reports
-        that its store would not open (its "kensa: open store: " wrap),
-        NewProductionRemediation wires no apply, rollback or plan closure,
-        sets UnavailableCode kensa_store_unavailable with the fixed message,
-        keeps Kensa's text and the store path in UnavailableDetail, and gives
-        the plan preview engine_unavailable (planning composes the same
-        service). Classification happens in composeFailure alone, on the
-        error exactly as pkg/kensa returns it (pkg/kensa/kensa.go:257 in
-        v0.12.0), until Kensa exports a typed store-open error (KN-OW-209).
-        The failed open leaves the store byte-identical, with its
-        mode and nothing new beside it (no -wal, -shm or lock file). Any
-        other compose failure stays engine_unavailable. At
-        boot, applyRemediationWiring logs one ERROR with the code and Kensa's
-        text in its detail; the refusal Remediate and Rollback return carries
-        only the code and the fixed message. Through the worker, an execute
-        fails before any host contact through system-kensa-evidence-key C-05:
-        the review note and the failure notification read "Remediation did
-        not start: $message. No host change was made.", no journal row is
-        written, the job completes and the audit event carries the code.
+        v1.11.0, restated in 1.15.0 for the protected path (OW-96) - a Kensa
+        remediation store that will not open refuses remediation with its own
+        stable code, kensa_store_unavailable, and a fixed message that names
+        the runbook, never Kensa's text. The protected path composes its
+        engine per operation, over the configured store, when the mutation
+        coordinator's Prepare runs (protectedmutation prepareNative). When
+        Kensa reports that its store would not open (its "kensa: open store: "
+        wrap), Prepare refuses with kensa_store_unavailable and the fixed
+        message, keeps no engine and never contacts the host; Kensa's text
+        stays in the error chain for the operation log only, and the closed
+        reason is unavailable. Classification happens in
+        mutationresult.CompositionRefusal alone, on the error exactly as
+        pkg/kensa returns it (pkg/kensa/kensa.go:257 in v0.12.0), until Kensa
+        exports a typed store-open error (KN-OW-209); any other compose
+        failure is engine_unavailable. The failed open leaves the store
+        byte-identical, with its mode and nothing new beside it (no -wal, -shm
+        or lock file). The plan preview composes over an in-memory store
+        (internal/kensa/read_funcs.go), so a remediation store that will not
+        open cannot fail it: the preview still returns the rule's plan and
+        leaves the store as it was. Detection at boot is api-health AC-07's;
+        the worker's review note and notification for the refusal are AC-27's.
         The Kensa v0.12.0 schema-3 store holding an orphan recover_journal
         row, which Kensa v0.14.0 refuses to migrate, replaces the
         corrupt-file fixture when OW-98 moves go.mod to v0.14.0.
@@ -1215,55 +1215,32 @@ spec:
       inputs:
         message: "the Kensa remediation store could not be opened on this server; see docs/runbooks/KENSA_REMEDIATION_STORE.md"
         cases:
-          boot_positive_control:
-            function: kensa.NewProductionRemediation with a usable evidence key
-            rules_dir: internal/kensa/testdata/evidencekey (one rule)
-            store: a fresh path in an empty temp dir
-          boot_store_will_not_open:
-            function: kensa.NewProductionRemediation with a usable evidence key
-            rules_dir: internal/kensa/testdata/evidencekey (one rule)
-            store: a file of 1216 bytes, "not a sqlite store " repeated 64 times
+          protected_compose_store_will_not_open:
+            function: protectedmutation Coordinator.Prepare with prepareNative, an admitted apply claim and the fixture signing
+            rule: internal/kensa/testdata/evidencekey (one rule), selected as the claim's rule
+            store: a file of 1216 bytes, "not a sqlite store " repeated 64 times, mode 0600, alone in its directory
+            transport: a factory that counts host connections
           classification:
-            function: kensa.composeFailure
+            function: mutationresult.CompositionRefusal
             store_errors: ["kensa: open store: store: migrate: file is not a database", "kensa: open store: store: ensure parent dir /x: permission denied"]
             engine_errors: ["kensa: new: engine option rejected", "kensa: KENSA_SIGNING_KEY=/k: bad key", "wrapped: kensa: open store: x", "kensa: open store"]
-          boot_log:
-            function: applyRemediationWiring, then Executor.Remediate and Executor.Rollback
-            wiring: {code: kensa_store_unavailable, message: $message, detail: "open Kensa remediation store /var/lib/openwatch/kensa/remediation.db: kensa: open store: store: migrate: file is not a database"}
-          worker:
-            function: RemediationWorker.ProcessJob on one HMAC-signed execute job for an approved request on rule audit-sudo-log
-            executor: remediation unavailable with code kensa_store_unavailable and $message, over a remediate seam that counts host contacts
-            governance_notifier: a recorder of RemediationFailed calls
+          preview_independent_of_store:
+            function: the protected preview from kensa.NewProductionReadFuncs on rule sysctl-net-ipv4-ip-forward
+            store: OPENWATCH_KENSA_STORE_PATH naming the same 1216-byte file
+        replaces: '1.11.0 boot_positive_control, boot_store_will_not_open, boot_log and worker cases, which read kensa.NewProductionRemediation, composeFailure, applyRemediationWiring and the legacy executor; the protected path composes per operation and has none of them. Its plan_code engine_unavailable is replaced by preview_independent_of_store'
       expected_output:
-        boot_positive_control: {code: "", remediate: wired, rollback: wired, plan: wired}
-        boot_store_will_not_open:
-          remediate: nil
-          rollback: nil
-          plan: nil
-          code: kensa_store_unavailable
-          message: $message
-          plan_code: engine_unavailable
-          detail_contains: ["kensa: open store:", the store path]
+        protected_compose_store_will_not_open:
+          refusal: {code: kensa_store_unavailable, message: $message}
           message_contains_any_of: {values: ["kensa:", "open store", the store path, "database"], expected: false}
+          error_chain_contains: "kensa: open store:"
+          closed_reason: unavailable
+          engine_kept: false
+          host_connections: 0
           store_file_byte_identical: true
           store_mode: "0600"
           store_dir_entries: [remediation.db]
-        classification: {store_errors: kensa_store_unavailable, engine_errors: engine_unavailable, plan_code: engine_unavailable, detail_contains: the error text}
-        boot_log:
-          log_lines: 1
-          level: ERROR
-          code: kensa_store_unavailable
-          detail_contains: "kensa: open store: store: migrate: file is not a database"
-          refusal: {code: kensa_store_unavailable, message: $message}
-          refusal_text_contains_any_of: {values: ["open store", "remediation.db"], expected: false}
-        worker:
-          host_contacts: 0
-          request_status: failed
-          review_note: "Remediation did not start: $message. No host change was made."
-          notification_reason: the review note
-          journal_rows: 0
-          job_status: completed
-          audit: {code: remediation.executed, outcome: failed, reason_code: kensa_store_unavailable}
+        classification: {store_errors: kensa_store_unavailable, engine_errors: engine_unavailable, message_contains_raw_text: false}
+        preview_independent_of_store: {plan_rule: sysctl-net-ipv4-ip-forward, failure_reason: "", store_file_byte_identical: true, store_dir_entries: [remediation.db]}
     - id: AC-29
       description: >
         Authenticated real GET plan invokes protected capture and never
