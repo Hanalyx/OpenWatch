@@ -61,6 +61,7 @@ spec:
       references_constraints: [C-01, C-02]
       inputs:
         test: internal/ssh/sudo_refusal_test.go TestCachedSudoRefusalReasons
+        boundary_test: "internal/ssh/sudo_refusal_test.go TestCachedSudoRefusalBoundaries calls cachedSudoRefusal on built exchanges: complete exit 1 with the text (shell and direct), shell silent, marker then the text, exit 1 incomplete, exit 2, direct without the text"
         server: gliderlabs test SSH server; SudoCommandSession.Run, then ProtectedClient.RunSudo in cached mode
         shell_form: catalog entry form shell, script "exit 1", exit negative_as_data
         cases:
@@ -85,6 +86,7 @@ spec:
         shell_other_exit_status: {sentinel: none, owned_reason: execution_not_established}
         direct_command_failed: {sentinel: none, owned_reason: execution_not_established}
         password_mode: {sentinel: none}
+        boundary: {shell_text: ErrSudoPasswordRequired, shell_silent: ErrSudoRefused, direct_text: ErrSudoPasswordRequired, started: nil, incomplete: nil, exit_2: nil, direct_without_text: nil}
         every_case_error_text_matches: "none of: password is required, contraseña, permission denied"
     - id: AC-02
       description: "protectedread.Reason maps an error joining ErrExecutionNotEstablished with ErrSudoPasswordRequired to sudo_password_required and with ErrSudoRefused to sudo_refused; plain ErrExecutionNotEstablished stays execution_not_established, and an AttemptFailure keeps its own reason."

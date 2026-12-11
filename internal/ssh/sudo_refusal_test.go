@@ -113,3 +113,36 @@ func TestCachedSudoRefusalReasons(t *testing.T) {
 		}
 	})
 }
+
+// @spec system-sudo-refusal-reason
+// @ac AC-01
+// The classifier itself, at each boundary, independent of the call site's
+// own established check: a started command and an exchange that ended
+// without completing are never a sudo refusal, even with exit 1 and the text.
+func TestCachedSudoRefusalBoundaries(t *testing.T) {
+	t.Run("system-sudo-refusal-reason/AC-01", func(t *testing.T) {
+		const marker = "OWEXEC-fixture-nonce\n"
+		exchange := func(complete bool, exit int, marker, stderr string) *sudoExchange {
+			x := &sudoExchange{marker: marker, exit: exit, complete: complete, invoked: true}
+			x.prompt.capture.data = []byte(stderr)
+			return x
+		}
+		for _, tc := range []struct {
+			name string
+			x    *sudoExchange
+			want error
+		}{
+			{"shell refused with text", exchange(true, 1, marker, "sudo: a password is required\n"), ErrSudoPasswordRequired},
+			{"shell refused silently", exchange(true, 1, marker, ""), ErrSudoRefused},
+			{"direct refused with text", exchange(true, 1, "", "sudo: a password is required\n"), ErrSudoPasswordRequired},
+			{"started then failed", exchange(true, 1, marker, marker+"sudo: a password is required\n"), nil},
+			{"exit 1 but incomplete", exchange(false, 1, marker, "sudo: a password is required\n"), nil},
+			{"exit 2", exchange(true, 2, marker, "sudo: a password is required\n"), nil},
+			{"direct without text", exchange(true, 1, "", "denied\n"), nil},
+		} {
+			if got := cachedSudoRefusal(tc.x); got != tc.want {
+				t.Errorf("%s: got %v want %v", tc.name, got, tc.want)
+			}
+		}
+	})
+}
