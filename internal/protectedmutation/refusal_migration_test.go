@@ -3,13 +3,17 @@ package protectedmutation
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"io/fs"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/Hanalyx/openwatch/internal/audit"
 	"github.com/Hanalyx/openwatch/internal/db/migrations"
+	"github.com/Hanalyx/openwatch/internal/mutationjob"
 	"github.com/Hanalyx/openwatch/internal/mutationresult"
+	"github.com/Hanalyx/openwatch/internal/queue"
 	"github.com/google/uuid"
 )
 
@@ -321,6 +325,33 @@ func TestRefusalMigrationDownRefusesVersion2(t *testing.T) {
 		}
 		if e = touchJob(t, f, s.action); e != nil {
 			t.Fatal("the version 2 receipt no longer re-validates after the refused down:", e)
+		}
+	})
+}
+
+// @spec system-kensa-evidence-key
+// @ac AC-06
+// A refused apply is not attempted again: no job remains to run, and a
+// repeated enqueue reports the finished outcome instead of creating a second
+// apply, which the database would refuse in any case.
+func TestRefusedApplyIsNotAttemptedAgain(t *testing.T) {
+	t.Run("system-kensa-evidence-key/AC-06", func(t *testing.T) {
+		f := newStoreFixture(t, true)
+		recordNotStarted(t, f, &mutationresult.Refusal{Code: mutationresult.RefusalEvidenceKeyMissing, Message: missingKeyMessage}, documentVersion)
+		s := storedTerminalOf(t, f)
+		if _, _, e := queue.Dequeue(f.ctx, f.pool); !errors.Is(e, queue.ErrNoJob) {
+			t.Fatal("a job remains after the refused apply:", e)
+		}
+		again, e := f.store.Enqueue(f.ctx, EnqueueRequest{RequestID: f.request, Kind: mutationjob.Apply, Actor: audit.SystemActor()})
+		if e != nil || !again.Existing || again.Finished != "not_started" || again.ActionID != s.action || again.Attempt != 1 {
+			t.Fatal("a refused apply must replay its outcome", again, e)
+		}
+		var applies int
+		if e = f.pool.QueryRow(f.ctx, "SELECT count(*) FROM mutation_actions WHERE request_id=$1 AND kind='apply'", f.request).Scan(&applies); e != nil || applies != 1 {
+			t.Fatal("apply actions", applies, e)
+		}
+		if _, _, e := queue.Dequeue(f.ctx, f.pool); !errors.Is(e, queue.ErrNoJob) {
+			t.Fatal("the repeated enqueue queued a job:", e)
 		}
 	})
 }

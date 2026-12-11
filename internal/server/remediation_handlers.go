@@ -443,7 +443,21 @@ func (h *handlers) enqueueProtectedMutation(w http.ResponseWriter, r *http.Reque
 		actor = audit.SystemActor()
 	}
 	result, err := h.mutationStore.Enqueue(r.Context(), protectedmutation.EnqueueRequest{RequestID: rq.ID, Kind: kind, Actor: actor})
+	h.writeEnqueueOutcome(w, rq, kind, result, err)
+}
+
+// writeEnqueueOutcome answers a protected enqueue. Errors expose only closed
+// operational categories.
+func (h *handlers) writeEnqueueOutcome(w http.ResponseWriter, rq remediation.Request, kind mutationjob.Kind, result protectedmutation.EnqueueResult, err error) {
 	switch {
+	case err == nil && result.Finished != "":
+		// A replay of an action that already finished is not a new acceptance.
+		// Answering 202 here would tell the caller a job was queued when the
+		// only job has already ended. A rollback that refused before host
+		// contact never reaches this branch: Enqueue creates its next attempt.
+		writeErrorDetail(w, http.StatusConflict, "remediation.already_finished", "client",
+			"this "+kind.String()+" already finished with outcome "+result.Finished+" and cannot be repeated", false,
+			map[string]any{"outcome": result.Finished, "action_id": result.ActionID.String(), "job_id": result.JobID.String()})
 	case err == nil:
 		h.writeRemediationAccepted(w, rq, result.JobID)
 	case errors.Is(err, protectedmutation.ErrCatalogUnavailable) || errors.Is(err, protectedmutation.ErrDependencyUnavailable):

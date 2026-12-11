@@ -93,7 +93,7 @@ func TestRollbackAttemptAfterRefusal(t *testing.T) {
 			t.Fatal("first rollback", first, e)
 		}
 		queued, e := f.store.Enqueue(f.ctx, rollbackOf(f, txn))
-		if e != nil || !queued.Existing || queued.ActionID != first.ActionID {
+		if e != nil || !queued.Existing || queued.Finished != "" || queued.ActionID != first.ActionID {
 			t.Fatal("a queued rollback must replay as accepted", queued, e)
 		}
 		refuseRollback(t, f, c, &mutationresult.Refusal{Code: mutationresult.RefusalEvidenceKeyMissing, Message: missingKeyMessage})
@@ -115,7 +115,7 @@ func TestRollbackAttemptAfterRefusal(t *testing.T) {
 		wg.Wait()
 		created := 0
 		for i, r := range results {
-			if errs[i] != nil || r.Attempt != 2 || r.ActionID != results[0].ActionID || r.ActionID == first.ActionID {
+			if errs[i] != nil || r.Attempt != 2 || r.ActionID != results[0].ActionID || r.ActionID == first.ActionID || r.Finished != "" {
 				t.Fatal("concurrent second rollback", i, r, errs[i])
 			}
 			if !r.Existing {
@@ -170,8 +170,8 @@ func TestRollbackAttemptAfterRefusal(t *testing.T) {
 		}
 
 		replay, e := f.store.Enqueue(f.ctx, rollbackOf(f, txn))
-		if e != nil || !replay.Existing || replay.ActionID != second.ActionID || replay.Attempt != 2 {
-			t.Fatal("a finished rollback must replay as the same action", replay, e)
+		if e != nil || !replay.Existing || replay.Finished != "restored" || replay.ActionID != second.ActionID || replay.Attempt != 2 {
+			t.Fatal("a finished rollback must replay with its outcome", replay, e)
 		}
 		if e = insertAttempt(f, second.ActionID, 3); e == nil || !strings.Contains(e.Error(), "only after attempts that did not start") {
 			t.Fatal("an attempt after one that reached the host was admitted:", e)

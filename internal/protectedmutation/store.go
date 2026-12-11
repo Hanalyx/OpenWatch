@@ -95,6 +95,11 @@ type EnqueueRequest struct {
 type EnqueueResult struct {
 	ActionID, JobID uuid.UUID
 	Existing        bool
+	// Finished is the terminal decision of an existing action that already
+	// recorded its receipt and may not be attempted again; empty while it is
+	// queued or running. A caller must not report a finished action as newly
+	// accepted.
+	Finished string
 	// Attempt is the action's attempt number for its handle: always 1 for an
 	// apply, and more than 1 for a rollback repeated after attempts that did
 	// not start.
@@ -281,7 +286,7 @@ func (s *Store) enqueue(ctx context.Context, r EnqueueRequest) (EnqueueResult, b
 			if e = tx.Commit(ctx); e != nil {
 				return EnqueueResult{}, false, e
 			}
-			return EnqueueResult{ActionID: id, JobID: job, Existing: true, Attempt: attempt}, false, nil
+			return EnqueueResult{ActionID: id, JobID: job, Existing: true, Finished: decision, Attempt: attempt}, false, nil
 		}
 	} else if !errors.Is(e, pgx.ErrNoRows) {
 		return EnqueueResult{}, false, e
