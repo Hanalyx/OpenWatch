@@ -39,6 +39,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/Hanalyx/openwatch/packaging/tests/internal/makelock"
 )
 
 // buildSettingEnv names the environment that changes what `make rpm` or
@@ -334,6 +336,11 @@ func untrackedEntry(path string) (string, error) {
 
 // makeTarget runs one make target and returns its stdout.
 func makeTarget(appDir, target string) (string, error) {
+	unlock, err := makelock.Lock(appDir)
+	if err != nil {
+		return "", err
+	}
+	defer unlock()
 	cmd := exec.Command("make", target)
 	cmd.Dir = appDir
 	var stdout, stderr bytes.Buffer
