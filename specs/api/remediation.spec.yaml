@@ -525,8 +525,17 @@ spec:
         a host that has since moved on. When the rule corpus is absent it
         returns 503 rather than an empty plan, since an empty preview reads as
         "this fix does nothing", which is a different and worse claim than "we
-        cannot tell you yet". When the host cannot be planned against it
-        returns 502 naming the cause rather than a bare failure. The response
+        cannot tell you yet". When the preview fails it returns a closed answer
+        that names the reason in detail.reason under a fixed message, and never
+        the error text. The distinctions an operator had stay distinct: host key
+        not trusted (409 remediation.plan_refused, host_key_refused), credential
+        could not be decrypted (503 remediation.plan_unavailable,
+        local_decrypt_failed), host busy (409 remediation.plan_refused,
+        retryable, slot_busy) and timed out (504 remediation.plan_timeout,
+        timeout); any other engine failure is 502 remediation.plan_failed,
+        kensa_error. Restated from 1.11.0, where planFailureMessage gave a
+        sentence per reason and its default branch carried the wrapped error
+        text; the protected path never echoes the error. The response
         carries Kensa's own step, validator and rollback summaries verbatim,
         the count of steps that actually captured pre-state, and the
         control-channel-sensitive flag.
@@ -563,8 +572,15 @@ spec:
           planned: {test: TestProtectedPlanIsLive, reads: 2}
           second_read: {test: TestProtectedPlanIsLive, plan_closure: returns plan_from_engine for call 2 on the second read}
           engine_failure: {test: TestProtectedPlanFailureIsClosed, plan_closure: 'runs the real preview, then returns reason kensa_error and an error whose text names an engine path'}
-          planning_timed_out: {plan_closure: returns reason timeout and an error}
-        source_inspection: GetRemediationPlan in internal/server/remediation_handlers.go (TestProtectedPlanGateAndNoCache), and planFailureMessage
+          failure_distinctions:
+            test: TestProtectedPlanFailureDistinctions
+            function: 'writePlanFailure, each error wrapping the cause "fixture-wrapped-cause 192.0.2.10:22 ssh: handshake failed"'
+            rows:
+              host_key_not_trusted: credprotect.NewAttemptFailure(FailureHostKeyRefused)
+              credential_not_decrypted: credprotect.NewAttemptFailure(FailureLocalDecryptFailed)
+              host_busy: credprotect.NewAttemptFailure(FailureSlotBusy)
+              timed_out: an error wrapping context.DeadlineExceeded
+        source_inspection: GetRemediationPlan in internal/server/remediation_handlers.go (TestProtectedPlanGateAndNoCache)
       expected_output:
         no_plan_closure: {status: 503, error_code: remediation.plan_unavailable}
         planned:
@@ -574,8 +590,13 @@ spec:
           host_commands: 6 for two reads
         second_read: {plan_closure_calls: 2, summaries: those of call 2, plan_id: differs from the first read}
         engine_failure: {status: 502, error_code: remediation.plan_failed, detail.reason: kensa_error, body_excludes_error_text: true}
-        planning_timed_out: {status: 502, error_code: remediation.plan_failed, human_message: "planning timed out reaching the host, so its current state is unknown"}
-        source_inspection: {enforces: 'auth.RemediationRead, before the request is read', contains_none_of: [cache, memo, ttl], failure_sentences_for: [not trusted, could not be decrypted, already running, timed out], default_branch_prefix: "could not plan against the host: "}
+        failure_distinctions:
+          host_key_not_trusted: {status: 409, code: remediation.plan_refused, fault: policy, retryable: false, human_message: "the protected preview was refused; review the reported reason", detail.reason: host_key_refused}
+          credential_not_decrypted: {status: 503, code: remediation.plan_unavailable, fault: server, retryable: false, human_message: "the dependencies needed for a protected preview are unavailable", detail.reason: local_decrypt_failed}
+          host_busy: {status: 409, code: remediation.plan_refused, fault: policy, retryable: true, human_message: "the protected preview was refused; review the reported reason", detail.reason: slot_busy}
+          timed_out: {status: 504, code: remediation.plan_timeout, fault: external, retryable: false, human_message: "the original preview deadline expired", detail.reason: timeout}
+          every_row: {body_excludes: [fixture-wrapped-cause, 192.0.2.10], answers: pairwise distinct in (status, code, retryable, detail.reason)}
+        source_inspection: {enforces: 'auth.RemediationRead, before the request is read', contains_none_of: [cache, memo, ttl]}
     - id: AC-14
       description: >
         An already-compliant run is never reported as a change. Kensa returns
@@ -910,10 +931,16 @@ spec:
             human_message: planning needs the Kensa engine, which could not start on this server
     - id: AC-24
       description: >
-        1.10.0 (OW-106, AC-21 before the merge with main 1.9.0).
-        When planning times out reaching the host,
-        getRemediationPlan returns 502 and says so, rather than a bare
-        failure. Planning reaches the host, so the failure is the host's.
+        1.10.0 (OW-106, AC-21 before the merge with main 1.9.0). When the
+        preview's deadline expires, getRemediationPlan says so with an answer
+        of its own rather than a bare failure: 504 remediation.plan_timeout,
+        fault external, detail.reason timeout, under the fixed message "the
+        original preview deadline expired". Restated from 1.11.0, where a
+        timeout was 502 remediation.plan_failed with "planning timed out
+        reaching the host, so its current state is unknown"; the preview reads
+        the host and changes nothing, and the protected path names the reason
+        in detail.reason instead of a per-reason sentence. A timeout stays
+        distinct from a host that is busy or refused (AC-13).
       priority: critical
       references_constraints: [C-09]
       inputs:
@@ -923,17 +950,19 @@ spec:
           path: /api/v1/remediation/requests/{rid}/plan
           credentials: session cookie of the caller
         caller: {role: viewer, permission: "remediation:read"}
-        remediation_request: {rid: {generated: remediation_requests.id}, rule_id: etc-group-backup-permissions}
-        plan_func: "returns kensa.ReasonTimeout with error dial tcp 192.0.2.10:22: i/o timeout"
+        cases:
+          mapping: {test: TestProtectedPlanFailureDistinctions, row: timed_out, error: an error wrapping context.DeadlineExceeded}
+          real_deadline: {test: TestProtectedPreviewRealCaptureAndOrigin, mode: operation-timeout, preview_ceiling: 13s, host: holds the reviewed capture command open until the session ends}
       expected_output:
-        status: 502
+        status: 504
         schema: ErrorEnvelope
         body:
           error:
-            code: remediation.plan_failed
-            fault: server
-            retryable: true
-            human_message: planning timed out reaching the host, so its current state is unknown
+            code: remediation.plan_timeout
+            fault: external
+            retryable: false
+            human_message: the original preview deadline expired
+            detail: {reason: timeout, read_kind: preview, coverage: unavailable}
     - id: AC-22
       description: >
         Authenticated real GET plan invokes protected capture and never

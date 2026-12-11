@@ -2,7 +2,9 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -84,6 +86,61 @@ func TestProtectedPreviewFailureHidesRecoveryDetail(t *testing.T) {
 			if strings.Contains(body, "4242") || strings.Contains(body, "fixture-host-9f3c") {
 				t.Fatalf("%s: body carries the native-owner notice", reason)
 			}
+		}
+	})
+}
+
+// @spec api-remediation
+// @ac AC-13
+// The operator keeps the distinctions main's planFailureMessage gave: host key
+// not trusted, credential not decrypted, host busy and timed out. Each is a
+// closed answer of its own, told apart by status, code, retryability and
+// detail.reason under a fixed message, and none carries the error text.
+func TestProtectedPlanFailureDistinctions(t *testing.T) {
+	t.Run("api-remediation/AC-13", func(t *testing.T) {
+		secret := errors.New("fixture-wrapped-cause 192.0.2.10:22 ssh: handshake failed")
+		rows := []struct {
+			distinction string
+			err         error
+			status      int
+			code, fault string
+			retryable   bool
+			message     string
+			reason      string
+		}{
+			{"host key not trusted", credprotect.NewAttemptFailure(credprotect.FailureHostKeyRefused, secret, nil), 409, "remediation.plan_refused", "policy", false, "the protected preview was refused; review the reported reason", "host_key_refused"},
+			{"credential could not be decrypted", credprotect.NewAttemptFailure(credprotect.FailureLocalDecryptFailed, secret, nil), 503, "remediation.plan_unavailable", "server", false, "the dependencies needed for a protected preview are unavailable", "local_decrypt_failed"},
+			{"host busy", credprotect.NewAttemptFailure(credprotect.FailureSlotBusy, secret, nil), 409, "remediation.plan_refused", "policy", true, "the protected preview was refused; review the reported reason", "slot_busy"},
+			{"timed out", fmt.Errorf("preview: %w: %v", context.DeadlineExceeded, secret), 504, "remediation.plan_timeout", "external", false, "the original preview deadline expired", "timeout"},
+		}
+		seen := map[string]string{}
+		for _, row := range rows {
+			w := httptest.NewRecorder()
+			writePlanFailure(w, row.err)
+			var body struct {
+				Error struct {
+					Code      string         `json:"code"`
+					Fault     string         `json:"fault"`
+					Retryable bool           `json:"retryable"`
+					Message   string         `json:"human_message"`
+					Detail    map[string]any `json:"detail"`
+				} `json:"error"`
+			}
+			if e := json.Unmarshal(w.Body.Bytes(), &body); e != nil {
+				t.Fatalf("%s: %v %s", row.distinction, e, w.Body.String())
+			}
+			got := body.Error
+			if w.Code != row.status || got.Code != row.code || got.Fault != row.fault || got.Retryable != row.retryable || got.Message != row.message || got.Detail["reason"] != row.reason {
+				t.Errorf("%s: status=%d body=%s", row.distinction, w.Code, w.Body.String())
+			}
+			if strings.Contains(w.Body.String(), "fixture-wrapped-cause") || strings.Contains(w.Body.String(), "192.0.2.10") {
+				t.Errorf("%s: body carries the error text: %s", row.distinction, w.Body.String())
+			}
+			answer := fmt.Sprintf("%d %s %v %v", w.Code, got.Code, got.Retryable, got.Detail["reason"])
+			if other, dup := seen[answer]; dup {
+				t.Errorf("%s and %s get the same answer %s", other, row.distinction, answer)
+			}
+			seen[answer] = row.distinction
 		}
 	})
 }
