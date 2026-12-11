@@ -34,6 +34,13 @@ func NewProductionReadFuncs(d ReadDependencies) (ScanFunc, PlanFunc, error) {
 			}
 			started := time.Now().UTC()
 			raw, e := service.Scan(work, o.hostConfig(), o.state.rules)
+			if raw != nil && e == nil {
+				// A capped command errors every rule that ran it. One that no
+				// rule names shaped detection or a skip, so the scan fails.
+				if unattributed := o.state.applyOutputCaps(raw); len(unattributed) != 0 {
+					return ErrScanOutputCap
+				}
+			}
 			if raw != nil {
 				result = &Result{HostID: o.state.request.HostID, PolicyVersion: o.state.request.PolicyVersion, StartedAt: started, CompletedAt: time.Now().UTC(), Outcomes: mapOutcomes(raw.Outcomes)}
 			}

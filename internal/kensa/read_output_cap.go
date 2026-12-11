@@ -1,6 +1,7 @@
 package kensa
 
 import (
+	"encoding/json"
 	"errors"
 	"slices"
 	"sort"
@@ -59,4 +60,33 @@ func applyOutputCaps(raw *kensaapi.ScanResult, capped map[string]bool) (map[stri
 	}
 	sort.Strings(unattributed)
 	return overrides, unattributed
+}
+
+// applyOutputCaps applies this scan's capped inputs to its result and records
+// each override on the capped command's full ledger entry.
+func (s *readOperationState) applyOutputCaps(raw *kensaapi.ScanResult) []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.capped) == 0 {
+		return nil
+	}
+	overrides, unattributed := applyOutputCaps(raw, s.capped)
+	for i := range s.diagnostic.Ledger {
+		v := &s.diagnostic.Ledger[i]
+		list := overrides[v.InputSHA256]
+		if v.Reason != "output_cap" || len(list) == 0 || len(v.Overrides) != 0 || v.OverridesDropped != 0 {
+			continue
+		}
+		// Overrides share the full entries' byte budget, so the stored
+		// diagnostic stays under its 1 MiB check; past it only the count
+		// is kept.
+		raw, e := json.Marshal(list)
+		if e == nil && s.scanLedger.bytes+len(raw) <= scanFullEntryBytes {
+			s.scanLedger.bytes += len(raw)
+			v.Overrides = append([]OutputCapOverride(nil), list...)
+		} else {
+			v.OverridesDropped = len(list)
+		}
+	}
+	return unattributed
 }

@@ -75,6 +75,12 @@ func (t *readTransport) Run(ctx context.Context, input string) (returned *kensaa
 	if e := s.ledgerRoom(); e != nil {
 		return refuse(e)
 	}
+	if s.request.Kind == ScanRead {
+		// Scans run Kensa's commands without the reviewed catalog. runScan
+		// records its own evidence.
+		diagnosed = true
+		return t.runScan(work, input, waiting)
+	}
 	kind := owssh.KensaScan
 	if s.request.Kind == PreviewRead {
 		kind = owssh.KensaPreview
@@ -193,6 +199,100 @@ func (t *readTransport) Run(ctx context.Context, input string) (returned *kensaa
 	s.diagnostic.Commands++
 	s.diagnostic.Supported++
 	s.mu.Unlock()
+	if e != nil {
+		return refuse(e)
+	}
+	if !report.Complete || report.ExitStatus == nil || report.Execution != owssh.ExecutionEstablished {
+		return refuse(owssh.ErrExecutionNotEstablished)
+	}
+	return &kensaapi.CommandResult{ExitCode: *report.ExitStatus, Stdout: strings.TrimSuffix(string(report.Stdout), "\n"), Stderr: strings.TrimSuffix(string(report.Stderr), "\n"), Duration: elapsed}, nil
+}
+
+// scanReadLimits bounds one scan command: the remaining work budget, the scan
+// stdout cap and 1 MiB of stderr.
+func scanReadLimits(work context.Context) owssh.ExecutionLimits {
+	timeout := int64(600000)
+	if deadline, ok := work.Deadline(); ok {
+		timeout = min(timeout, max(int64(1), time.Until(deadline).Milliseconds()))
+	}
+	return owssh.ExecutionLimits{TimeoutMillis: uint64(timeout), StdoutBytes: uint32(scanReadStdoutCap), StderrBytes: 1 << 20}
+}
+
+// runScan runs one scan input. The identity probe stays the catalog's entry;
+// every other input runs as root or under sudo -n, never with a password. An
+// output past the cap returns ErrScanOutputCap without latching; every other
+// failure latches the scan.
+func (t *readTransport) runScan(work context.Context, input string, waiting time.Time) (*kensaapi.CommandResult, error) {
+	s := t.op.state
+	refuse := func(e error) (*kensaapi.CommandResult, error) { s.latch(e); return nil, e }
+	if !s.uidKnown {
+		uidSelection, uidLimits, e := owssh.KensaIdentitySelection()
+		if e != nil {
+			return refuse(e)
+		}
+		window, e := s.budget.Window()
+		if e != nil {
+			return refuse(e)
+		}
+		uid, e := s.client.RunPlain(work, uidSelection, uidLimits, window)
+		v := ReadCommandEvidence{Entry: uidSelection.EntryID, SourcePin: uidSelection.SourcePin, InputSHA256: readHash(uidSelection.InputCommand), Mode: "identity", WaitNanos: time.Since(waiting).Nanoseconds()}
+		evidenceResult(&v, uid, e)
+		rec := newScanLedgerRecord(scanModeIdentity, uidSelection.InputCommand, uid)
+		s.mu.Lock()
+		s.diagnostic.Commands++
+		s.diagnostic.Supported++
+		s.mu.Unlock()
+		if le := s.appendScanEvidence(v, &rec); le != nil {
+			return refuse(errors.Join(le, e))
+		}
+		if e != nil {
+			return refuse(e)
+		}
+		if !uid.Complete || uid.ExitStatus == nil || *uid.ExitStatus != 0 || uid.Execution != owssh.ExecutionEstablished {
+			return refuse(owssh.ErrExecutionNotEstablished)
+		}
+		value := strings.TrimSpace(string(uid.Stdout))
+		n, e := strconv.ParseUint(value, 10, 32)
+		if e != nil || value == "" {
+			return refuse(owssh.ErrExecutionNotEstablished)
+		}
+		s.uidKnown = true
+		s.root = n == 0
+	}
+	window, e := s.budget.Window()
+	if e != nil {
+		return refuse(e)
+	}
+	mode, code, text := owssh.ScanReadCachedSudo, scanModeCached, string(owssh.CommandCached)
+	if s.root {
+		mode, code, text = owssh.ScanReadRoot, scanModeRoot, "root"
+	}
+	v := ReadCommandEvidence{InputSHA256: readHash([]byte(input)), Mode: text, WaitNanos: time.Since(waiting).Nanoseconds()}
+	start := time.Now()
+	report, e := s.client.RunScanRead(work, mode, []byte(input), scanReadLimits(work), window)
+	elapsed := time.Since(start)
+	evidenceResult(&v, report, e)
+	rec := newScanLedgerRecord(code, []byte(input), report)
+	s.mu.Lock()
+	s.diagnostic.Commands++
+	s.diagnostic.Supported++
+	s.mu.Unlock()
+	if errors.Is(e, owssh.ErrOutputCapped) && report.Execution == owssh.ExecutionEstablished {
+		v.Reason = readReason(ErrScanOutputCap)
+		s.mu.Lock()
+		if s.capped == nil {
+			s.capped = map[string]bool{}
+		}
+		s.capped[v.InputSHA256] = true
+		s.mu.Unlock()
+		if le := s.appendScanEvidence(v, &rec); le != nil {
+			return refuse(le)
+		}
+		return nil, ErrScanOutputCap
+	}
+	if le := s.appendScanEvidence(v, &rec); le != nil {
+		return refuse(errors.Join(le, e))
+	}
 	if e != nil {
 		return refuse(e)
 	}

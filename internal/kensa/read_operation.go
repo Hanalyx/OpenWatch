@@ -2,6 +2,8 @@ package kensa
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -113,6 +115,10 @@ type readOperationState struct {
 	uidKnown, root              bool
 	engineStarted               bool
 	ledgerBytes                 int
+	// A scan's chained command records, and the SHA-256 hex of each input
+	// whose output passed the scan cap.
+	scanLedger scanLedger
+	capped     map[string]bool
 }
 
 // ReadOperation owns setup, execution, cleanup and one original recording budget.
@@ -227,8 +233,9 @@ func (c *ReadCoordinator) BeginWithBudget(ctx context.Context, r ReadRequest, b 
 			return fail(err)
 		}
 	}
-	// Only the default variable snapshot has a reviewed input variant.
-	if len(variables) != 0 {
+	// Only the default variable snapshot has a reviewed preview variant. A scan
+	// applies the override, as v0.8 did.
+	if len(variables) != 0 && r.Kind == PreviewRead {
 		st.diagnostic.RefusedInput = "variables"
 		return fail(credprotect.NewAttemptFailure(credprotect.FailurePolicyRefused, owssh.ErrUnsupportedInvocation, nil))
 	}
@@ -242,7 +249,19 @@ func (c *ReadCoordinator) BeginWithBudget(ctx context.Context, r ReadRequest, b 
 	if err != nil {
 		return fail(err)
 	}
-	st.diagnostic.CorpusVariant, err = owssh.KensaReadVariant(setup, c.state.deps.RulesDir, raw)
+	if r.Kind == ScanRead {
+		// A scan accepts any corpus LoadRules accepts. The hash is provenance
+		// only; corpus_pinned says whether it is the reviewed one.
+		pinned, perr := owssh.KensaPinnedCorpusSHA256()
+		if perr != nil {
+			return fail(perr)
+		}
+		sum := sha256.Sum256(raw)
+		st.diagnostic.CorpusVariant = "kensa-corpus/v1:" + hex.EncodeToString(sum[:])
+		st.diagnostic.CorpusPinned = hex.EncodeToString(sum[:]) == pinned
+	} else {
+		st.diagnostic.CorpusVariant, err = owssh.KensaReadVariant(setup, c.state.deps.RulesDir, raw)
+	}
 	if errors.Is(err, owssh.ErrUnsupportedInvocation) {
 		// The installed rules are not the reviewed corpus. This refuses the
 		// read's input, before any command; it is not a protection outage.
@@ -329,6 +348,9 @@ func (o *ReadOperation) Finish() (ReadDiagnostics, error) {
 		_ = s.closeTransport()
 		s.tasks.Wait()
 		s.mu.Lock()
+		if s.request.Kind == ScanRead {
+			s.scanLedger.fill(&s.diagnostic)
+		}
 		s.diagnostic.CompletedAt = time.Now().UTC()
 		s.finished = true
 		s.mu.Unlock()

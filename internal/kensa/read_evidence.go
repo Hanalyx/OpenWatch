@@ -78,6 +78,11 @@ func readReason(e error) string {
 func (s *readOperationState) ledgerRoom() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.request.Kind == ScanRead {
+		// A scan's ledger never fills: past capacity it chains without
+		// storing, and full entries past their cap are counted as dropped.
+		return nil
+	}
 	if len(s.diagnostic.Ledger) >= readLedgerLimit-1 || s.ledgerBytes+readEntryReserve > readLedgerBytes {
 		return ErrReadLedgerFull
 	}
@@ -86,6 +91,9 @@ func (s *readOperationState) ledgerRoom() error {
 func (s *readOperationState) appendEvidence(v ReadCommandEvidence) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.request.Kind == ScanRead {
+		return s.appendScanEvidenceLocked(v, nil)
+	}
 	v.Sequence = len(s.diagnostic.Ledger) + 1
 	raw, e := json.Marshal(v)
 	if e != nil {
@@ -119,4 +127,37 @@ func copyReadDiagnostics(d ReadDiagnostics) ReadDiagnostics {
 		panic("invalid owned read diagnostics")
 	}
 	return out
+}
+
+// appendScanEvidence chains a scan command's record, when it ran, and keeps a
+// full entry for the identity probe and for any command that failed, was not
+// established or was capped. Sequence is the record's 1-based position in the
+// chain, or 0 for an event with no record.
+func (s *readOperationState) appendScanEvidence(v ReadCommandEvidence, rec *scanLedgerRecord) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.appendScanEvidenceLocked(v, rec)
+}
+
+func (s *readOperationState) appendScanEvidenceLocked(v ReadCommandEvidence, rec *scanLedgerRecord) error {
+	v.Sequence = 0
+	if rec != nil {
+		s.scanLedger.add(*rec)
+		v.Sequence = int(s.scanLedger.total)
+	}
+	full := v.Mode == "identity" || v.Reason != "" || v.Execution != owssh.ExecutionEstablished || !v.Complete || v.ExitStatus == nil
+	if !full {
+		return nil
+	}
+	raw, e := json.Marshal(v)
+	if e != nil {
+		return e
+	}
+	if len(raw) > readEntryReserve {
+		return ErrReadLedgerFull
+	}
+	if s.scanLedger.keep(len(s.diagnostic.Ledger), len(raw)) {
+		s.diagnostic.Ledger = append(s.diagnostic.Ledger, v)
+	}
+	return nil
 }

@@ -10,6 +10,17 @@ import (
 	"strings"
 )
 
+// KensaPinnedCorpusSHA256 is the SHA-256 hex of the reviewed corpus's
+// normalized rules. A scan compares its loaded rules with it as provenance
+// only; it grants nothing.
+func KensaPinnedCorpusSHA256() (string, error) {
+	state := compiledKensaReads()
+	if state.err != nil {
+		return "", ErrManifest
+	}
+	return state.inventory.NormalizedSHA256, nil
+}
+
 // KensaReadVariant checks both exact installed artifacts and normalized inputs.
 // It grants no authority to custom corpora or changed variable expansions.
 func KensaReadVariant(ctx context.Context, dir string, normalized []byte) (string, error) {
