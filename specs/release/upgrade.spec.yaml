@@ -64,7 +64,8 @@ spec:
       enforcement: error
     - id: C-06
       description: >
-        v1.1.0 - the kensa-rules package that OpenWatch builds MUST NOT
+        v1.1.0, disclosure revised v1.2.0 (CP OW-121) - the kensa-rules
+        package that OpenWatch builds MUST NOT
         replace the working corpus beside an openwatch whose Kensa engine is
         older than the corpus, on any ordinary install path: dnf, rpm -U, apt,
         or dpkg -i. The openwatch
@@ -84,9 +85,20 @@ spec:
         rolling back means both packages in one transaction. Explicit
         overrides (rpm --nodeps, dpkg --force-*) are not covered. Neither is
         the kensa-rules package Kensa publishes under the same name and path:
-        it declares no engine requirement, and openwatch's dependency on the
-        name accepts it. That exposure is disclosed, not prevented (CP
-        bugs/OW-081, criterion 3b).
+        it declares no dependency and runs no install script, and openwatch's
+        unversioned dependency on the name accepts it. On v0.8.0-rc.5 and
+        earlier, which provide no engine, a kensa-rules package from either
+        publisher satisfies openwatch; on v0.8.0 and later, Kensa's package
+        can replace OpenWatch's corpus with no check. When the engine cannot
+        load the corpus, serve keeps running and GET /api/v1/health answers
+        healthy, the journal says "kensa scan wiring unavailable" at start,
+        every scan ends failed with reason kensa_error, and a separate
+        openwatch worker exits at start. Recovery is to reinstall the
+        kensa-rules package from the OpenWatch release that matches openwatch,
+        restart the service, and remove any Kensa package repository from the
+        host. That exposure is disclosed in the release notes and the upgrade
+        runbook, not prevented (CP bugs/OW-081, criterion 3b; accepted for
+        v0.8 and, separately, for v0.9).
       type: technical
       enforcement: error
 

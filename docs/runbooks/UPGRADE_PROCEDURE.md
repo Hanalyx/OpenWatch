@@ -1184,42 +1184,55 @@ The check travels with the `kensa-rules` package that OpenWatch builds and
 publishes with each release. Kensa also publishes a package named
 `kensa-rules`, from its own releases, with the same install path. **Kensa's
 package does not carry this check**, and nothing in `openwatch` refuses it:
-`openwatch` depends on the name `kensa-rules`, which either package
-satisfies. If a host has a Kensa package repository configured, or someone
+`openwatch` depends on the name `kensa-rules` with no version, which either
+package satisfies. Kensa's package declares no dependency and runs no install
+script. If a host has a Kensa package repository configured, or someone
 installs a `kensa-rules` file from a Kensa release, the package manager can
 put Kensa's corpus in place of OpenWatch's with no refusal.
 
 - **On `openwatch` 0.8.0-rc.5 or earlier**, which declares no engine, no
-  `kensa-rules` package of either origin is checked. A 0.10.0 or newer
-  corpus from any source makes every scan fail.
-- **On this release**, OpenWatch's own `kensa-rules` is checked as described
-  above. Whether a Kensa-published corpus loads depends on its version and is
-  not checked.
+  `kensa-rules` package of either origin is checked. Its engine, Kensa
+  v0.9.0, fails the whole 0.10.0 corpus and every later corpus measured
+  (0.12.0 and 0.13.0), so with any of them every scan fails.
+- **On 0.8.0 and later**, OpenWatch's own `kensa-rules` is checked as
+  described above. Whether a Kensa-published corpus loads depends on its
+  version and is not checked.
 
 This is a stated limit, not a protection. To stay inside what is tested,
 install `kensa-rules` only from the OpenWatch release that matches your
 `openwatch`, and do not configure a Kensa package repository on an OpenWatch
 host. To see which package is installed, look for the engine requirement,
-which only OpenWatch's package carries from this release on:
+which only OpenWatch's package carries, from 0.8.0 on:
 
 ```bash
 rpm -q --requires kensa-rules | grep openwatch-kensa-engine   # apt: dpkg -s kensa-rules | grep openwatch-kensa-engine
 ```
 
 No output means the installed package is Kensa's, or OpenWatch's from before
-this release. To put OpenWatch's package back, reinstall it from the matching
+0.8.0. To put OpenWatch's package back, reinstall it from the matching
 release (`sudo dnf install ./kensa-rules-<version>.noarch.rpm`; use
 `reinstall` in place of `install` when the same version is installed, and
 `downgrade` when a higher one is; on Debian,
 `sudo apt install --reinstall --allow-downgrades ./kensa-rules_<version>_all.deb`),
-then restart the service.
+then restart the service. Then remove the Kensa package repository from the
+host, so a routine upgrade cannot bring Kensa's package back.
 
 ### A corpus newer than the engine
 
 If a corpus newer than the engine is on disk anyway (installed with
-`rpm --nodeps` or `dpkg --force-depends`, or from a Kensa package), every
-scan fails. Either install
-the matching `openwatch`
+`rpm --nodeps` or `dpkg --force-depends`, or from a Kensa package), the
+engine may fail to load it. When it does, every scan fails, but the service
+keeps running:
+
+- `GET /api/v1/health` still answers `healthy`. It checks only the database.
+- The journal says `kensa scan wiring unavailable` when the service starts.
+- Every scan ends `failed`, with the reason `kensa_error`.
+- A separate `openwatch worker` does not start. It logs
+  `kensa scan wiring failed` and exits.
+
+If Kensa's package put the corpus there, reinstall OpenWatch's `kensa-rules`
+and remove the Kensa repository, as in the previous section. After a forced
+install, either install the matching `openwatch`
 (`sudo dpkg -i ./openwatch_<new-version>_<arch>.deb && sudo dpkg --configure -a`,
 or `sudo dnf install ./openwatch-<new-version>.<arch>.rpm`) or put the previous
 rules back (`sudo dpkg -i ./kensa-rules_<old-version>_all.deb`, or
