@@ -10,6 +10,25 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Security
+
+- **Built with Go 1.26.12 and `golang.org/x/net` v0.64.0** (was Go 1.26.11
+  and v0.60.0). It fixes three advisories in `net/http` (CP `bugs/OW-OW-216`):
+  - GO-2026-7049 (CVE-2026-97053): a client sending plain HTTP through an
+    `https://` proxy could pool the proxy connection under the target's
+    address.
+  - GO-2026-7051 (CVE-2026-97044): long, invalid hostnames could use excessive
+    CPU during IDNA conversion.
+  - GO-2026-7052 (CVE-2026-97047): a backend returning many trailers could use
+    excessive CPU in `ReverseProxy` and the HTTP/2 server.
+- **Where OpenWatch is affected.** `govulncheck` reports all three reachable
+  at symbol level, from the outbound HTTP client, the event stream and the
+  generated API handlers. OpenWatch does not use `ReverseProxy`. We have not
+  reproduced any of the three.
+- The `x/net` update raises `golang.org/x/crypto` to v0.60.0, `x/sync` to
+  v0.25.0, `x/sys` to v0.50.0 and `x/text` to v0.44.0. Their license texts are
+  unchanged.
+
 ## [0.8.6] Eyrie (2026-11-13)
 
 A patch release. It replaces 0.8.5, which was tagged and never published.
