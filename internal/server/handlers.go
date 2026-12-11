@@ -751,16 +751,31 @@ func writeJSON(w http.ResponseWriter, status int, v interface{}) {
 }
 
 // writeError emits the canonical error envelope per api/error_codes.yaml.
+// error.correlation_id is the response's X-Correlation-Id, omitted when
+// that header is empty (spec system-http-server C-15).
 func writeError(w http.ResponseWriter, status int, code, fault, msg string, retryable bool) {
 	env := api.ErrorEnvelope{}
 	env.Error.Code = code
 	env.Error.Fault = api.ErrorEnvelopeErrorFault(fault)
 	env.Error.Retryable = retryable
 	env.Error.HumanMessage = msg
+	if id := responseCorrelationID(w); id != "" {
+		env.Error.CorrelationId = &id
+	}
 	body, _ := json.Marshal(env)
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	_, _ = w.Write(body)
+}
+
+// responseCorrelationID is the X-Correlation-Id that
+// correlation.HTTPMiddleware, first in the chain, set on the response
+// before any handler ran. The middleware sets only a value that passed
+// correlation.SanitizeOrGenerate (at most 64 of [A-Za-z0-9_-]) or one it
+// generated, so an envelope that repeats it repeats nothing unchecked.
+// Empty when the writer is reached without the middleware.
+func responseCorrelationID(w http.ResponseWriter) string {
+	return w.Header().Get(correlation.HeaderName)
 }
 
 // itoa avoids strconv for the one site we use it; small ints only.

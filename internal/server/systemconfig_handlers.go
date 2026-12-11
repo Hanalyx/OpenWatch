@@ -208,20 +208,21 @@ func firstInvalidField(c systemconfig.ConnectivityConfig) string {
 // writeErrorDetail mirrors writeError but accepts a free-form detail
 // map so handlers can surface field-level diagnostics.
 func writeErrorDetail(w http.ResponseWriter, status int, code, fault, msg string, retryable bool, detail map[string]any) {
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	w.WriteHeader(status)
-	env := map[string]any{
-		"error": map[string]any{
-			"code":          code,
-			"fault":         fault,
-			"human_message": msg,
-			"retryable":     retryable,
-		},
+	errObj := map[string]any{
+		"code":          code,
+		"fault":         fault,
+		"human_message": msg,
+		"retryable":     retryable,
 	}
 	if len(detail) > 0 {
-		errObj := env["error"].(map[string]any)
 		errObj["detail"] = detail
 	}
+	if id := responseCorrelationID(w); id != "" {
+		errObj["correlation_id"] = id
+	}
+	env := map[string]any{"error": errObj}
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(env)
 }
 

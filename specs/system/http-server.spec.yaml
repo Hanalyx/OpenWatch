@@ -1,7 +1,7 @@
 spec:
   id: system-http-server
   title: HTTPS server with TLS hot-reload
-  version: "1.6.0"
+  version: "1.7.0"
   status: approved
   tier: 2
 
@@ -23,6 +23,7 @@ spec:
         - chi router with correlation + idempotency middleware
         - http.Server with locked timeouts
         - TLS GetCertificate with mtime cache
+        - One request body size limit for every route
       excludes:
         - Graceful shutdown verification under load
         - HTTP/3, QUIC
@@ -125,6 +126,12 @@ spec:
         A parameter-binding message names the parameter and never echoes the
         rejected value or the parser's internal error text, so a client
         cannot be reflected into a body and no internal detail leaks.
+        error.correlation_id is the response's X-Correlation-Id, which
+        correlation.HTTPMiddleware sets first in the chain to a client value
+        that passed its check (at most 64 of A-Z, a-z, 0-9, dash and
+        underscore, no reserved prefix) or to one it generated; a writer
+        reached without that header omits the field rather than sending an
+        empty string.
         Out of scope by construction: bodies produced by a proxy, load
         balancer or the kernel in front of the process; a client MUST treat
         a non-2xx whose body is not JSON as an infrastructure error rather
@@ -143,95 +150,1048 @@ spec:
         not shortened. CP bugs/OW-OW-131.
       type: technical
       enforcement: error
+    - id: C-17
+      description: >-
+        Every request body MUST be limited to 1 MiB (1048576 bytes) before
+        any other middleware or any handler reads it. A request whose
+        Content-Length exceeds the limit, or whose body exceeds it while it
+        is read (a chunked body has no Content-Length), gets 413 with the
+        canonical error envelope: error.code validation.body_too_large,
+        error.fault client, error.retryable false and error.detail.max_bytes
+        1048576. Such a request reaches no handler and no idempotency
+        lookup or store, so it records no audit event and no
+        idempotency_keys row. A body at or under the limit reaches the
+        handler whole and unchanged. The limit is the same on every route:
+        every request body api/openapi.yaml declares is application/json,
+        and none needs more than 1 MiB (route inventory, OW-109). A route
+        that needs a larger body MUST be declared in this constraint, with
+        its limit, before it is added. Every operation with a requestBody
+        MUST declare the 413 response components.responses.BodyTooLarge in
+        api/openapi.yaml. A request whose declared Content-Length exceeds
+        the limit is refused from that number alone, before any body byte
+        is read or any buffer is sized from the declared length. CP
+        bugs/OW-OW-178.
+      type: security
+      enforcement: error
   acceptance_criteria:
     - id: AC-01
-      description: Server.Run() binds to cfg.Server.Listen and accepts HTTPS connections using TLSCert and TLSKey via GetCertificate.
+      description: >-
+        v1.7.0 concrete form. Server.Run binds to cfg.Server.Listen and
+        accepts HTTPS connections through GetCertificate: a GET over TLS to
+        a registered route returns that route's 204, and the certificate the
+        handshake presents is byte-identical to the one in
+        cfg.Server.TLSCert. Canceling Run's context then makes Run return
+        nil.
       priority: critical
       references_constraints: [C-01]
+      inputs:
+        config:
+          server:
+            listen: {generated: test.free_loopback_address}
+            tls_cert: {generated: test.self_signed_certificate}
+            tls_key: {generated: test.self_signed_certificate_key}
+        route: GET /probe, which answers 204
+        request:
+          method: GET
+          path: /probe
+          scheme: https
+          credentials: none
+      expected_output:
+        status: 204
+        tls:
+          peer_certificate: $config.server.tls_cert
+        run_returns_after_cancel: nil
     - id: AC-02
-      description: http.Server constructed with ReadHeaderTimeout=10s, ReadTimeout=30s, WriteTimeout=60s, IdleTimeout=120s, MaxHeaderBytes=65536.
+      description: >-
+        v1.7.0 concrete form. The http.Server that New builds from
+        config.Defaults() has ReadHeaderTimeout 10s, ReadTimeout 30s,
+        WriteTimeout 60s, IdleTimeout 120s and MaxHeaderBytes 65536.
       priority: critical
       references_constraints: [C-03, C-04, C-05, C-06, C-07]
+      inputs:
+        config: config.Defaults()
+        construct: server.New(config, nil)
+      expected_output:
+        http_server:
+          ReadHeaderTimeout: 10s
+          ReadTimeout: 30s
+          WriteTimeout: 60s
+          IdleTimeout: 120s
+          MaxHeaderBytes: 65536
     - id: AC-03
-      description: tls.Config.MinVersion is tls.VersionTLS12 (or higher); GetCertificate callback set.
+      description: >-
+        v1.7.0 concrete form. The tls.Config that New builds has MinVersion
+        tls.VersionTLS12 or higher and a GetCertificate callback.
       priority: critical
       references_constraints: [C-08]
+      inputs:
+        config: config.Defaults()
+        construct: server.New(config, nil)
+      expected_output:
+        tls_config:
+          min_version_at_least: tls.VersionTLS12
+          get_certificate: set
     - id: AC-04
-      description: GetCertificate called twice within 5-second cache window returns cached cert (one disk read).
+      description: >-
+        v1.7.0 concrete form. The certificate cache of a server built by
+        New lasts 5 seconds (C-09), and two GetCertificate calls inside the
+        window return the same cached certificate without reading the files
+        again: the cert and key files are replaced with a certificate for
+        another CN between the calls, and the second call still returns the
+        first one.
       priority: high
       references_constraints: [C-09]
+      inputs:
+        config:
+          server:
+            tls_cert: {generated: test.certificate_cn_test_1}
+            tls_key: {generated: test.certificate_cn_test_1_key}
+        construct: server.New(config, nil)
+        between_calls: the cert and key files are replaced with a certificate whose CN is test-2
+      expected_output:
+        cache_ttl: 5s
+        second_call:
+          same_certificate_as_first_call: true
+          common_name: test-1
     - id: AC-05
-      description: GetCertificate called after cache window expires re-reads from disk.
+      description: >-
+        v1.7.0 concrete form. A GetCertificate call after the cache window
+        has expired reads the files again: with a 50 ms window, files
+        replaced with a certificate for CN test-2, and an 80 ms wait, the
+        second call returns a different certificate whose CN is test-2.
       priority: high
+      references_constraints: [C-09]
+      inputs:
+        cert_files: {generated: test.certificate_cn_test_1}
+        cache_ttl: 50ms
+        between_calls: the files are replaced with a certificate whose CN is test-2, then 80 ms pass
+      expected_output:
+        second_call:
+          same_certificate_as_first_call: false
+          common_name: test-2
     - id: AC-06
-      description: Replacing cert/key files on disk causes subsequent (post-cache) handshake to present new certificate.
+      description: >-
+        v1.7.0 concrete form. Replacing the cert and key files on disk makes
+        the next TLS handshake after the cache window present the new
+        certificate. Both handshakes go through the tls.Config that New
+        builds: the first presents CN original, and after the files are
+        rotated to CN rotated and the window passes, the next presents CN
+        rotated.
       priority: critical
+      references_constraints: [C-09]
+      inputs:
+        config:
+          server:
+            tls_cert: {generated: test.certificate_cn_original}
+            tls_key: {generated: test.certificate_cn_original_key}
+        construct: server.New(config, nil), certificate cache window 50 ms
+        rotation: the files are replaced with a certificate whose CN is rotated, then 80 ms pass
+      expected_output:
+        first_handshake:
+          peer_common_name: original
+        handshake_after_rotation:
+          peer_common_name: rotated
     - id: AC-07
-      description: GetCertificate returns non-nil error if cert or key file is missing/malformed.
+      description: >-
+        v1.7.0 concrete form. GetCertificate returns a non-nil error and no
+        certificate when the cert or key file is missing or malformed,
+        including when an earlier call loaded a good pair and the files are
+        gone once the cache window has passed: there is no fallback to the
+        stale cached certificate. Five named cases.
       priority: high
+      references_constraints: [C-09]
+      inputs:
+        cache_ttl: 50ms
+        cases:
+          cert_missing:
+            files: a valid key file, and no cert file
+          key_missing:
+            files: a valid cert file, and no key file
+          cert_malformed:
+            files: a valid key file, and a cert file holding "not a certificate"
+          key_malformed:
+            files: a valid cert file, and a key file holding "not a key"
+          removed_after_a_good_load:
+            files: a valid pair, loaded once, then both removed and 80 ms passed
+      expected_output:
+        error: non-nil
+        certificate: nil
     - id: AC-08
-      description: chi router has correlation.HTTPMiddleware mounted as first middleware before any handler.
+      description: >-
+        v1.7.0 concrete form. correlation.HTTPMiddleware is the first entry
+        in the chi router's middleware stack that New builds, and a handler
+        on that router finds on its request context the same correlation id
+        the response carries in X-Correlation-Id.
       priority: critical
       references_constraints: [C-02]
+      inputs:
+        config: config.Defaults()
+        construct: server.New(config, nil)
+        route: GET /probe, which reads correlation.From(ctx) and answers 204
+        request:
+          method: GET
+          path: /probe
+          credentials: none
+      expected_output:
+        router_middlewares:
+          first: correlation.HTTPMiddleware
+        status: 204
+        handler_context_correlation_id: $response.headers.X-Correlation-Id
     - id: AC-09
-      description: GET to any path returns a response carrying an X-Correlation-Id header (req- prefix when no client header).
+      description: >-
+        v1.7.0 concrete form. A GET to any path returns a response carrying
+        X-Correlation-Id: a generated id, req- and 16 lowercase hex digits,
+        when the request sent none, and the client's own id when it sent a
+        valid one. Four named cases: a registered route with and without a
+        client id, an unmatched /api/ path without one, and an SPA client
+        route with one.
       priority: critical
+      references_constraints: [C-02]
+      inputs:
+        config: config.Defaults()
+        construct: server.New(config, nil)
+        route: GET /probe, which answers 204
+        cases:
+          route_without_header:
+            request: {method: GET, path: /probe, credentials: none}
+            status: 204
+            correlation_id: {generated: correlation.Generate}
+          route_with_client_header:
+            request: {method: GET, path: /probe, credentials: none, headers: {X-Correlation-Id: my-client-001}}
+            status: 204
+            correlation_id: my-client-001
+          unmatched_api_path_without_header:
+            request: {method: GET, path: /api/v1/definitely-not-a-route, credentials: none}
+            status: 404
+            correlation_id: {generated: correlation.Generate}
+          spa_path_with_client_header:
+            request: {method: GET, path: /hosts, credentials: none, headers: {X-Correlation-Id: my-client-002}}
+            status: 200
+            correlation_id: my-client-002
+      expected_output:
+        status: $case.status
+        headers:
+          X-Correlation-Id: $case.correlation_id
+        generated_id_pattern: ^req-[0-9a-f]{16}$
     - id: AC-10
-      description: HTTP request during ctx cancellation is either served to completion or rejected cleanly; no panic.
+      description: >-
+        v1.7.0 concrete form. A GET in flight when Run's context is canceled
+        is either served to completion with 200 or rejected cleanly with a
+        closed connection, within 3 seconds, and Run then returns nil within
+        5 seconds without a panic. The request is in flight: the test
+        cancels only once the handler has signaled that it started.
       priority: high
+      inputs:
+        config:
+          server:
+            listen: {generated: test.free_loopback_address}
+            tls_cert: {generated: test.self_signed_certificate}
+            tls_key: {generated: test.self_signed_certificate_key}
+        route: GET /slow, which sleeps 100 ms and answers 200
+        request:
+          method: GET
+          path: /slow
+          scheme: https
+          credentials: none
+        cancel: after the handler has started
+      expected_output:
+        in_flight_request:
+          one_of:
+            - status: 200
+            - transport_error: connection closed
+          within: 3s
+        run_returns: nil
+        run_returns_within: 5s
     - id: AC-11
-      description: Run returns the first non-nil error from ListenAndServeTLS that is not http.ErrServerClosed.
+      description: >-
+        v1.7.0 concrete form. When ListenAndServeTLS fails, Run returns that
+        error, not http.ErrServerClosed, and returns it at once rather than
+        when its context ends. Two named cases: the listen address is
+        already in use, and the certificate file is missing.
       priority: medium
+      inputs:
+        run_context_timeout: 5s
+        cases:
+          address_in_use:
+            listen: an address another listener holds
+            tls_cert: {generated: test.self_signed_certificate}
+            wraps: syscall.EADDRINUSE
+          cert_file_missing:
+            listen: {generated: test.free_loopback_address}
+            tls_cert: a path with no file
+            wraps: fs.ErrNotExist
+      expected_output:
+        run_error:
+          not_nil: true
+          is_http_err_server_closed: false
+          wraps: $case.wraps
+        returned_before_context_ended: true
     - id: AC-12
-      description: GET / returns the embedded SPA index.html with a 200 status and a text/html content type.
+      description: >-
+        v1.7.0 concrete form. GET / returns 200 with a text/html content
+        type, and the body is the embedded spa/index.html, byte for byte.
       priority: high
       references_constraints: [C-10]
+      inputs:
+        handler: newSPAHandler(), over the embedded spa/ tree
+        request:
+          method: GET
+          path: /
+          credentials: none
+      expected_output:
+        status: 200
+        headers:
+          Content-Type: text/html, with any parameters
+        body: the embedded spa/index.html
     - id: AC-13
-      description: GET a non-API, unmatched path (a client-side route such as /hosts) returns the SPA index.html (200) so deep links and reloads resolve.
+      description: >-
+        v1.7.0 concrete form. GET of a non-API path that names no file, a
+        client-side route, returns 200 with a text/html content type and
+        the embedded spa/index.html, so deep links and reloads resolve. Two
+        named cases: /hosts and /hosts/deep/link.
       priority: high
       references_constraints: [C-10]
+      inputs:
+        handler: newSPAHandler(), over the embedded spa/ tree
+        cases:
+          hosts:
+            request: {method: GET, path: /hosts, credentials: none}
+          hosts_deep_link:
+            request: {method: GET, path: /hosts/deep/link, credentials: none}
+      expected_output:
+        status: 200
+        headers:
+          Content-Type: text/html, with any parameters
+        body: the embedded spa/index.html
     - id: AC-14
-      description: GET an unmatched /api/ path returns 404 and does NOT serve the SPA index.html.
+      description: >-
+        v1.7.0 concrete form. GET of an unmatched /api/ path returns 404
+        and does not serve the SPA: the content type is not text/html and
+        the body is not index.html. Three named cases.
       priority: critical
       references_constraints: [C-10]
+      inputs:
+        handler: newSPAHandler(), over the embedded spa/ tree
+        cases:
+          unknown_v1_route:
+            request: {method: GET, path: /api/v1/definitely-not-a-route, credentials: none}
+          unknown_api_version:
+            request: {method: GET, path: /api/v2/hosts, credentials: none}
+          api_root:
+            request: {method: GET, path: /api/, credentials: none}
+      expected_output:
+        status: 404
+        headers:
+          Content-Type: anything but text/html
+        body: anything but the embedded spa/index.html
     - id: AC-15
-      description: A compressible static asset is gzip-encoded (Content-Encoding gzip, Vary Accept-Encoding, body decodes to the original) when and only when the request sends Accept-Encoding gzip; without it the response is identity-encoded.
+      description: >-
+        v1.7.0 concrete form. A compressible static asset is gzip-encoded
+        when and only when the request accepts gzip. With gzip accepted the
+        response has Content-Encoding gzip, Vary naming Accept-Encoding, and
+        a body that decodes to the original asset exactly. Without it, the
+        response has no Content-Encoding and the body is the original
+        asset. Three named cases.
       priority: high
       references_constraints: [C-11]
+      inputs:
+        handler: newSPAHandlerFS over a fixture tree
+        asset:
+          path: assets/app.js
+          content: {generated: test.spa_fixture_app_js}
+        request:
+          method: GET
+          path: /assets/app.js
+          credentials: none
+        cases:
+          accepts_gzip:
+            accept_encoding: gzip, deflate, br
+            content_encoding: gzip
+          no_accept_encoding:
+            accept_encoding: none sent
+            content_encoding: none
+          accepts_br_only:
+            accept_encoding: br
+            content_encoding: none
+      expected_output:
+        status: 200
+        headers:
+          Content-Encoding: $case.content_encoding
+          Vary_when_gzip: names Accept-Encoding
+        decoded_body: $asset.content
     - id: AC-16
-      description: A content-hashed asset under assets/ is served with Cache-Control immutable + max-age=31536000 and an ETag; a matching If-None-Match returns 304; index.html is served Cache-Control no-cache so a new deploy is picked up.
+      description: >-
+        v1.7.0 concrete form. A content-hashed asset under assets/ is served
+        with Cache-Control carrying immutable and max-age=31536000, and a
+        quoted strong ETag; index.html is served with Cache-Control
+        no-cache, so a new deploy is picked up. Through 1.6.0 this criterion
+        also held the 304 revalidation, now AC-27. Two named cases.
       priority: high
       references_constraints: [C-11]
+      inputs:
+        handler: newSPAHandlerFS over a fixture tree
+        cases:
+          hashed_asset:
+            request: {method: GET, path: /assets/app.js, credentials: none}
+            headers:
+              Cache-Control: directives include immutable and max-age=31536000
+              ETag: a quoted strong tag
+          index_html:
+            request: {method: GET, path: /, credentials: none}
+            headers:
+              Cache-Control: no-cache
+      expected_output:
+        status: 200
+        headers: $case.headers
     - id: AC-17
-      description: Every response carries Strict-Transport-Security (max-age >= 1 year, includeSubDomains), Content-Security-Policy (with frame-ancestors 'none' and default-src 'self'), X-Content-Type-Options nosniff, X-Frame-Options DENY, and Referrer-Policy no-referrer. A request under /docs gets a CSP that relaxes script/style to 'unsafe-inline' (for Swagger UI) but still denies framing.
+      description: >-
+        v1.7.0 concrete form. Every response from the router New builds
+        carries Strict-Transport-Security with max-age of at least 31536000
+        and includeSubDomains, X-Content-Type-Options nosniff,
+        X-Frame-Options DENY, Referrer-Policy no-referrer, and a
+        Content-Security-Policy whose frame-ancestors is exactly 'none' and
+        whose default-src is exactly 'self'. The app CSP's script-src does
+        not allow 'unsafe-inline'; under /docs, script-src and style-src
+        allow 'unsafe-inline' for Swagger UI and framing is still denied.
+        Three named cases, one of them a 404.
       priority: high
       references_constraints: [C-12]
+      inputs:
+        config: config.Defaults()
+        construct: server.New(config, nil)
+        cases:
+          spa_route:
+            request: {method: GET, path: /dashboard, credentials: none}
+            script_src_unsafe_inline: false
+            style_src_unsafe_inline: not checked
+          unmatched_api_path:
+            request: {method: GET, path: /api/v1/definitely-not-a-route, credentials: none}
+            script_src_unsafe_inline: false
+            style_src_unsafe_inline: not checked
+          docs:
+            request: {method: GET, path: /docs, credentials: none}
+            script_src_unsafe_inline: true
+            style_src_unsafe_inline: true
+      expected_output:
+        headers:
+          Strict-Transport-Security:
+            max_age_at_least: 31536000
+            includeSubDomains: present
+          X-Content-Type-Options: nosniff
+          X-Frame-Options: DENY
+          Referrer-Policy: no-referrer
+          Content-Security-Policy:
+            frame-ancestors: ["'none'"]
+            default-src: ["'self'"]
+            script_src_unsafe_inline: $case.script_src_unsafe_inline
+            style_src_unsafe_inline: $case.style_src_unsafe_inline
     - id: AC-18
-      description: The rateLimiter allows up to its limit within the window and denies the limit+1th attempt for the same key (a different key is independent). After the per-IP login budget is exhausted, POST /api/v1/auth/login returns 429 with a Retry-After header.
+      description: >-
+        v1.7.0 concrete form. The rateLimiter allows up to its limit within
+        the window and denies the next attempt for the same key, while a
+        different key is independent: with a limit of 3 a minute, attempts
+        1 to 3 for ip-a are allowed, the fourth is denied, and the first
+        for ip-b is allowed. Through 1.6.0 this criterion also held the
+        HTTP 429 for the login, now AC-28.
       priority: high
       references_constraints: [C-13]
+      inputs:
+        limiter: newRateLimiter(3, 1 minute)
+        attempts: [ip-a, ip-a, ip-a, ip-a, ip-b]
+      expected_output:
+        allowed: [true, true, true, false, true]
     - id: AC-19
-      description: A cookie-authenticated unsafe request (session cookie present) with no X-CSRF-Token, or a header that does not match the XSRF-TOKEN cookie, returns 403 authz.csrf_invalid; the same request with a matching X-CSRF-Token proceeds. A request carrying no session cookie, or an Authorization (Bearer) header, or to an /api/v1/auth/* path, is exempt. POST /auth/login Set-Cookies a non-HttpOnly XSRF-TOKEN.
+      description: >-
+        v1.7.0 concrete form. A cookie-authenticated unsafe request, the
+        viewer's session cookie on POST /api/v1/diagnostics:echo, whose
+        X-CSRF-Token is missing or does not match the XSRF-TOKEN cookie
+        returns 403 with the canonical error envelope (error.code
+        authz.csrf_invalid, error.fault client, error.retryable false), and
+        the handler does not run: no integration.plugin.executed event is
+        recorded for the request. Three named cases. Through 1.6.0 this
+        criterion also held the matching pair, the exemptions and the
+        cookie's issue, now AC-29, AC-30 and AC-31.
       priority: critical
       references_constraints: [C-14]
+      inputs:
+        operation: postDiagnosticsEcho
+        caller:
+          role: viewer
+        request:
+          method: POST
+          path: /api/v1/diagnostics:echo
+          credentials: the viewer's openwatch_session cookie
+          headers:
+            Idempotency-Key: $case.correlation_id
+            X-Correlation-Id: $case.correlation_id
+          body: {message: ac19 <case name>}
+        cases:
+          header_missing:
+            xsrf_cookie: ac19-token
+            x_csrf_token: none
+            correlation_id: ac19-header_missing
+          header_mismatched:
+            xsrf_cookie: ac19-token
+            x_csrf_token: ac19-other
+            correlation_id: ac19-header_mismatched
+          cookie_missing:
+            xsrf_cookie: none
+            x_csrf_token: ac19-token
+            correlation_id: ac19-cookie_missing
+      expected_output:
+        status: 403
+        schema: ErrorEnvelope
+        body:
+          error:
+            code: authz.csrf_invalid
+            fault: client
+            retryable: false
+        audit:
+          - action: integration.plugin.executed
+            count: 0
     - id: AC-20
       description: >-
-        GET an unmatched /api/ path returns 404 with the envelope
-        (code request.not_found), DELETE /api/v1/health returns 405 with the
-        envelope (code request.method_not_allowed), and GET
-        /api/v1/audit/events?limit=abc as a viewer returns 400 with the
-        envelope (code request.invalid_parameter) whose human_message names
-        limit and does not contain abc; each carries Content-Type
-        application/json and an X-Correlation-Id header. A source walk of
-        internal/server finds no bare http.Error call outside tests, so a
-        new plain-text error cannot be added without failing this criterion.
+        v1.7.0 concrete form. The three 4xx responses that no handler
+        produces carry the canonical error envelope with every C-15 field,
+        Content-Type application/json, and the request's X-Correlation-Id:
+        GET of an unmatched /api/ path returns 404 request.not_found,
+        DELETE /api/v1/health returns 405 request.method_not_allowed, and
+        GET /api/v1/audit/events?limit=abc as a viewer returns 400
+        request.invalid_parameter whose human_message names limit and whose
+        body does not contain abc. Each has error.fault client,
+        error.retryable false, and error.correlation_id equal to the id
+        the request sent. Three named cases. Through 1.6.0 this criterion
+        also held the source walk, now AC-32.
       priority: high
       references_constraints: [C-15]
+      inputs:
+        caller:
+          role: viewer
+        cases:
+          unmatched_api_path:
+            request: {method: GET, path: /api/v1/definitely-not-a-route, credentials: the viewer's session cookie, headers: {X-Correlation-Id: ac20-unmatched-api-path}}
+            correlation_id: ac20-unmatched-api-path
+            status: 404
+            code: request.not_found
+          method_not_allowed:
+            request: {method: DELETE, path: /api/v1/health, credentials: the viewer's session cookie, headers: {X-Correlation-Id: ac20-method-not-allowed}}
+            correlation_id: ac20-method-not-allowed
+            status: 405
+            code: request.method_not_allowed
+          invalid_parameter:
+            operation: getAuditEvents
+            request:
+              method: GET
+              path: "/api/v1/audit/events?limit=abc"
+              credentials: the viewer's session cookie
+              headers: {X-Correlation-Id: ac20-invalid-parameter}
+            correlation_id: ac20-invalid-parameter
+            status: 400
+            code: request.invalid_parameter
+            human_message_names: limit
+            absent: [abc, anywhere in the body]
+      expected_output:
+        status: $case.status
+        schema: ErrorEnvelope
+        headers:
+          Content-Type: application/json
+          X-Correlation-Id: $case.correlation_id
+        body:
+          error:
+            code: $case.code
+            fault: client
+            retryable: false
+            correlation_id: $case.correlation_id
     - id: AC-21
       description: >-
         With an SSE stream open through the real events handler on a running
         TLS server, canceling Run's context makes Run return nil within 5
         seconds, and the client's stream ends. A plain request in flight at
-        the same moment is still served to completion with 200.
+        the same moment is still served to completion with 200. Concrete
+        form in v1.7.0.
       priority: high
       references_constraints: [C-16]
+      inputs:
+        config:
+          server:
+            listen: {generated: test.free_loopback_address}
+            tls_cert: {generated: test.self_signed_certificate}
+            tls_key: {generated: test.self_signed_certificate_key}
+        event_bus: eventbus.NewBus()
+        sse_stream:
+          request: GET /sse-probe?topics=host.changed through GetEventsStream as an admin
+          status: 200
+          content_type: text/event-stream
+        in_flight_request:
+          request: GET /slow, which answers 200 after 500 ms, or 503 if its request context ends first
+          cancel: after the handler has started
+      expected_output:
+        run_returns: nil
+        run_returns_within: 5s
+        sse_stream_ended_within_after_run: 1s
+        in_flight_request:
+          status: 200
+    - id: AC-22
+      description: >-
+        v1.7.0 - An anonymous POST /api/v1/auth/login (postAuthLogin) whose
+        body exceeds 1048576 bytes returns 413 with the canonical error
+        envelope (error.code validation.body_too_large, error.fault client,
+        error.retryable false, error.detail.max_bytes 1048576), the
+        request's X-Correlation-Id and C-12's X-Content-Type-Options nosniff,
+        and the login handler never runs: the
+        body carries the correct password of an existing account, yet no
+        auth.login.success or auth.login.failure event is recorded for the
+        request. Two named cases: a declared Content-Length one byte over
+        the limit, and a chunked body with no Content-Length.
+      priority: critical
+      references_constraints: [C-17, C-12]
+      inputs:
+        operation: postAuthLogin
+        caller: anonymous
+        account:
+          username: ac22-signin
+          password: {generated: users.password}
+        request:
+          method: POST
+          path: /api/v1/auth/login
+          credentials: none
+          content_type: application/json
+          body: >-
+            {"username":"ac22-signin","password":"<account password>","padding":"aaa..."},
+            with padding filled to body_bytes
+        cases:
+          declared_length:
+            content_length: 1048577
+            body_bytes: 1048577
+            correlation_id: ac22-declared-length
+          chunked:
+            transfer_encoding: chunked
+            body_bytes: 2097152
+            correlation_id: ac22-chunked
+      expected_output:
+        status: 413
+        schema: ErrorEnvelope
+        headers:
+          X-Correlation-Id: $case.correlation_id
+          X-Content-Type-Options: nosniff
+        body:
+          error:
+            code: validation.body_too_large
+            fault: client
+            retryable: false
+            correlation_id: $case.correlation_id
+            detail:
+              max_bytes: 1048576
+        audit:
+          - action: auth.login.success
+            count: 0
+          - action: auth.login.failure
+            count: 0
+    - id: AC-23
+      description: >-
+        v1.7.0 - A signed-in viewer's POST /api/v1/diagnostics:echo
+        (postDiagnosticsEcho) with an Idempotency-Key and a body over
+        1048576 bytes returns 413 with the canonical error envelope
+        (error.code validation.body_too_large, error.fault client,
+        error.retryable false, error.detail.max_bytes 1048576), stores no
+        idempotency_keys row for the caller and key, and records no
+        integration.plugin.executed event for the request. The body is a
+        valid echo request after leading JSON white space, so a server
+        without the limit answers 200 and stores a row. Two named cases: a
+        declared Content-Length one byte over the limit, and a chunked body
+        with no Content-Length.
+      priority: critical
+      references_constraints: [C-17]
+      inputs:
+        operation: postDiagnosticsEcho
+        caller:
+          role: viewer
+          id: {generated: users.id}
+        request:
+          method: POST
+          path: /api/v1/diagnostics:echo
+          credentials: session cookie with a matching X-CSRF-Token
+          content_type: application/json
+          headers:
+            Idempotency-Key: $case.idempotency_key
+          body: >-
+            body_bytes minus the object's length of spaces, then
+            {"message":"<case message>"}
+        cases:
+          declared_length:
+            content_length: 1048577
+            body_bytes: 1048577
+            idempotency_key: ac23-declared-length
+            message: ac23 declared length
+            correlation_id: ac23-declared-length
+          chunked:
+            transfer_encoding: chunked
+            body_bytes: 2097152
+            idempotency_key: ac23-chunked
+            message: ac23 chunked
+            correlation_id: ac23-chunked
+      expected_output:
+        status: 413
+        schema: ErrorEnvelope
+        body:
+          error:
+            code: validation.body_too_large
+            fault: client
+            retryable: false
+            correlation_id: $case.correlation_id
+            detail:
+              max_bytes: 1048576
+        state:
+          idempotency_keys:
+            row: {actor_id: $caller.id, key: $case.idempotency_key}
+            count: 0
+        audit:
+          - action: integration.plugin.executed
+            count: 0
+    - id: AC-24
+      description: >-
+        v1.7.0 - A signed-in viewer's POST /api/v1/diagnostics:echo
+        (postDiagnosticsEcho) with an Idempotency-Key and a body of exactly
+        1048576 bytes, the limit, returns 200 with an EchoResponse whose
+        echoed field is the message at the very end of the body, and stores
+        one idempotency_keys row for the caller and key with
+        response_status 200. The message follows the white space, so a body
+        cut short anywhere fails to decode. Two named cases: a declared
+        Content-Length and a chunked body.
+      priority: critical
+      references_constraints: [C-17]
+      inputs:
+        operation: postDiagnosticsEcho
+        caller:
+          role: viewer
+          id: {generated: users.id}
+        request:
+          method: POST
+          path: /api/v1/diagnostics:echo
+          credentials: session cookie with a matching X-CSRF-Token
+          content_type: application/json
+          headers:
+            Idempotency-Key: $case.idempotency_key
+          body: >-
+            body_bytes minus the object's length of spaces, then
+            {"message":"<case message>"}
+        cases:
+          declared_length:
+            content_length: 1048576
+            body_bytes: 1048576
+            idempotency_key: ac24-declared-length
+            message: ac24 at the limit, declared
+          chunked:
+            transfer_encoding: chunked
+            body_bytes: 1048576
+            idempotency_key: ac24-chunked
+            message: ac24 at the limit, chunked
+      expected_output:
+        status: 200
+        schema: EchoResponse
+        body:
+          echoed: $case.message
+        state:
+          idempotency_keys:
+            row: {actor_id: $caller.id, key: $case.idempotency_key}
+            count: 1
+            response_status: 200
+    - id: AC-25
+      description: >-
+        v1.7.0 - Every operation in api/openapi.yaml that declares a
+        requestBody declares application/json as its only content type, so
+        no route takes an upload or another body form that C-17's single 1
+        MiB limit was not sized for. An operation that declares any other
+        content type is named in the failure.
+      priority: high
+      references_constraints: [C-17]
+      inputs:
+        contract: api/openapi.yaml
+        read: the content types of every operation's requestBody, following $ref into components.requestBodies
+      expected_output:
+        operations_with_a_body_type_other_than_application_json: []
+        operations_with_a_request_body_minimum: 1
+    - id: AC-26
+      description: >-
+        v1.7.0 - Every operation in api/openapi.yaml that declares a
+        requestBody declares a 413 response that is a $ref to
+        components.responses.BodyTooLarge, and that component's
+        application/json schema is ErrorEnvelope, so a new route with a
+        body cannot leave out the limit's response. An operation without a
+        request body declares no 413. An operation that breaks either rule
+        is named in the failure.
+      priority: high
+      references_constraints: [C-17]
+      inputs:
+        contract: api/openapi.yaml
+        read: >-
+          every operation's requestBody and its responses['413'], and
+          components.responses.BodyTooLarge
+      expected_output:
+        operations_with_a_body_and_no_413_ref: []
+        operations_without_a_body_that_declare_413: []
+        component:
+          name: BodyTooLarge
+          content_type: application/json
+          schema_ref: '#/components/schemas/ErrorEnvelope'
+        operations_with_a_request_body_minimum: 1
+    - id: AC-27
+      description: >-
+        v1.7.0, split from AC-16. A GET whose If-None-Match matches the
+        resource's ETag returns 304 with no body, both for a hashed asset
+        and for index.html, which is not immutable and so must revalidate
+        (C-11). Two named cases.
+      priority: high
+      references_constraints: [C-11]
+      inputs:
+        handler: newSPAHandlerFS over a fixture tree
+        cases:
+          hashed_asset:
+            path: /assets/app.js
+          index_html:
+            path: /
+        request:
+          method: GET
+          path: $case.path
+          credentials: none
+          headers:
+            If-None-Match: the ETag of an earlier GET of the same path
+      expected_output:
+        status: 304
+        body_bytes: 0
+    - id: AC-28
+      description: >-
+        v1.7.0, split from AC-18. Once one client address has made 20
+        authentication attempts in a minute, the next POST to
+        /api/v1/auth/login or /api/v1/auth/mfa:verify returns 429 with a
+        Retry-After of a whole number of seconds from 1 to 60 and the
+        canonical error envelope with error.fault client and
+        error.retryable true, and the credential check does not run: no
+        auth.login.failure event is recorded for it, while the twentieth
+        attempt recorded one. The budget is keyed on the connection's
+        address, so a different X-Forwarded-For on every attempt does not
+        reset it. Three named cases, each on a fresh server. The error
+        code is not promised here: the server sends rate.limited and
+        api/error_codes.yaml declares rate_limit.exceeded.
+      priority: high
+      references_constraints: [C-13, C-15]
+      inputs:
+        budget: 20 attempts a minute per client address
+        cases:
+          login_same_ip:
+            operation: postAuthLogin
+            request:
+              method: POST
+              path: /api/v1/auth/login
+              credentials: none
+              body: {username: nobody-ratelimit, password: whatever1234}  # pragma: allowlist secret
+            x_forwarded_for: none
+            login_failure_audit_for_attempt_20: 1
+          login_rotating_x_forwarded_for:
+            operation: postAuthLogin
+            request:
+              method: POST
+              path: /api/v1/auth/login
+              credentials: none
+              body: {username: nobody-ratelimit, password: whatever1234}  # pragma: allowlist secret
+            x_forwarded_for: 203.0.113.<attempt number>
+            login_failure_audit_for_attempt_20: 1
+          mfa_verify_same_ip:
+            operation: postAuthMFAVerify
+            request:
+              method: POST
+              path: /api/v1/auth/mfa:verify
+              credentials: none
+              body: {challenge_token: ac28-not-a-token, code: "000000"}
+            x_forwarded_for: none
+            login_failure_audit_for_attempt_20: not checked
+        attempts_1_to_20: any status but 429
+      expected_output:
+        status: 429
+        schema: ErrorEnvelope
+        headers:
+          Retry-After: a whole number of seconds from 1 to 60
+        body:
+          error:
+            fault: client
+            retryable: true
+        audit:
+          - action: auth.login.failure
+            count: 0
+            for: attempt 21, in the login cases
+    - id: AC-29
+      description: >-
+        v1.7.0, split from AC-19. The viewer's cookie-authenticated POST
+        /api/v1/diagnostics:echo with an X-CSRF-Token equal to its
+        XSRF-TOKEN cookie passes the check: 200 with the echoed message,
+        and one integration.plugin.executed event for the request.
+      priority: critical
+      references_constraints: [C-14]
+      inputs:
+        operation: postDiagnosticsEcho
+        caller:
+          role: viewer
+        message: ac29 matching pair
+        request:
+          method: POST
+          path: /api/v1/diagnostics:echo
+          credentials: the viewer's openwatch_session cookie, XSRF-TOKEN cookie ac29-token
+          headers:
+            X-CSRF-Token: ac29-token
+            Idempotency-Key: ac29-matching
+            X-Correlation-Id: ac29-matching
+          body: {message: $message}
+      expected_output:
+        status: 200
+        schema: EchoResponse
+        body:
+          echoed: $message
+        audit:
+          - action: integration.plugin.executed
+            count: 1
+    - id: AC-30
+      description: >-
+        v1.7.0, split from AC-19. An unsafe request with no X-CSRF-Token
+        passes the CSRF middleware and gets its handler's own response when
+        it carries no session cookie, when it carries an Authorization
+        Bearer header beside the session cookie, or when its path is under
+        /api/v1/auth/. A handler may still check the pair itself, as logout
+        does (system-auth-identity C-42); this criterion covers the
+        middleware. Three named cases.
+      priority: critical
+      references_constraints: [C-14]
+      inputs:
+        account:
+          username: ac30-viewer
+          role: viewer
+          password: {generated: users.password}
+        login:
+          request: POST /api/v1/auth/login as $account.username
+          session_cookie: {generated: postAuthLogin.openwatch_session}
+          refresh_cookie: {generated: postAuthLogin.openwatch_refresh}
+          access_token: {generated: postAuthLogin.access_token}
+        cases:
+          no_session_cookie:
+            request:
+              method: POST
+              path: /api/v1/diagnostics:echo
+              credentials: none
+              body: {message: ac30 anonymous}
+            status: 401
+            body: {error: {code: auth.required}}
+          bearer_token:
+            request:
+              method: POST
+              path: /api/v1/diagnostics:echo
+              credentials: $login.session_cookie, and Authorization Bearer $login.access_token
+              body: {message: ac30 bearer}
+            status: 200
+            body: {echoed: ac30 bearer}
+          auth_path:
+            request:
+              method: POST
+              path: /api/v1/auth/refresh-cookie
+              credentials: $login.session_cookie and $login.refresh_cookie
+            status: 200
+            body: not checked
+      expected_output:
+        status: $case.status
+        body: $case.body
+    - id: AC-31
+      description: >-
+        v1.7.0, split from AC-19. A successful POST /api/v1/auth/login, and
+        a POST /api/v1/auth/refresh-cookie with the login's refresh cookie,
+        each Set-Cookie an XSRF-TOKEN the SPA can read: not HttpOnly,
+        Secure, SameSite Lax, Path /, and a value of 64 lowercase hex
+        digits. Two named cases.
+      priority: critical
+      references_constraints: [C-14]
+      inputs:
+        account:
+          username: ac31-signin
+          password: {generated: users.password}
+        cases:
+          login:
+            operation: postAuthLogin
+            request: {method: POST, path: /api/v1/auth/login, credentials: none, body: {username: $account.username, password: $account.password}}
+          refresh_cookie:
+            operation: postAuthRefreshCookie
+            request: {method: POST, path: /api/v1/auth/refresh-cookie, credentials: the login's openwatch_refresh cookie}
+      expected_output:
+        status: 200
+        set_cookie:
+          XSRF-TOKEN:
+            value: {generated: newCSRFToken, pattern: "^[0-9a-f]{64}$"}
+            HttpOnly: false
+            Secure: true
+            SameSite: Lax
+            Path: /
+    - id: AC-32
+      description: >-
+        v1.7.0, split from AC-20. A walk of the non-test Go files in
+        internal/server finds no call to http.Error, so a new plain-text
+        error response cannot be added without failing this criterion. The
+        walk must read at least one file.
+      priority: high
+      references_constraints: [C-15]
+      inputs:
+        source: internal/server/*.go, excluding *_test.go
+        pattern: \bhttp\.Error\(
+      expected_output:
+        files_calling_http_error: []
+        files_scanned_minimum: 1
+    - id: AC-33
+      description: >-
+        v1.7.0. A request whose declared Content-Length exceeds the limit is
+        refused by the body-limit middleware from that number alone: 413
+        validation.body_too_large, no body byte read, and the next handler
+        never runs. A declaration far over the limit with a short body
+        therefore never reaches the handler with the short body, and no
+        buffer is sized from the declared length. Two named cases.
+      priority: critical
+      references_constraints: [C-17]
+      inputs:
+        unit: limitRequestBody(maxRequestBodyBytes) wrapping a handler that records whether it ran
+        request: {method: POST, path: /api/v1/auth/login}
+        body_reader: counts the bytes the middleware reads
+        cases:
+          one_byte_over:
+            content_length: 1048577
+            body_bytes_sent: 1048577
+          declared_64_MiB_sends_ten_bytes:
+            content_length: 67108864
+            body_bytes_sent: 10
+      expected_output:
+        status: 413
+        body:
+          error:
+            code: validation.body_too_large
+        body_bytes_read: 0
+        next_handler_ran: false
+    - id: AC-34
+      description: >-
+        v1.7.0. Each of internal/server's three envelope writers (writeError,
+        writeErrorWithDetail, writeErrorDetail) sets error.correlation_id
+        to the response's X-Correlation-Id header, and omits the key when
+        that header is empty, as when a writer is reached without
+        correlation.HTTPMiddleware. Six named cases: three writers, each
+        with and without the header.
+      priority: high
+      references_constraints: [C-15]
+      inputs:
+        unit: each writer called on an httptest.ResponseRecorder
+        writers: [writeError, writeErrorWithDetail, writeErrorDetail]
+        cases:
+          with_header:
+            response_header: {X-Correlation-Id: "ac34-<writer name in lower case>"}
+          without_header:
+            response_header: {}
+      expected_output:
+        with_header:
+          schema: ErrorEnvelope
+          body:
+            error:
+              correlation_id: $case.response_header.X-Correlation-Id
+        without_header:
+          schema: ErrorEnvelope
+          body_error_keys_exclude: [correlation_id]
