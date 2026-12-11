@@ -858,7 +858,9 @@ spec:
         run passes. `-p 1` tests one package at a time, because the packages
         share one test database. v1.72.0: it passes
         -tags=openwatch_adapter_fixture, as CI does, and both credprotect
-        test packages hold tests in that build.
+        test packages hold tests in that build. Every package a tagged
+        `go list ./...` finds is also in the untagged list that CI and strict
+        test, so a package of tag-only files cannot drop out of CI.
       priority: critical
       references_constraints: [C-04]
       inputs:
@@ -868,6 +870,7 @@ spec:
         exit_code: 0
         commands_run: ["go test -tags=openwatch_adapter_fixture -race -p 1 ./..."]
         credprotect_test_packages_with_tests: [internal/credprotect, internal/credprotect/acceptance]
+        tagged_packages_missing_from_untagged_go_list: []
     - id: AC-05
       description: >-
         `make check` runs vet, lint, vuln and test-race in that order, then
