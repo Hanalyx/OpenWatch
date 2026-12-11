@@ -51,6 +51,48 @@ const (
 		"see docs/runbooks/KENSA_REMEDIATION_STORE.md"
 )
 
+// RefusalRuleCorpusUnavailableMessage is the fixed text for
+// rule_corpus_unavailable.
+const RefusalRuleCorpusUnavailableMessage = "the Kensa rule corpus is not loaded on this server"
+
+// RefusalNoticeFallback is the notice for a code RefusalNotice does not name.
+const RefusalNoticeFallback = "remediation is unavailable on this server"
+
+// RefusalNotice is the fixed text for a refusal code, for the
+// remediation-failure notification (api-remediation AC-27). Every
+// remediation:execute holder reads that notification, so it names no server
+// path, key ID or directory; a refusal's Message, which can, stays on the
+// request for the operator who fixes it.
+func RefusalNotice(code string) string {
+	switch code {
+	case RefusalEvidenceKeyNotConfigured:
+		return "no Kensa evidence signing key is configured"
+	case RefusalEvidenceKeyMissing:
+		return "the Kensa evidence signing key does not exist"
+	case RefusalEvidenceKeyUnreadable:
+		return "the Kensa evidence signing key cannot be read"
+	case RefusalEvidenceKeyInsecureMode:
+		return "the Kensa evidence signing key is not a private key file with mode 0600"
+	case RefusalEvidenceKeyInvalid:
+		return "the Kensa evidence signing key is not an Ed25519 private key"
+	case RefusalEvidencePublicKeyMissing:
+		return "the public key for the Kensa evidence signing key is not kept"
+	case RefusalEvidencePublicKeyInvalid:
+		return "the kept public key does not match the Kensa evidence signing key"
+	case RefusalEvidenceKeyUnsupportedPath:
+		return "a Kensa evidence key path contains a control character"
+	case RefusalRuleCorpusUnavailable:
+		return RefusalRuleCorpusUnavailableMessage
+	case RefusalEngineUnavailable:
+		return RefusalEngineUnavailableMessage
+	case RefusalKensaStoreUnavailable:
+		return RefusalKensaStoreUnavailableMessage
+	case RefusalEvidenceKeyChanged:
+		return RefusalEvidenceKeyChangedMessage
+	}
+	return RefusalNoticeFallback
+}
+
 // kensaStoreOpenPrefix is how pkg/kensa wraps a store that will not open.
 const kensaStoreOpenPrefix = "kensa: open store: "
 

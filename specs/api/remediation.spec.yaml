@@ -4,7 +4,7 @@ spec:
   # 1.15.0 (OW-96, merged with main 566c6580): main's AC-25 to AC-28
   # (OW-114, 1.11.0) sit before OW-96's AC-29 to AC-38, which were numbered
   # after them. AC-28 is restated for the protected path, which composes its
-  # engine per operation, and AC-25 gains its protected-path case.
+  # engine per operation, and AC-25 and AC-27 gain their protected-path cases.
   version: "1.15.0"
   status: approved
   tier: 1
@@ -1135,7 +1135,17 @@ spec:
         the job's last_error for a rollback. Checked with a sentinel in the engine error and the
         result's Err, read back from the stored notification row. One
         notification per attempt; repeats are not suppressed (Kensa A1 or
-        A2 first).
+        A2 first). Restated in 1.15.0 for the protected terminal
+        path: its notification body is its fixed guidance, then "Reason: "
+        and one fixed line chosen by Finalize (failureNotice). Execute lines
+        are the same as above. The protected path writes no job error, so a
+        failed rollback reads "rollback did not restore the host. The
+        request stays executed; open the request for the reason." and a
+        partial one "rollback restored the host only in part. Inspect this
+        host. The request stays executed; open the request for the reason."
+        The code-to-notice mapping lives in mutationresult.RefusalNotice,
+        which kensa.UnavailableNotice returns, so both paths use one text per
+        code; evidence_key_changed gets its own.
       priority: high
       references_constraints: [C-08, C-09]
       inputs:
@@ -1200,7 +1210,17 @@ spec:
             rollback_result: {status: failed, err: $restore_detail}
             expected_reason: $rollback_failed
             job_last_error: "rollback did not restore: failed: $restore_detail"
+          protected_lines:
+            function: protectedmutation.failureNotice for apply refused (kensa_store_unavailable), partially_applied, failed; rollback refused (evidence_key_missing), partially_restored, failed, no result; and mutationresult.RefusalNotice for every code in RefusalCodes
+          protected_notification:
+            function: protectedmutation Store.Finalize with one security_admin recipient, read back from the stored notification row
+            guidance: "The operation did not complete successfully. Evidence is retained. Inspect the host."
+            cases:
+              apply_refused: {refusal: {code: evidence_key_missing, message: "the Kensa evidence signing key $key_path does not exist"}, expected_reason: "Remediation did not start: the Kensa evidence signing key does not exist. No host change was made."}
+              apply_unconfirmed_host: {kensa_result: {status: errored, host_unchanged: false, error: $sentinel}, expected_reason: $exec_partial}
+              apply_failed: {kensa_result: {status: errored, host_unchanged: true, error: $sentinel}, expected_reason: $exec_failed}
       expected_output:
+        protected_notification: {notifications: 1, body: "$guidance Reason: $expected_reason", body_contains_sentinel: false}
         notifications: 1
         notification_body: "An automated fix did not complete successfully. Review the host and re-run or remediate manually. Reason: $expected_reason"
         notification_contains_sentinel: false

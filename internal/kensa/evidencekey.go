@@ -34,6 +34,8 @@ import (
 	"sync"
 	"syscall"
 	"unicode"
+
+	"github.com/Hanalyx/openwatch/internal/mutationresult"
 )
 
 // KensaSigningKeyEnv is the variable Kensa reads its signing key path from.
@@ -70,7 +72,7 @@ const (
 
 // Stable messages for the other setup failures.
 const (
-	RuleCorpusUnavailableMessage = "the Kensa rule corpus is not loaded on this server"
+	RuleCorpusUnavailableMessage = mutationresult.RefusalRuleCorpusUnavailableMessage
 	EngineUnavailableMessage     = "the Kensa remediation engine could not start on this server"
 	// Fixed text: Kensa's own error can name host paths and internals, so
 	// it goes to the boot log only (UnavailableDetail), never here.
@@ -141,39 +143,15 @@ func (e *EvidenceKeyError) Message() string {
 // UnavailableNotice is the fixed text for a refusal code, for the
 // remediation-failure notification (api-remediation AC-27). Every
 // remediation:execute holder reads that notification, so it names no server
-// path, key ID or directory; Message, with those, stays on the request's
-// review note and the job's last_error for the operator who fixes it.
-func UnavailableNotice(code string) string {
-	switch code {
-	case EvidenceKeyNotConfigured:
-		return "no Kensa evidence signing key is configured"
-	case EvidenceKeyMissing:
-		return "the Kensa evidence signing key does not exist"
-	case EvidenceKeyUnreadable:
-		return "the Kensa evidence signing key cannot be read"
-	case EvidenceKeyInsecureMode:
-		return "the Kensa evidence signing key is not a private key file with mode 0600"
-	case EvidenceKeyInvalid:
-		return "the Kensa evidence signing key is not an Ed25519 private key"
-	case EvidencePublicKeyMissing:
-		return "the public key for the Kensa evidence signing key is not kept"
-	case EvidencePublicKeyInvalid:
-		return "the kept public key does not match the Kensa evidence signing key"
-	case EvidenceKeyUnsupportedPath:
-		return "a Kensa evidence key path contains a control character"
-	case RuleCorpusUnavailable:
-		return RuleCorpusUnavailableMessage
-	case EngineUnavailable:
-		return EngineUnavailableMessage
-	case KensaStoreUnavailable:
-		return KensaStoreUnavailableMessage
-	}
-	return unavailableNoticeFallback
-}
+// path, key ID or directory; Message, with those, stays on the request for the
+// operator who fixes it. The mapping lives in mutationresult, beside the
+// refusal codes, so the protected path, which cannot import this package,
+// uses the same text.
+func UnavailableNotice(code string) string { return mutationresult.RefusalNotice(code) }
 
 // unavailableNoticeFallback is the notice for a code UnavailableNotice does
 // not name.
-const unavailableNoticeFallback = "remediation is unavailable on this server"
+const unavailableNoticeFallback = mutationresult.RefusalNoticeFallback
 
 func (e *EvidenceKeyError) Error() string {
 	if e.Detail == "" || e.Detail == detailSymlink {

@@ -14,6 +14,7 @@ import (
 	"github.com/Hanalyx/openwatch/internal/correlation"
 	"github.com/Hanalyx/openwatch/internal/credprotect"
 	"github.com/Hanalyx/openwatch/internal/mutationjob"
+	"github.com/Hanalyx/openwatch/internal/mutationresult"
 	"github.com/Hanalyx/openwatch/internal/notifyfeed"
 	"github.com/Hanalyx/openwatch/internal/queue"
 	"github.com/Hanalyx/openwatch/internal/remediation"
@@ -128,6 +129,38 @@ func (s *Store) replay(ctx context.Context, db rowReader, c Claim, f FrozenTermi
 		return FinalizeResult{}, true, ErrTerminalConflict
 	}
 	return FinalizeResult{r, true}, true, nil
+}
+
+// The fixed reason lines of a protected failure notification. Every
+// remediation:execute holder reads that notification, so it never carries
+// Kensa's text, a refusal's message or the closed reason; those stay on the
+// request (api-remediation AC-27). The protected path writes no job error, so
+// a rollback's line sends the operator to the request.
+const (
+	executeFailedNotice  = "Remediation did not complete. Open the request for the reason."
+	executePartialNotice = "Remediation did not complete, and the host may have been changed. " +
+		"Inspect this host and open the request for the reason."
+	rollbackFailedNotice  = "rollback did not restore the host. The request stays executed; open the request for the reason."
+	rollbackPartialNotice = "rollback restored the host only in part. Inspect this host. " +
+		"The request stays executed; open the request for the reason."
+)
+
+// failureNotice chooses the reason line for a failed operation from the
+// fixed texts above and the refusal code's fixed notice.
+func failureNotice(rollback bool, d remediation.MutationDecision, result *mutationresult.RollbackResult) string {
+	switch {
+	case rollback && d.Code != "":
+		return "rollback did not start: " + mutationresult.RefusalNotice(d.Code)
+	case rollback && result != nil && result.Status == "partially_restored":
+		return rollbackPartialNotice
+	case rollback:
+		return rollbackFailedNotice
+	case d.Code != "":
+		return remediation.NotStartedNote(mutationresult.RefusalNotice(d.Code))
+	case d.RequestAfter == remediation.StatusPartiallyApplied:
+		return executePartialNotice
+	}
+	return executeFailedNotice
 }
 
 func chooseDecision(ctx context.Context, f FrozenTerminal, before remediation.Status, origin string) remediation.MutationDecision {
@@ -351,7 +384,7 @@ func (s *Store) finalizeWith(ctx context.Context, tx pgx.Tx, c Claim, f FrozenTe
 		}
 	}
 	if d.QueueStatus == "failed" {
-		feed, e := s.state.deps.Feed.RemediationFailedWith(ctx, tx, notifyfeed.MutationFailure{ActionID: action, RequestID: in.RequestID, HostID: in.HostID, RuleID: in.RuleID, Disposition: d.Disposition, Reason: d.Reason, OriginDisposition: d.OriginDisposition, CompletedAt: in.Execution.CompletedAt})
+		feed, e := s.state.deps.Feed.RemediationFailedWith(ctx, tx, notifyfeed.MutationFailure{ActionID: action, RequestID: in.RequestID, HostID: in.HostID, RuleID: in.RuleID, Disposition: d.Disposition, Reason: d.Reason, OriginDisposition: d.OriginDisposition, Notice: failureNotice(in.Kind == "rollback", d, in.Execution.Rollback), CompletedAt: in.Execution.CompletedAt})
 		if e != nil {
 			return FinalizeResult{}, e
 		}
