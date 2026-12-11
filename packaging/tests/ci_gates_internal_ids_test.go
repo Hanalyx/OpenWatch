@@ -37,9 +37,9 @@ print(eval(sys.argv[1]))`
 	return strings.TrimSpace(string(out))
 }
 
-// internalIdsCriterion runs every case the criterion lists and checks the
+// internalIDsCriterion runs every case the criterion lists and checks the
 // verdict and exit code it names against the script's own.
-func internalIdsCriterion(t *testing.T, id string) *specfixture.Fields {
+func internalIDsCriterion(t *testing.T, id string) *specfixture.Fields {
 	t.Helper()
 	all := specfixture.Load(t, filepath.Join(appDir(t), "specs/release/ci-gates.spec.yaml"), "release-ci-gates")
 	ac := specfixture.Get(t, all, id)
@@ -72,9 +72,9 @@ func internalIdsCriterion(t *testing.T, id string) *specfixture.Fields {
 // origin/main, or the title or body file fails the run, and so do a detached
 // HEAD with no branch supplied, a missing origin/main and an unreadable file;
 // only the token and its place are printed.
-func TestCIGates_InternalIdsGateFailsStrict(t *testing.T) {
+func TestCIGates_InternalIDsGateFailsStrict(t *testing.T) {
 	t.Run("release-ci-gates/AC-210", func(t *testing.T) {
-		exp := internalIdsCriterion(t, "AC-210")
+		exp := internalIDsCriterion(t, "AC-210")
 		first := exp.Str("first_gate")
 		if got := strictEval(t, "cs.GATES[0]"); got != "('"+first+"', ())" {
 			t.Errorf("scripts/ci-strict.py GATES[0] = %s, want (%q, ()) with no prerequisite", got, first)
@@ -91,9 +91,9 @@ func TestCIGates_InternalIdsGateFailsStrict(t *testing.T) {
 // AC-211: spec criteria, CVE ids, Go versions, NIST SP 800 controls and
 // pull request numbers pass the gate everywhere it looks, and a clean run is
 // COMPLETE.
-func TestCIGates_InternalIdsGatePassesLookalikes(t *testing.T) {
+func TestCIGates_InternalIDsGatePassesLookalikes(t *testing.T) {
 	t.Run("release-ci-gates/AC-211", func(t *testing.T) {
-		exp := internalIdsCriterion(t, "AC-211")
+		exp := internalIDsCriterion(t, "AC-211")
 		exp.AllConsumed()
 	})
 }
